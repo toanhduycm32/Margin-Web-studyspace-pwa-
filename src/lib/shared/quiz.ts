@@ -4,6 +4,66 @@ import { MAX_QUESTION_BYTES } from "./limits";
 
 const normalized = (text: string) => text.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 export class AssessmentValidationError extends Error {}
+export type DuplicateSlot = { chunkIndex: number; index: number };
+export class AssessmentCountError extends Error {}
+export class DuplicateAssessmentError extends Error {
+  constructor(public slots: DuplicateSlot[]) { super("Repeated assessment items were generated. Retry the quiz."); }
+}
+export function questionTask(question: QuizQuestion): string {
+  return JSON.stringify([normalized(question.question),
+    normalized(("clinicalCase" in question && question.clinicalCase) || ""), question.options.map(normalized).sort()]);
+}
+
+export function duplicateQuestionSlots(maps: MapRecord[]): DuplicateSlot[] {
+  const seen = new Set<string>();
+  return [...maps].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((map) =>
+    (map.questions || []).flatMap((question, index) => {
+      const key = questionTask(question);
+      if (seen.has(key)) return [{ chunkIndex: map.chunkIndex, index }];
+      seen.add(key);
+      return [];
+    }));
+}
+
+type ClinicalQuestionText = Pick<QuizQuestionV2, "question" | "options" | "correctOptionIds" | "explanation" | "optionExplanations">
+  & Partial<Pick<QuizQuestionV2, "clinicalCase" | "knowledgeTarget" | "assessmentObjective">>;
+
+// This is a conservative unsupported-detail guard, not a clinical truth checker.
+// Incorrect dose comparisons may be useful distractors when their explanation
+// supplies a source-supported quantity in the same unit.
+export function validateAuthoredClinicalDetails(source: string, item: ClinicalQuestionText): void {
+  if (classifyStudyDomain(source) === "general") return;
+  const normalize = (text: string) => normalized(text.normalize("NFC"));
+  const sourceTerms = normalize(source);
+  const quantities = (text: string) => [...normalize(text).matchAll(/(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?\s*[- ]?\s*(mg|mcg|µg|g|days?|weeks?|months?|hours?|ngày|tuần|tháng|giờ)(?![\p{L}\p{N}])/gu)]
+    .map((match) => ({ value: match[0].replace(/[\s-]/gu, "").replace(",", "."), unit: match[1] }));
+  const supported = quantities(source);
+  const hasQuantity = (value: string) => supported.some((q) => q.value === value);
+  const supportedUnitIn = (text: string, unit: string) => quantities(text).some((q) => q.unit === unit && hasQuantity(q.value));
+  const falseComparisons = new Set(item.options.flatMap((option, index) => item.correctOptionIds.includes(index) ? [] :
+    quantities(option).filter((q) => supportedUnitIn(item.optionExplanations[index], q.unit)).map((q) => q.value)));
+  const check = (text: string, allowContrast = false) => {
+    const drugs = normalize(text).match(/\b(?:amoxicillin|penicillin|clindamycin|azithromycin|doxycycline|ibuprofen|naproxen|acetaminophen|paracetamol|metformin|insulin|warfarin|apixaban)\b/g) || [];
+    if (drugs.some((drug) => !sourceTerms.includes(drug)) || quantities(text).some((q) => !hasQuantity(q.value) &&
+        !(allowContrast && falseComparisons.has(q.value) && supportedUnitIn(text, q.unit)))) {
+      throw new AssessmentValidationError("Assessment item invented a clinical drug, dose or duration absent from the PDF source.");
+    }
+  };
+  for (const text of [item.question, item.clinicalCase, item.knowledgeTarget, item.assessmentObjective]) if (text) check(text);
+  check(item.explanation, true);
+  item.optionExplanations.forEach((text) => check(text, true));
+  item.options.forEach((text, index) => {
+    // Include the explanation only for the deliberately false comparison. Correct
+    // options, cases and stems still require their exact quantity in the source.
+    check(item.correctOptionIds.includes(index) ? text : `${text} ${item.optionExplanations[index]}`, !item.correctOptionIds.includes(index));
+  });
+}
+
+export function validateQuestionSize(question: QuizQuestionV2, index?: number): void {
+  if (new TextEncoder().encode(JSON.stringify(question)).byteLength > MAX_QUESTION_BYTES) {
+    throw new AssessmentValidationError(`Item ${index === undefined ? "" : `${index + 1} `}is too verbose. Shorten its explanation, case and source excerpts while preserving all necessary conditions.`);
+  }
+}
 
 export function originalSourceExcerpt(source: string, excerpt: unknown): string | null {
   if (typeof excerpt !== "string" || excerpt.trim().length < 8 || excerpt.length > 20_000) return null;
@@ -107,21 +167,12 @@ export function validateQuestionsV2(value: unknown, source: string, formats: Res
       throw new AssessmentValidationError("Assessment item has invalid evidence, answers, explanations or response format.");
     }
     const stem = normalized(item.question);
-    if (options.some((option) => /\b[A-F]\s*(?:và|and|hoặc|or|&)\s*[A-F]\b/i.test(option) ||
+    if (options.some((option) => /(?<![\p{L}\p{N}])[A-F]\s*(?:và|and|hoặc|or|&)\s*[A-F](?![\p{L}\p{N}])/iu.test(option) ||
         /(?:tất cả|không có).*(?:đáp án|lựa chọn).*(?:trên|đúng)|(?:all|none) of the above/i.test(option))) {
       throw new AssessmentValidationError("Write independent options without letter-linked or all/none-of-the-above shortcuts; display order is randomized.");
     }
     if (/(?:câu|tình huống|ca bệnh) (?:hỏi )?(?:trước|ở trên)|previous question/i.test(item.question)) {
       throw new AssessmentValidationError("Make the item self-contained; do not depend on a previous item or its display order.");
-    }
-    if (classifyStudyDomain(source) !== "general") {
-      const sourceTerms = normalized(source);
-      const optionText = options.join(" ").toLowerCase();
-      const drugs = optionText.match(/\b(?:amoxicillin|penicillin|clindamycin|azithromycin|doxycycline|ibuprofen|naproxen|acetaminophen|paracetamol|metformin|insulin|warfarin|apixaban)\b/g) || [];
-      const regimens = optionText.match(/\b\d+(?:\.\d+)?[- ](?:mg|g|mcg|µg|days?|weeks?|months?|hours?)\b/g) || [];
-      if ([...drugs, ...regimens].some((detail) => !sourceTerms.includes(normalized(detail)))) {
-        throw new AssessmentValidationError("Assessment item invented a clinical drug, dose or duration absent from the PDF source.");
-      }
     }
     if (seen.has(stem)) throw new AssessmentValidationError("Duplicate assessment items were generated.");
     seen.add(stem);
@@ -132,9 +183,8 @@ export function validateQuestionsV2(value: unknown, source: string, formats: Res
       options: options.map((part) => String(part).trim()), correctOptionIds: [...keys].sort((a, b) => a - b),
       explanation: item.explanation.trim(), optionExplanations: explanations.map((part) => String(part).trim()),
       sourceExcerpt, startPage, endPage };
-    if (new TextEncoder().encode(JSON.stringify(question)).byteLength > MAX_QUESTION_BYTES) {
-      throw new AssessmentValidationError(`Item ${index + 1} is too verbose. Shorten its explanation and source excerpt while preserving all necessary conditions.`);
-    }
+    validateAuthoredClinicalDetails(source, question);
+    validateQuestionSize(question, index);
     return question;
   });
 }
@@ -142,13 +192,10 @@ export function validateQuestionsV2(value: unknown, source: string, formats: Res
 export function selectCoveredQuestions(maps: MapRecord[], count: number): QuizQuestion[] {
   if (maps.some((map) => map.schema === 3)) {
     const questions = maps.flatMap((map) => map.questions || []);
-    if (questions.length !== count) throw new Error("Assessment blueprint could not be completed. Retry the quiz.");
-    const seen = new Set<string>();
-    for (const question of questions) {
-      const key = normalized(question.question);
-      if (seen.has(key)) throw new Error("Repeated assessment items were generated. Retry the quiz.");
-      seen.add(key);
-    }
+    if (questions.length !== count) throw new AssessmentCountError("Assessment blueprint could not be completed. Retry the quiz.");
+    // Compare complete tasks, not generic stems; retain the earliest occurrence.
+    const duplicates = duplicateQuestionSlots(maps);
+    if (duplicates.length) throw new DuplicateAssessmentError(duplicates);
     return questions.sort((a, b) => a.startPage - b.startPage);
   }
   const byChunk = maps.map((map) => map.questions || []);
@@ -172,6 +219,20 @@ export function selectCoveredQuestions(maps: MapRecord[], count: number): QuizQu
     chosen.push(selected.question); seen.add(normalized(selected.question.question)); usedChunk.add(selected.chunk);
   }
   return chosen.sort((a, b) => a.startPage - b.startPage);
+}
+
+// Model-centric generation keeps useful siblings when a group has fewer items
+// than its planning target. Exact duplicates are removed without another model
+// request; provenance and scoring still belong to the original signed maps.
+export function selectUsefulQuestions(maps: MapRecord[]): QuizQuestion[] {
+  const seen = new Set<string>();
+  return [...maps].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((map) =>
+    (map.questions || []).filter((question) => {
+      const key = questionTask(question);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })).sort((a, b) => a.startPage - b.startPage);
 }
 
 export function normalizedAnswers(questions: QuizQuestion[], answers: unknown): number[][] {

@@ -12,7 +12,10 @@ export async function POST(request: Request) {
   return withSession(request, async (session) => {
     const body = await readJsonBody<FinalizeInput>(request, MAX_FINALIZE_BYTES);
     if (!body) throw new AppError(400, "Invalid completion request.");
-    try { return Response.json({ artifact: await finalize(session, body) }); }
+    try {
+      const result = await finalize(session, body);
+      return Response.json("repair" in result ? result : { artifact: result });
+    }
     catch (error) { logAiFailure("finalize", session.sub, body.operationId, error); throw error; }
   });
 }

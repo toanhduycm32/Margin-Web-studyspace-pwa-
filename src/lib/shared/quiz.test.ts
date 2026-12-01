@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scoreQuiz, selectCoveredQuestions, validateQuestions } from "./quiz";
+import { scoreQuiz, selectCoveredQuestions, validateQuestions, validateAuthoredClinicalDetails } from "./quiz";
 import type { MapRecord } from "./types";
 
 const source = "Learning requires spaced practice and timely feedback about mistakes.";
@@ -21,4 +21,30 @@ describe("source-backed quiz", () => {
     expect(scoreQuiz(chosen, [0, 0, 1, 0])).toBe(3);
     expect(() => scoreQuiz(chosen, [0])).toThrow();
   });
+  it("distinguishes shared stems from repeated complete learning tasks", () => {
+    const first = validateQuestions([question(1)], source, 1, 1, 2)[0];
+    const second = { ...first, id: "different-concept", options: ["Timely feedback", "Delayed feedback", "No feedback", "Random feedback"] };
+    const maps = [{ schema: 3, questions: [first] }, { schema: 3, questions: [second] }] as MapRecord[];
+    expect(selectCoveredQuestions(maps, 2)).toHaveLength(2);
+    const sameTask = { ...first, id: "shuffled-copy", options: [...first.options].reverse(), answer: 3 };
+    expect(() => selectCoveredQuestions([{ schema: 3, questions: [first, sameTask] }] as MapRecord[], 2)).toThrow(/Repeated/);
+    const otherCase = { ...first, clinicalCase: "A different source-backed case changes the question's conditions." };
+    expect(selectCoveredQuestions([{ schema: 3, questions: [first, otherCase] }] as MapRecord[], 2)).toHaveLength(2);
+  });
+});
+
+it("checks authored clinical details while allowing an explained, source-based wrong quantity", () => {
+  const clinicalSource = "Nha khoa nghiên cứu răng và tủy răng. Đoạn ví dụ ghi ibuprofen 200 mg trong 2 ngày.";
+  const candidate = { question: "Đối chiếu dữ kiện ghi trong đoạn ví dụ?", options: ["Ibuprofen 200 mg.", "Ibuprofen 400 mg."],
+    correctOptionIds: [0], explanation: "Dữ kiện đúng là ibuprofen 200 mg trong 2 ngày.",
+    optionExplanations: ["Nguồn ghi ibuprofen 200 mg.", "400 mg không khớp dữ kiện 200 mg của nguồn."],
+    clinicalCase: "Đoạn tài liệu ghi ibuprofen 200mg trong 2 ngày." };
+  expect(() => validateAuthoredClinicalDetails(clinicalSource, candidate)).not.toThrow();
+  for (const field of ["question", "explanation", "clinicalCase", "knowledgeTarget", "assessmentObjective"] as const) {
+    expect(() => validateAuthoredClinicalDetails(clinicalSource, { ...candidate, [field]: "Bệnh nhân dùng warfarin 100 mg." })).toThrow(/invented a clinical/);
+  }
+  expect(() => validateAuthoredClinicalDetails(clinicalSource, { ...candidate, clinicalCase: "Bệnh nhân dùng ibuprofen 400 mg." })).toThrow();
+  expect(() => validateAuthoredClinicalDetails(clinicalSource, { ...candidate, optionExplanations: ["Warfarin 100 mg được dùng.", candidate.optionExplanations[1]] })).toThrow();
+  // A source-supported comparison of counts has no new drug/dose/duration.
+  expect(() => validateAuthoredClinicalDetails(clinicalSource, { ...candidate, clinicalCase: "So sánh hai nhóm có 20 và 32 răng." })).not.toThrow();
 });

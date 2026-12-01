@@ -9,7 +9,8 @@ function cleanTitle(value: string): string {
   return value.normalize("NFC").replace(/\s+/g, " ").trim().slice(0, 110);
 }
 
-function fromMarkers(markers: Marker[], pageCount: number): DocumentSection[] {
+function fromMarkers(markers: Marker[], pages: TextPage[]): DocumentSection[] {
+  const pageCount = pages.length;
   const ordered = markers.filter((item) => item.page >= 1 && item.page <= pageCount && item.title)
     .sort((a, b) => a.page - b.page);
   const selected: Marker[] = [];
@@ -19,7 +20,17 @@ function fromMarkers(markers: Marker[], pageCount: number): DocumentSection[] {
     if (selected.length > 80) throw new Error("This PDF has more than 80 major sections. No partial resource was created.");
   }
   if (!selected.length) return [];
-  if (selected[0].page > 1) selected.unshift({ page: 1, title: "Phần đầu tài liệu (phân chia suy luận)", source: "heading" });
+  if (selected[0].page > 1) {
+    const prefix = pages.slice(0, selected[0].page - 1);
+    // An excerpt can begin in the middle of a real lesson. Only treat the
+    // inferred prefix as non-teaching matter when its opening identifies it.
+    const opening = prefix.slice(0, 3).map((page) => page.text).join("\n");
+    const frontMatter = prefix.length <= 12 &&
+      (/(?:^|\n)\s*(?:MỤC LỤC|TABLE OF CONTENTS|CONTENTS|LỜI NÓI ĐẦU|PREFACE|FOREWORD)\s*(?:\n|$)/iu.test(opening) ||
+        prefix.some((page) => /(?:^|\n)\s*(?:MỤC LỤC|TABLE OF CONTENTS|CONTENTS)\s*(?:\n|$)/iu.test(page.text)));
+    selected.unshift({ page: 1, title: frontMatter ? "Phần đầu tài liệu (phân chia suy luận)" :
+      "Nội dung trước đề mục đầu (phân chia suy luận)", source: "heading" });
+  }
   return selected.map((marker, index) => ({ id: `section-${index + 1}`, title: marker.title,
     startPage: marker.page, endPage: (selected[index + 1]?.page || pageCount + 1) - 1,
     source: marker.title.includes("(phân chia suy luận)") ? "inferred" : marker.source,
@@ -49,7 +60,7 @@ export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
     seen.add(heading.toLocaleLowerCase());
     markers.push({ page: page.page, title: heading, source: "heading" });
   }
-  return major.length ? fromMarkers(major, pages.length) : markers.length ? fromMarkers(markers, pages.length) : [];
+  return major.length ? fromMarkers(major, pages) : markers.length ? fromMarkers(markers, pages) : [];
 }
 
 export function sectionLearningText(pages: TextPage[], sections: DocumentSection[]): TextPage[] {
@@ -90,7 +101,7 @@ async function outlineMarkers(pdf: PDFDocumentProxy): Promise<Marker[]> {
 export async function documentSections(pdf: PDFDocumentProxy, pages: TextPage[]): Promise<DocumentSection[]> {
   let markers: Marker[] = [];
   try { markers = await outlineMarkers(pdf); } catch { /* Fall back to text headings. */ }
-  const fromOutline = markers.length ? fromMarkers(markers, pages.length) : [];
+  const fromOutline = markers.length ? fromMarkers(markers, pages) : [];
   if (fromOutline.length) return fromOutline;
   const fromText = detectHeadingSections(pages);
   if (fromText.length) return fromText;

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DriveFile } from "@/lib/shared/types";
 import { googleCredentials } from "./config";
 import { AppError } from "./errors";
@@ -12,6 +13,28 @@ export const GOOGLE_SCOPES = `openid email ${DRIVE_FILE_SCOPE} ${APP_DATA_SCOPE}
 type TokenResult = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
 export type GoogleTokens = { accessToken: string; refreshToken: string; expiresAt: number };
 export type GoogleIdentity = { sub: string; email: string; email_verified: boolean };
+
+type TokenContext = { tokens: GoogleTokens; knownTokens: Set<string>; refreshing?: Promise<void> };
+const tokenContext = new AsyncLocalStorage<TokenContext>();
+
+// A long inference can outlive the access token admitted at request start.
+// The context belongs to one authenticated request, never a process-wide user.
+export function withGoogleTokenRefresh<T>(tokens: GoogleTokens, operation: () => Promise<T>): Promise<T> {
+  return tokenContext.run({ tokens, knownTokens: new Set([tokens.accessToken]) }, operation);
+}
+
+async function currentDriveToken(supplied: string): Promise<string> {
+  const current = tokenContext.getStore();
+  if (!current || !current.knownTokens.has(supplied)) return supplied;
+  if (current.tokens.expiresAt <= Date.now() + 60_000) {
+    current.refreshing ||= refreshAccessToken(current.tokens.refreshToken).then((refreshed) => {
+      Object.assign(current.tokens, refreshed);
+      current.knownTokens.add(refreshed.accessToken);
+    }).finally(() => { current.refreshing = undefined; });
+    await current.refreshing;
+  }
+  return current.tokens.accessToken;
+}
 
 export function authorizationUrl(state: string): string {
   const { clientId, redirectUri } = googleCredentials();
@@ -76,7 +99,7 @@ export async function revokeGoogle(refreshToken: string): Promise<void> {
 
 export async function driveFetch(accessToken: string, url: string | URL, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${accessToken}`);
+  headers.set("Authorization", `Bearer ${await currentDriveToken(accessToken)}`);
   const response = await fetch(url, { ...options, headers, cache: "no-store", signal: options.signal || AbortSignal.timeout(30_000) });
   if (response.status === 401) throw new AppError(401, "Google permission expired. Connect again.");
   if (response.status === 403) throw new AppError(403, "Google Drive access was denied for this file.");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectHeadingSections, documentSections } from "./structure";
+import { detectHeadingSections, documentSections, sectionLearningText } from "./structure";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { partitionSectionPages } from "./extract";
 
@@ -32,5 +32,14 @@ describe("source structure and processing segments", () => {
     const chunks = partitionSectionPages(pages, sections);
     expect(chunks.map((chunk) => [chunk.startPage, chunk.endPage])).toEqual([[1, 1], [2, 3], [4, 5]]);
     expect(chunks.map((chunk) => chunk.section?.id)).toEqual(["section-1", "section-2", "section-3"]);
+  });
+  it("excludes a textbook's cover and delayed contents page before its first real lesson", () => {
+    const pages = ["TRƯỜNG ĐẠI HỌC\nRĂNG HÀM MẶT", "BAN BIÊN SOẠN\nDanh sách tác giả",
+      "LỜI GIỚI THIỆU\nGiới thiệu sách.", "LỜI NÓI ĐẦU\nLời nói đầu.",
+      "MỤC LỤC\nBÀI 1: RĂNG ........ 1\nBÀI 2: LỢI ........ 12", "BÀI 1\nRĂNG VÀ BỘ RĂNG\nNội dung học tập."].map((text, index) => ({ page: index + 1, text }));
+    const sections = detectHeadingSections(pages);
+    expect(sections[0]).toMatchObject({ startPage: 1, endPage: 5, role: "front_matter" });
+    expect(sections[1]).toMatchObject({ startPage: 6, role: "instruction" });
+    expect(sectionLearningText(pages, sections).slice(0, 5).every((page) => page.text === "")).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { vietnameseMessage } from "@/lib/shared/messages";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
@@ -11,16 +11,46 @@ import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
 import { sectionQuestionFormats } from "@/lib/shared/learning-workload";
+import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
+import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
 import SummaryContent from "./summary-content";
 
-type ArtifactItem = { id: string; kind: string; sourceMd5: string; createdAt: string };
-type Running = { stage: string; done: number; total: number; committing?: boolean };
+type ArtifactItem = { id: string; kind: string; sourceMd5: string; createdAt: string; completion?: "complete" | "partial" };
+type Running = { stage: string; done: number; total: number; detail?: string; committing?: boolean; paused?: boolean };
+
+function ProcessingElapsed({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return <p className="processing-elapsed">Thời gian lượt này: {Math.floor(seconds / 60)} phút {seconds % 60} giây</p>;
+}
 
 function humanDate(value: string) {
   return new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date(value));
+}
+
+function PagePosition({ page, total, onJump }: { page: number; total: number; onJump: (page: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  return <form className="current-page page-position" onSubmit={(event) => {
+    event.preventDefault();
+    const destination = Number(draft ?? page);
+    if (!Number.isInteger(destination) || destination < 1 || destination > total) return;
+    onJump(destination); setDraft(null); input.current?.blur();
+  }}>
+    <input ref={input} type="number" inputMode="numeric" enterKeyHint="go" min={1} max={total} step={1} required
+      aria-label={`Đi tới trang PDF, từ 1 đến ${total}`} title="Nhập số trang rồi nhấn Enter" value={draft ?? page}
+      onFocus={(event) => { setDraft(String(page)); event.currentTarget.select(); }}
+      onChange={(event) => setDraft(event.target.value)} onBlur={() => setDraft(null)}
+      onKeyDown={(event) => { if (event.key === "Escape") { setDraft(null); event.currentTarget.blur(); } }} />
+    <span aria-hidden="true">/ {total}</span>
+  </form>;
 }
 
 export default function ReaderClient({ id }: { id: string }) {
@@ -37,7 +67,11 @@ export default function ReaderClient({ id }: { id: string }) {
   const [answers, setAnswers] = useState<number[][]>([]);
   const [optionOrders, setOptionOrders] = useState<number[][]>([]);
   const [quizPage, setQuizPage] = useState(0);
+  const [subtopic, setSubtopic] = useState("");
+  const [panelWidth, setPanelWidth] = useState(46);
+  const [expanded, setExpanded] = useState(false);
   const [submitted, setSubmitted] = useState<AttemptRecord | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [previousAttempt, setPreviousAttempt] = useState<AttemptRecord | null>(null);
 
 
@@ -48,10 +82,14 @@ export default function ReaderClient({ id }: { id: string }) {
   const [resumable, setResumable] = useState<Set<string>>(new Set());
   const contentRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const processingStartedRef = useRef(0);
   const activeIdRef = useRef<string | null>(null);
   const resourceRequestRef = useRef(0);
   const submittingRef = useRef(false);
+  const accountRef = useRef("");
   const positionRef = useRef({ page: 1, offset: 0 });
+  const layoutPositionRef = useRef<{ page: number; offset: number } | null>(null);
+  const measuredWidthRef = useRef(760);
   const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
     sections: Awaited<ReturnType<typeof documentSections>>;
     chunks: Array<ReturnType<typeof partitionSectionPages>[number] & { excluded: boolean }> } | null>(null);
@@ -70,6 +108,7 @@ export default function ReaderClient({ id }: { id: string }) {
         positionRef.current = { page: document.record.progress.page, offset: document.record.progress.offset };
         if (document.changed) setNotice("PDF đã thay đổi trong Drive. Học liệu cũ thuộc phiên bản trước của tài liệu.");
         const account = await api<{ email: string }>("/api/auth/me");
+        if (!cancelled) accountRef.current = account.email;
         if (!cancelled && document.file.md5Checksum) setResumable(new Set(["summary", "quiz"].filter((kind) =>
           rememberedGeneration(generationKey(account.email, STUDY_RULE_VERSION, id, document.file.md5Checksum!, kind), ...generationStorage()))));
       } catch (caught) { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not open this PDF."); }
@@ -77,6 +116,21 @@ export default function ReaderClient({ id }: { id: string }) {
     void load();
     return () => { cancelled = true; abortRef.current?.abort(); };
   }, [id]);
+
+  useEffect(() => {
+    if (active?.kind === "quiz" && accountRef.current && optionOrders.length) {
+      writeStudySession(studySessionKey(accountRef.current, id, active.id), { answers, orders: optionOrders, group: quizPage, subtopic });
+    }
+  }, [active?.id, answers, optionOrders, quizPage, subtopic, id]);
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const mobile = window.matchMedia("(max-width: 999px)");
+    const previous = document.body.style.overflow;
+    const update = () => { document.body.style.overflow = mobile.matches ? "hidden" : previous; };
+    update(); mobile.addEventListener("change", update);
+    return () => { mobile.removeEventListener("change", update); document.body.style.overflow = previous; };
+  }, [sheetOpen]);
 
   useEffect(() => {
     if (!file) return;
@@ -104,10 +158,31 @@ export default function ReaderClient({ id }: { id: string }) {
 
   useEffect(() => {
     if (!contentRef.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(280, Math.min(850, entry.contentRect.width))));
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = Math.max(280, Math.min(850, entry.contentRect.width));
+      if (Math.abs(nextWidth - measuredWidthRef.current) < 0.5) return;
+      layoutPositionRef.current ||= { ...positionRef.current };
+      measuredWidthRef.current = nextWidth;
+      setWidth(nextWidth);
+    });
     observer.observe(contentRef.current);
     return () => observer.disconnect();
   }, [pdf]);
+
+  useLayoutEffect(() => {
+    const position = layoutPositionRef.current;
+    if (!pdf || !position) return;
+    // Layout changes every page's height. Restore the same page-relative reading
+    // point after React has resized the surfaces, before accepting scroll updates.
+    const restore = () => {
+      const target = document.getElementById(`pdf-page-${position.page}`);
+      if (target) window.scrollTo({ top: target.getBoundingClientRect().top + window.scrollY +
+        target.clientHeight * position.offset - Math.min(window.innerHeight * 0.42, window.innerHeight - 50), behavior: "instant" });
+    };
+    restore();
+    const frame = requestAnimationFrame(() => { restore(); layoutPositionRef.current = null; });
+    return () => cancelAnimationFrame(frame);
+  }, [width, pdf]);
 
   useEffect(() => {
     if (!pdf) return;
@@ -127,7 +202,7 @@ export default function ReaderClient({ id }: { id: string }) {
     const restore = setTimeout(() => {
       const target = document.getElementById(`pdf-page-${Math.min(pdf.numPages, positionRef.current.page)}`);
       if (target) window.scrollTo({ top: target.getBoundingClientRect().top + window.scrollY +
-        target.clientHeight * positionRef.current.offset - 90, behavior: "instant" });
+        target.clientHeight * positionRef.current.offset - Math.min(window.innerHeight * 0.42, window.innerHeight - 50), behavior: "instant" });
     }, 200);
     return () => { clearTimeout(restore); observer.disconnect(); };
   }, [pdf]);
@@ -144,7 +219,9 @@ export default function ReaderClient({ id }: { id: string }) {
     const update = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const element = document.elementFromPoint(window.innerWidth / 2, Math.min(window.innerHeight * 0.42, window.innerHeight - 50))
+        if (layoutPositionRef.current) return;
+        const area = contentRef.current?.getBoundingClientRect();
+        const element = document.elementFromPoint(area ? area.left + area.width / 2 : window.innerWidth / 2, Math.min(window.innerHeight * 0.42, window.innerHeight - 50))
           ?.closest<HTMLElement>("[data-reader-page]");
         if (!element) return;
         const page = Number(element.dataset.readerPage);
@@ -179,8 +256,12 @@ export default function ReaderClient({ id }: { id: string }) {
       if (requestId !== resourceRequestRef.current) return;
       activeIdRef.current = result.artifact.id;
       setPreviousAttempt(null);
-      setActive(result.artifact); setSubmitted(null); setAnswers([]); setQuizPage(0); setSheetOpen(true);
-      setOptionOrders(result.artifact.kind === "quiz" ? newOptionOrders((result.artifact.payload as { questions: QuizQuestion[] }).questions) : []);
+      const quiz = result.artifact.kind === "quiz" ? (result.artifact.payload as { questions: QuizQuestion[] }).questions : [];
+      const restored = accountRef.current && quiz.length ? readStudySession(studySessionKey(accountRef.current, id, result.artifact.id), quiz.map((q) => q.options.length)) : null;
+      setActive(result.artifact); setSubmitted(null); setAnswers(restored?.answers || []);
+      setQuizPage(Math.min(restored?.group || 0, Math.max(0, questionGroups(quiz, result.artifact.sections).length - 1)));
+      setSubtopic(restored?.subtopic || ""); setSheetOpen(true);
+      setOptionOrders(restored?.orders || newOptionOrders(quiz));
       if (result.artifact.kind === "quiz") {
         const attempts = await api<{ attempts: AttemptRecord[] }>(`/api/artifacts/${artifactId}/attempts`);
         if (requestId !== resourceRequestRef.current || activeIdRef.current !== artifactId) return;
@@ -192,9 +273,14 @@ export default function ReaderClient({ id }: { id: string }) {
   async function run(kind: "summary" | "quiz") {
     if (!pdf || !file?.md5Checksum || abortRef.current) return;
     const controller = new AbortController(); abortRef.current = controller;
+    processingStartedRef.current = Date.now();
     let requestedCount = 0;
     const profile = kind === "summary" ? "medical" as const : undefined;
+    const evidenceMode = kind === "quiz" ? "research" as const : "pdf" as const;
     let operationKey = "";
+    let operationId = "";
+    let totalChunks = 0;
+    const signed: SignedMap[] = [];
     setError(""); setNotice(""); setSheetOpen(true);
     setRunning({ stage: "Đang chuẩn bị tài liệu", done: 0, total: 1 });
     try {
@@ -214,13 +300,16 @@ export default function ReaderClient({ id }: { id: string }) {
         preparedRef.current = { key: preparedKey, pdf, sections, chunks };
       }
       const { sections, chunks } = preparedRef.current;
-      const evidenceMode = "pdf";
       operationKey = generationKey(account.email, STUDY_RULE_VERSION, id, file.md5Checksum, kind);
-      const operationId = rememberedGeneration(operationKey, ...generationStorage()) || crypto.randomUUID();
+      operationId = rememberedGeneration(operationKey, ...generationStorage()) || crypto.randomUUID();
       rememberGeneration(operationKey, operationId, ...generationStorage());
       setResumable((old) => new Set(old).add(kind));
-      const waitUntilReady = () => waitForReader(controller.signal, () => setRunning((old) => old && ({ ...old,
-        stage: "Tạm nghỉ — trở lại Margin và kết nối mạng để tiếp tục" })));
+      const waitUntilReady = async () => {
+        await waitForReader(controller.signal, () => setRunning((old) => old && ({ ...old, paused: true })));
+        // Keep the actual work stage while hidden, then restore it immediately.
+        // A long resumed request must not continue to look paused until it ends.
+        setRunning((old) => old?.paused ? { ...old, paused: false } : old);
+      };
       await waitUntilReady();
       await api("/api/ai/begin", { method: "POST", signal: controller.signal,
         body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind }) });
@@ -231,21 +320,25 @@ export default function ReaderClient({ id }: { id: string }) {
       requestedCount = kind === "quiz" ? blueprint.reduce((total, formats) => total + formats.length, 0) : 0;
       if (kind === "quiz" && !requestedCount) throw new Error("Chưa tìm thấy đủ nội dung có chứng cứ để tạo trắc nghiệm.");
       if (requestedCount > 800) throw new Error("Ma trận vượt sức chứa của một lượt xử lý. Chưa lưu bộ câu hỏi thiếu nội dung; bản cũ vẫn được giữ.");
-      const signed: SignedMap[] = [];
-      for (let index = 0; index < chunks.length; index++) {
-        if (controller.signal.aborted) throw new Error("Đã dừng xử lý. Thử lại để tiếp tục từ phần đã lưu.");
-        setRunning({ stage: kind === "summary" ? "Đang viết tóm tắt theo từng bài" : `Tạo ${requestedCount} câu ôn tập theo các phần chính`, done: index, total: chunks.length });
-        const chunk = chunks[index];
+      totalChunks = chunks.length;
+      const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
         const wordTarget = profile ? Math.min(1800, Math.max(20, Math.round(sectionWordTarget(profile, sectionSize) * chunk.text.length / sectionSize))) : undefined;
-        const body = JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
+        return JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
-          pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text,
+          pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text, boundaryContext: chunk.boundaryContext,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
           plannedFormats: kind === "quiz" ? blueprint[index] : undefined,
           plannedFamilies: kind === "quiz" ? [] : undefined });
+      });
+      for (let index = 0; index < chunks.length; index++) {
+        if (controller.signal.aborted) throw new Error("Đã dừng xử lý. Thử lại để tiếp tục từ phần đã lưu.");
+        const chunk = chunks[index];
+        setRunning({ stage: kind === "summary" ? "Đang viết tóm tắt theo từng bài" : `Tạo ${requestedCount} câu ôn tập theo các phần chính`,
+          detail: chunk.section?.title, done: index, total: chunks.length });
+        const body = chunkBodies[index];
         let result: SignedMap | null = null;
-        const maxSteps = 8;
+        const maxSteps = 2;
         for (let step = 0; !result && step < maxSteps; step++) {
           for (let retry = 0; retry < 4; retry++) {
             await waitUntilReady();
@@ -253,7 +346,7 @@ export default function ReaderClient({ id }: { id: string }) {
               const response = await api<ChunkResult>("/api/ai/chunk", { method: "POST", signal: controller.signal, body });
               if ("pending" in response) {
                 setRunning({ stage: response.stage || `Đã lưu ${response.completedQuestions}/${response.totalQuestions} câu của phần này`,
-                  done: index, total: chunks.length });
+                  detail: chunk.section?.title, done: index, total: chunks.length });
               } else result = response;
               break;
             }
@@ -269,11 +362,11 @@ export default function ReaderClient({ id }: { id: string }) {
         if (!result) throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
         signed.push(result);
       }
+      await waitUntilReady();
       setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm", done: chunks.length, total: chunks.length, committing: true });
       const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
-          summaryProfile: profile, evidenceMode, maps: signed }),
-      });
+          summaryProfile: profile, evidenceMode, maps: signed }) });
       forgetGeneration(operationKey, ...generationStorage());
       setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
       resourceRequestRef.current++;
@@ -282,10 +375,27 @@ export default function ReaderClient({ id }: { id: string }) {
       setOptionOrders(result.artifact.kind === "quiz" ? newOptionOrders((result.artifact.payload as { questions: QuizQuestion[] }).questions) : []);
       let refreshed = true;
       try { await refreshArtifacts(); } catch { refreshed = false; }
-      setNotice(refreshed ? `${kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} đã lưu vào Google Drive.` :
+      setNotice(result.artifact.completion === "partial" ?
+        "Đã lưu phần học liệu tạo được vào Drive. Bản hoàn chỉnh cũ vẫn được giữ; bạn có thể tạo lại phần còn thiếu." :
+        refreshed ? `${kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} đã lưu vào Google Drive.` :
         "Đã lưu học liệu vào Drive. Mở lại PDF để cập nhật danh sách.");
     } catch (caught) {
-      if (operationKey && caught instanceof ApiError && ["RESTART_GENERATION", "GENERATION_SUPERSEDED"].includes(caught.code || "")) {
+      if (!controller.signal.aborted && operationId && signed.length > 0 && signed.length < totalChunks &&
+          !(caught instanceof ApiError && caught.code === "GENERATION_SUPERSEDED")) {
+        try {
+          const partial = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
+            body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
+              requestedCount, summaryProfile: profile, evidenceMode, maps: signed, partial: true }) });
+          resourceRequestRef.current++;
+          activeIdRef.current = partial.artifact.id;
+          setActive(partial.artifact); setAnswers([]); setSubmitted(null); setPreviousAttempt(null); setQuizPage(0);
+          setOptionOrders(partial.artifact.kind === "quiz" ?
+            newOptionOrders((partial.artifact.payload as { questions: QuizQuestion[] }).questions) : []);
+          await refreshArtifacts().catch(() => {});
+          setNotice(`Đã lưu ${signed.length}/${totalChunks} phần tạo được vào Drive. Bạn có thể tiếp tục để hoàn thành tài liệu.`);
+        } catch { /* Keep the original error and signed segment checkpoints for retry. */ }
+      }
+      if (operationKey && caught instanceof ApiError && caught.code === "GENERATION_SUPERSEDED") {
         forgetGeneration(operationKey, ...generationStorage());
         setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
       }
@@ -299,24 +409,34 @@ export default function ReaderClient({ id }: { id: string }) {
     const questions = (active.payload as { questions: QuizQuestion[] }).questions;
     const missing = questions.findIndex((question, index) => !answers[index]?.length ||
       responseType(question) === "select_n" && answers[index].length !== (question as { selectionCount: number }).selectionCount);
-    if (missing >= 0) { setQuizPage(Math.floor(missing / 10)); setError(`Trả lời câu ${missing + 1} trước khi nộp bài.`); return; }
+    if (missing >= 0) { setQuizPage(Math.max(0, questionGroups(questions, active.sections).findIndex((group) => group.indices.includes(missing)))); setSubtopic(""); setError(`Trả lời câu ${missing + 1} trước khi nộp bài.`); return; }
     setError("");
     submittingRef.current = true;
+    setIsSubmitting(true);
     try {
       const result = await api<{ attempt: AttemptRecord }>(`/api/artifacts/${active.id}/attempts`, {
         method: "POST", body: JSON.stringify({ answers }),
       });
-      if (activeIdRef.current === result.attempt.artifactId) { setSubmitted(result.attempt); setPreviousAttempt(result.attempt); }
+      if (activeIdRef.current === result.attempt.artifactId) {
+        setAnswers(result.attempt.answers.map((answer) => Array.isArray(answer) ? answer : [answer]));
+        setSubmitted(result.attempt); setPreviousAttempt(result.attempt);
+      }
     } catch (caught) { if (activeIdRef.current === active.id) setError(caught instanceof Error ? caught.message : "Could not save quiz attempt."); }
-    finally { submittingRef.current = false; }
+    finally { submittingRef.current = false; setIsSubmitting(false); }
   }
 
   if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
   const questions = active?.kind === "quiz" ? (active.payload as { questions: QuizQuestion[] }).questions : [];
-  const quizPageCount = Math.ceil(questions.length / 10);
+  const groups = questionGroups(questions, active?.sections);
+  const quizPageCount = groups.length;
+  const group = groups[quizPage];
+  const groupTopics = [...new Set((group?.indices || []).flatMap((i) => "subtopic" in questions[i] && questions[i].subtopic ? [questions[i].subtopic!] : []))];
+  const selectedTopic = groupTopics.includes(subtopic) ? subtopic : "";
+  const visibleIndices = (group?.indices || []).filter((i) => !selectedTopic || "subtopic" in questions[i] && questions[i].subtopic === selectedTopic);
   const answeredCount = questions.filter((question, index) => (answers[index] || []).length > 0 &&
     (responseType(question) !== "select_n" || (answers[index] || []).length === ("selectionCount" in question ? question.selectionCount : 1))).length;
   const chooseAnswer = (question: QuizQuestion, questionIndex: number, optionIndex: number) => {
+    if (submittingRef.current) return;
     setAnswers((old) => {
       const next = [...old];
       if (responseType(question) === "single_best") next[questionIndex] = [optionIndex];
@@ -331,37 +451,60 @@ export default function ReaderClient({ id }: { id: string }) {
     });
   };
 
-  return <div className="reader-shell"><header className="reader-top"><button className="reader-back" onClick={() => router.push("/")} aria-label="Về thư viện">← <span>Thư viện</span></button><div className="reader-name" title={file.name}>{file.name}</div><div className="reader-top-actions"><span className="current-page">{currentPage}{pdf ? ` / ${pdf.numPages}` : ""}</span><button className="reader-study" onClick={() => setSheetOpen(true)}>✦ <span>Học tập</span></button></div></header>
+  const jumpToPage = (page: number, behavior: ScrollBehavior = "smooth") => {
+    if (window.matchMedia("(max-width: 999px)").matches) setSheetOpen(false);
+    document.getElementById(`pdf-page-${page}`)?.scrollIntoView({ behavior, block: "start" });
+  };
+  const resizePanel = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  return <div className={`reader-shell ${sheetOpen ? "study-open" : ""} ${expanded ? "study-expanded" : ""}`} style={{ "--study-width": `${panelWidth}%` } as React.CSSProperties}><header className="reader-top"><button className="reader-back" onClick={() => router.push("/")} aria-label="Về thư viện">← <span>Thư viện</span></button><div className="reader-name" title={file.name}>{file.name}</div><div className="reader-top-actions">{pdf ? <PagePosition page={currentPage} total={pdf.numPages} onJump={(page) => jumpToPage(page, "instant")} /> : <span className="current-page">{currentPage}</span>}<button className="reader-study" onClick={() => setSheetOpen(true)}>✦ <span>Học tập</span></button></div></header>
     {notice && <div className="reader-alert notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Đóng thông báo">×</button></div>}
     {error && !sheetOpen && <div className="reader-alert error" role="alert">{vietnameseMessage(error)}<button onClick={() => setError("")} aria-label="Đóng thông báo lỗi">×</button></div>}
     {!pdf ? <div className="reader-loading-inline">{error ? <button className="button secondary" onClick={() => window.location.reload()}>Thử mở lại PDF</button> : "Đang mở bản PDF gốc…"}</div> : <main className="pdf-flow" ref={contentRef}>{Array.from({ length: pdf.numPages }, (_, index) => <PageSurface key={index + 1} pdf={pdf} number={index + 1} width={width} active={near.has(index + 1)} />)}</main>}
-    {sheetOpen && <><button className="sheet-backdrop" aria-label="Đóng bảng học tập" onClick={() => setSheetOpen(false)} /><aside className="study-sheet" aria-label="Học liệu của tài liệu"><div className="sheet-header"><div><span className="eyebrow">TÀI LIỆU NÀY</span><h2>{active ? active.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm" : "Học cùng tài liệu"}</h2></div><button className="sheet-close" aria-label="Đóng bảng học tập" onClick={() => setSheetOpen(false)}>×</button></div><div className="sheet-body">
+    {sheetOpen && <><button className="sheet-backdrop" aria-label="Đóng bảng học tập" onClick={() => setSheetOpen(false)} /><aside className="study-sheet" aria-label="Học liệu của tài liệu">
+      <button className="panel-resize" role="separator" aria-label="Đổi độ rộng bảng học tập" aria-orientation="vertical" aria-valuemin={34} aria-valuemax={65} aria-valuenow={panelWidth}
+        onPointerDown={resizePanel} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) setPanelWidth(Math.max(34, Math.min(65, (1 - e.clientX / window.innerWidth) * 100))); }}
+        onPointerUp={(e) => e.currentTarget.releasePointerCapture(e.pointerId)} onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); setPanelWidth((v) => Math.max(34, Math.min(65, v + (e.key === "ArrowLeft" ? 2 : -2)))); } }} />
+      <div className="sheet-header"><div><span className="eyebrow">TÀI LIỆU NÀY</span><h2>{active ? active.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm" : "Học cùng tài liệu"}</h2></div><div className="panel-controls"><button className="panel-expand" aria-label={expanded ? "Thu gọn học liệu" : "Mở rộng học liệu"} onClick={() => setExpanded(!expanded)}>{expanded ? "↙" : "↗"}</button><button className="sheet-close" aria-label="Trở lại PDF" onClick={() => setSheetOpen(false)}>×</button></div></div>
+      {!!artifacts.length && <nav className="resource-tabs" aria-label="Đổi học liệu">{(["summary", "quiz"] as const).map((kind) => { const saved = artifacts.find((a) => a.kind === kind); return saved && <button key={kind} aria-current={active?.kind === kind ? "page" : undefined} onClick={() => active?.id !== saved.id && void openArtifact(saved.id)}>{kind === "summary" ? "Tóm tắt" : "Câu hỏi theo bài"}</button>; })}</nav>}
+      <div className="sheet-body">
       {error && <div className="alert error" role="alert">{vietnameseMessage(error)}<button onClick={() => setError("")} aria-label="Đóng thông báo lỗi">×</button></div>}
-      {running && <div className="processing"><div className="processing-symbol">✦</div><h3>{running.stage}</h3><p>{running.stage === "Đang đọc toàn bộ tài liệu" ? `${running.done}/${running.total} trang` : `${running.done}/${running.total} phần đã hoàn tất`}</p><div className="progress-track"><div style={{ width: `${Math.round(running.done / Math.max(1, running.total) * 100)}%` }} /></div><p className="quiet">Bạn có thể đóng bảng này để đọc tiếp. Khi chuyển ứng dụng, khóa máy hoặc mất mạng, việc tạo có thể tạm dừng. Mở lại Margin trên trình duyệt này và chọn Tiếp tục để dùng các bước đã lưu vào Drive.</p><button className="text-link" disabled={running.committing} onClick={() => abortRef.current?.abort()}>{running.committing ? "Đang xác nhận lưu vào Drive…" : "Dừng xử lý"}</button></div>}{active ? <>
+      {running && <div className="processing"><div className="processing-symbol">✦</div><h3>{running.paused ? "Tạm nghỉ — trở lại Margin và kết nối mạng để tiếp tục" : running.stage}</h3>{running.detail && <p>{running.detail}</p>}<ProcessingElapsed startedAt={processingStartedRef.current} /><p>{running.stage === "Đang đọc toàn bộ tài liệu" ? `${running.done}/${running.total} trang` : `${running.done}/${running.total} phần đã hoàn tất`}</p><div className="progress-track"><div style={{ width: `${Math.round(running.done / Math.max(1, running.total) * 100)}%` }} /></div><p className="quiet">Bạn có thể đóng bảng này để đọc tiếp. Khi chuyển ứng dụng, khóa máy hoặc mất mạng, việc tạo có thể tạm dừng. Mở lại Margin trên trình duyệt này và chọn Tiếp tục để dùng các bước đã lưu vào Drive.</p><button className="text-link" disabled={running.committing} onClick={() => abortRef.current?.abort()}>{running.committing ? "Đang xác nhận lưu vào Drive…" : "Dừng xử lý"}</button></div>}{active ? <>
         <button className="text-link back-to-tools" onClick={() => { resourceRequestRef.current++; activeIdRef.current = null; setActive(null); setAnswers([]); setSubmitted(null); }}>← Học liệu của tài liệu</button>
         <p className="resource-meta">Đã tạo {humanDate(active.createdAt)} · {active.readablePages}/{active.pageCount} trang trích xuất được văn bản{active.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}</p>
+        {active.completion === "partial" && <div className="coverage-warning">{active.kind === "quiz" ?
+          `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang và tạo ${(active.payload as { questions: QuizQuestion[] }).questions.length} câu (mục tiêu gợi ý: ${active.requestedQuestionCount || "không đặt"}). Các câu đã lưu có thể sử dụng; xem lưu ý về nguồn bên dưới. ` :
+          `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang; một số phần chưa tạo được tóm tắt. `}Bản hoàn chỉnh trước đó, nếu có, vẫn được giữ trong Drive.</div>}
         {active.evidenceMode !== "research" && <p className="resource-meta">{active.kind === "quiz"
           ? "Câu hỏi chọn lọc từ PDF; không thay thế việc đọc toàn bộ tài liệu."
           : "Tóm tắt từ văn bản PDF; chưa đối chiếu nguồn ngoài."}</p>}
-        {active.evidenceMode === "research" && <div className="coverage-warning">Đối chiếu nguồn ngoài khi có nội dung phù hợp. {active.evidenceReferences?.length
-          ? <>Các nguồn dưới đây được tham khảo để đối chiếu; điều này không xác minh mọi nhận định: {active.evidenceReferences.map((reference, index) =>
-            <span key={reference.url}>{index ? "; " : ""}<a href={reference.url} target="_blank" rel="noopener noreferrer">{reference.title} ({reference.year})</a>{reference.kind === "curated_guideline_note" ? ` — ghi chú đối chiếu ${reference.reviewedAt || "đã tuyển chọn"}` : reference.kind === "research_abstract" ? " — tóm lược nghiên cứu" : ""}</span>)}</>
-          : "Chưa lấy được nguồn ngoài phù hợp. Học liệu này chỉ dựa trên PDF."}</div>}
+        {active.evidenceMode === "research" && (active.evidenceReferences?.length
+          ? <details className="coverage-warning"><summary><strong>Nguồn đối chiếu bổ sung · {active.evidenceReferences.length}</strong></summary><p>Các nguồn dưới đây được tham khảo để đối chiếu; điều này không xác minh mọi nhận định: {active.evidenceReferences.map((reference, index) =>
+            <span key={reference.url}>{index ? "; " : ""}<a href={reference.url} target="_blank" rel="noopener noreferrer">{reference.title} ({reference.year})</a>{reference.kind === "curated_guideline_note" ? ` — ghi chú đối chiếu ${reference.reviewedAt || "đã tuyển chọn"}` : reference.kind === "research_abstract" ? " — tóm lược nghiên cứu" : ""}</span>)}</p></details>
+          : <p className="coverage-warning">Chưa lấy được nguồn ngoài phù hợp. Học liệu này chỉ dựa trên PDF.</p>)}
         {active.emptyPages.length > 0 && <p className="coverage-warning">Không trích xuất được chữ ở {active.emptyPages.length} trang. Hình ảnh, sơ đồ và bản quét chưa được diễn giải.</p>}
         {active.kind === "quiz" && active.sections && active.assessedSectionIds && active.assessedSectionIds.length < active.sections.filter((section) => section.role !== "front_matter").length &&
           <p className="coverage-warning">Bộ câu hỏi đánh giá {active.assessedSectionIds.length}/{active.sections.filter((section) => section.role !== "front_matter").length} phần học tập đã nhận diện. Chưa đánh giá đủ các phần còn lại.</p>}
-        {!!active.planningLimitations?.length && <div className="coverage-warning"><strong>Giới hạn ma trận học tập</strong><ul>{[...new Set(active.planningLimitations)].map((item, index) => <li key={index}>{item}</li>)}</ul></div>}{active.kind === "summary" ? <SummaryContent text={(active.payload as { text: string }).text} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
+        {!!active.planningLimitations?.length && <details className="coverage-warning"><summary><strong>{active.kind === "summary" ? "Lưu ý về nguồn PDF" : "Lưu ý về nguồn và số câu"} · {[...new Set(active.planningLimitations)].length}</strong></summary><ul>{[...new Set(active.planningLimitations)].map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{active.kind === "summary" ? <SummaryContent text={(active.payload as { text: string }).text} sections={active.sections} onOpenPage={jumpToPage} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
           {submitted && <div className="quiz-score"><strong>{submitted.score}/{submitted.questionCount}</strong><span>câu trả lời đúng</span></div>}
           <p className="resource-meta">Đã trả lời {answeredCount}/{questions.length} câu</p>
-          {questions.slice(quizPage * 10, quizPage * 10 + 10).map((question, offset) => {
-            const index = quizPage * 10 + offset;
+          {!!groups.length && <div className="lesson-navigation"><label>Bài đang học<select value={quizPage} onChange={(e) => { setQuizPage(Number(e.target.value)); setSubtopic(""); }}>{groups.map((g, i) => <option value={i} key={g.id}>{g.title} · {g.indices.filter((index) => !!answers[index]?.length).length}/{g.indices.length} câu</option>)}</select></label>
+            {!!groupTopics.length && <label>Đề mục<select value={selectedTopic} onChange={(e) => setSubtopic(e.target.value)}><option value="">Tất cả đề mục</option>{groupTopics.map((t) => <option key={t}>{t}</option>)}</select></label>}
+            <button className="text-link" onClick={() => jumpToPage(group.startPage)}>Đọc bài trong PDF · trang {group.startPage} ↗</button></div>}
+          {visibleIndices.map((index) => {
+            const question = questions[index];
             const selected = answers[index] || [];
             const correct = correctOptionIds(question);
             const format = responseType(question);
             const isCorrect = selected.length === correct.length && selected.every((id) => correct.includes(id));
             const displayOrder = optionOrders[index] || question.options.map((_, optionIndex) => optionIndex);
+            const sourceLocations = "sourceLocations" in question && question.sourceLocations?.length
+              ? question.sourceLocations : [{ startPage: question.startPage, endPage: question.endPage, excerpt: question.sourceExcerpt }];
             return <section className="quiz-question" key={"id" in question ? question.id : index}>
-              <div className="question-kicker">CÂU {index + 1}/{questions.length} · TRANG {question.startPage}–{question.endPage}</div>
+              <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button></div>
+              {"subtopic" in question && question.subtopic && <p className="question-topic">{question.subtopic}</p>}
+              {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{question.clinicalCase}</p></div>}
               <h3>{question.question}</h3>
               <p className="question-instruction">{format === "single_best" ? "Chọn một đáp án đúng nhất." : format === "select_n"
                 ? `Chọn đúng ${"selectionCount" in question ? question.selectionCount : correct.length} đáp án.`
@@ -369,23 +512,31 @@ export default function ReaderClient({ id }: { id: string }) {
               <div className="quiz-options">{displayOrder.map((optionIndex, displayIndex) => <label key={optionIndex}
                 className={`quiz-option ${selected.includes(optionIndex) ? "chosen" : ""} ${submitted && correct.includes(optionIndex) ? "correct" : ""} ${submitted && selected.includes(optionIndex) && !correct.includes(optionIndex) ? "incorrect" : ""}`}>
                 <input type={format === "single_best" ? "radio" : "checkbox"} name={`question-${index}`}
-                  checked={selected.includes(optionIndex)} disabled={!!submitted}
+                  checked={selected.includes(optionIndex)} disabled={!!submitted || isSubmitting}
                   onChange={() => chooseAnswer(question, index, optionIndex)} />
                 <span className="option-letter">{String.fromCharCode(65 + displayIndex)}</span>
-                <span>{question.options[optionIndex]}{submitted && "optionExplanations" in question && <small className="option-feedback"><strong>{correct.includes(optionIndex) ? selected.includes(optionIndex) ? "Đã chọn đúng. " : "Bỏ sót đáp án đúng. " : selected.includes(optionIndex) ? "Đã chọn đáp án sai. " : "Đã loại đúng. "}</strong>{question.optionExplanations[optionIndex]}</small>}</span>
+                <span>{question.options[optionIndex]}{submitted && "optionExplanations" in question && <small className="option-feedback"><strong>{correct.includes(optionIndex) ? selected.includes(optionIndex) ? "Đã chọn đúng. " : "Bỏ sót đáp án đúng. " : selected.includes(optionIndex) ? "Đã chọn đáp án sai. " : "Đã loại đúng. "}</strong>{displayQuestionExplanation(question.optionExplanations[optionIndex])}</small>}</span>
               </label>)}</div>
               {submitted && <div className="answer-explanation"><strong>{isCorrect ? "Chính xác" :
                 `Đáp án đúng: ${correct.map((id) => String.fromCharCode(65 + displayOrder.indexOf(id))).join(", ")}`}</strong>
-                <p>{question.explanation}</p><small>Trích nguồn: “{question.sourceExcerpt}”</small></div>}
+                <p>{displayQuestionExplanation(question.explanation)}</p><details className="question-sources"><summary>Đối chiếu với PDF · {sourceLocations.length} vị trí</summary>
+                  <p className="quiet">Các trích đoạn giúp định vị nguồn. Mở trang PDF để đọc đầy đủ ngữ cảnh.</p>
+                  {sourceLocations.map((location, locationIndex) => <div className="question-source" key={`${location.startPage}-${locationIndex}`}>
+                    <button className="text-link" onClick={() => jumpToPage(location.startPage)}>Trang {location.startPage}{location.endPage !== location.startPage ? `–${location.endPage}` : ""} ↗</button>
+                    <blockquote>{location.excerpt}</blockquote>
+                  </div>)}
+                </details></div>}
             </section>;
           })}
-          {quizPageCount > 1 && <div className="quiz-pagination"><button className="button secondary" onClick={() => setQuizPage((page) => Math.max(0, page - 1))} disabled={quizPage === 0}>← Trước</button><span>{quizPage + 1} / {quizPageCount}</span><button className="button secondary" onClick={() => setQuizPage((page) => Math.min(quizPageCount - 1, page + 1))} disabled={quizPage >= quizPageCount - 1}>Tiếp →</button></div>}
-          {!submitted ? quizPage === quizPageCount - 1 && <button className="button primary full" onClick={() => void submitQuiz()}>Nộp bài</button> : <button className="button secondary full" onClick={() => { setAnswers([]); setSubmitted(null); setQuizPage(0); setOptionOrders(newOptionOrders(questions, optionOrders)); }}>Làm lại</button>}
+          {quizPageCount > 1 && <div className="quiz-pagination"><button className="button secondary" onClick={() => { setQuizPage((page) => Math.max(0, page - 1)); setSubtopic(""); }} disabled={quizPage === 0}>← Bài trước</button><span>{quizPage + 1} / {quizPageCount} bài</span><button className="button secondary" onClick={() => { setQuizPage((page) => Math.min(quizPageCount - 1, page + 1)); setSubtopic(""); }} disabled={quizPage >= quizPageCount - 1}>Bài tiếp →</button></div>}
+          {!submitted ? <button className="button primary full" disabled={isSubmitting} onClick={() => void submitQuiz()}>{isSubmitting ? "Đang lưu bài làm vào Drive…" : `Nộp bộ câu hỏi · ${answeredCount}/${questions.length}`}</button> : <button className="button secondary full" onClick={() => { setAnswers([]); setSubmitted(null); setQuizPage(0); setSubtopic(""); setOptionOrders(newOptionOrders(questions, optionOrders)); }}>Làm lại</button>}
         </div>}
       </> : <><p className="sheet-intro">Học từ toàn bộ tài liệu. Nội dung, độ dài và số câu hỏi được phân bổ theo kiến thức trong PDF.</p><div className="study-actions">{(["summary", "quiz"] as const).map((kind) => {
-          const saved = artifacts.find((item) => item.kind === kind);
+          const saved = artifacts.find((item) => item.kind === kind && item.completion !== "partial") ||
+            artifacts.find((item) => item.kind === kind);
+          const partial = artifacts.find((item) => item.kind === kind && item.completion === "partial" && item.id !== saved?.id);
           return <div className="resource-action" key={kind}><button className="study-action" disabled={!pdf || !!running && !saved}
-            onClick={() => saved ? void openArtifact(saved.id) : void run(kind)}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>{saved && <button className="text-link regenerate" disabled={!!running || !pdf} onClick={() => void run(kind)}>{resumable.has(kind) ? "Tiếp tục phần đang tạo" : kind === "summary" ? "Tạo lại tóm tắt" : "Tạo lại trắc nghiệm"}</button>}</div>;
+            onClick={() => saved ? void openArtifact(saved.id) : void run(kind)}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{saved?.completion === "partial" ? "Xem phần đã tạo" : kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>{partial && <button className="text-link regenerate" onClick={() => void openArtifact(partial.id)}>Xem bản một phần</button>}{saved && <button className="text-link regenerate" disabled={!!running || !pdf} onClick={() => void run(kind)}>{resumable.has(kind) ? "Tiếp tục phần đang tạo" : kind === "summary" ? "Tạo lại tóm tắt" : "Tạo lại trắc nghiệm"}</button>}</div>;
         })}</div><p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
     </div></aside></>}
   </div>;

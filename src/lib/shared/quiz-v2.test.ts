@@ -56,4 +56,14 @@ describe("multiple-response assessment contract", () => {
     expect(() => validateQuestionsV2([raw], dental, ["single_best"], ["management"], 1, 1))
       .toThrow(/invented a clinical drug/);
   });
+  it("distinguishes Vietnamese words from letter-linked answer choices", () => {
+    const base = item("single_best", [0], null);
+    const ordinary = { ...base, options: [...base.options] };
+    ordinary.options[0] = "Giai đoạn các bệnh thoái hóa và bệnh do con người gây ra.";
+    expect(validateQuestionsV2([ordinary], source, ["single_best"], ["mechanism"], 1, 1)).toHaveLength(1);
+    const linked = { ...base, options: [...base.options] };
+    linked.options[0] = "A và B đều đúng theo nguồn.";
+    expect(() => validateQuestionsV2([linked], source, ["single_best"], ["mechanism"], 1, 1))
+      .toThrow(/independent options/);
+  });
 });

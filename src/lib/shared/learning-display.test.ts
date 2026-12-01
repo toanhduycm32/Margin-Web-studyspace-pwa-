@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { displayQuestionExplanation } from "./learning-navigation";
+
+describe("reader explanation citations", () => {
+  it("normalizes explicit E citations while preserving the authored relationship", () => {
+    const examples = [
+      ["Theo E39-E40, lợi dính bám chặt vào màng xương, vững chắc và đàn hồi.",
+        "Theo tài liệu, lợi dính bám chặt vào màng xương, vững chắc và đàn hồi."],
+      ["Theo E41 và E27–E28, đường ranh giới lợi-niêm mạc phân định hai vùng này.",
+        "Theo tài liệu, đường ranh giới lợi-niêm mạc phân định hai vùng này."],
+      ["Theo E154–E155, biểu mô nối không sừng hóa, dày 3-4 lớp sớm và tăng theo tuổi.",
+        "Theo tài liệu, biểu mô nối không sừng hóa, dày 3-4 lớp sớm và tăng theo tuổi."],
+      ["Độ sâu là 2–3 mm (nguồn: E30; E34-E38).", "Độ sâu là 2–3 mm (nguồn: tài liệu PDF)."],
+      ["Quan hệ này đúng theo E41, E27-E28; giữ điều kiện của nguồn.",
+        "Quan hệ này đúng theo tài liệu; giữ điều kiện của nguồn."],
+    ];
+    for (const [input, expected] of examples) {
+      expect(displayQuestionExplanation(input)).toBe(expected);
+      expect(displayQuestionExplanation(expected)).toBe(expected);
+    }
+  });
+
+  it("preserves ambiguous medical identifiers and bare parenthetical codes", () => {
+    for (const text of [
+      "Đái tháo đường (E11-E14) được phân loại theo ICD-10.",
+      "Mã E11.9 và E14.9 cần được giữ nguyên.",
+      "Theo ICD-10 E11-E14, cần xác định đúng mã bệnh.",
+      "Theo E11.9, phân nhóm này có mã thập phân.",
+      "Vitamin E và prostaglandin E1, E2 là các thuật ngữ cần giữ.",
+      "Nguồn: E11.9 là mã được dẫn trong đoạn này.",
+      "Biểu mô không sừng hóa (E154).",
+      "Các số đo là 2–3 mm, 1,8 mm và 0,69 mm.",
+    ]) expect(displayQuestionExplanation(text)).toBe(text);
+  });
+});

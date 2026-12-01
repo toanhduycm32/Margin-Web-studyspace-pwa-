@@ -1,7 +1,7 @@
 import { appOrigin, isAuthorizedEmail } from "./config";
 import { seal, unseal } from "./crypto";
 import { AppError, failure } from "./errors";
-import { refreshAccessToken } from "./google";
+import { refreshAccessToken, withGoogleTokenRefresh } from "./google";
 
 export type Session = {
   sub: string;
@@ -67,9 +67,10 @@ export async function withSession(request: Request,
   try {
     checkOrigin(request);
     const { session, renewed } = await readSession(request);
-    const response = await handler(session);
+    const initialToken = session.accessToken;
+    const response = await withGoogleTokenRefresh(session, () => handler(session));
     response.headers.set("Cache-Control", "no-store");
-    if (renewed && !response.headers.get("Set-Cookie")?.includes(`${SESSION_COOKIE}=`)) {
+    if ((renewed || initialToken !== session.accessToken) && !response.headers.get("Set-Cookie")?.includes(`${SESSION_COOKIE}=`)) {
       response.headers.append("Set-Cookie", sessionCookie(session));
     }
     return response;

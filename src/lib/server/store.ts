@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AppDataMeta } from "./google";
 import { createAppData, deleteAppData, driveFile, findAppData, listAppData, readAppData, updateAppData } from "./google";
 import { AppError } from "./errors";
@@ -93,22 +94,23 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
     const existing = await findAppData(accessToken, name);
     if (existing) {
       const saved = await readAppData<ArtifactRecord>(accessToken, existing.id);
-      if (saved.id !== id || saved.documentId !== artifact.documentId || saved.sourceMd5 !== artifact.sourceMd5 ||
-          saved.kind !== artifact.kind || saved.ruleVersion !== artifact.ruleVersion ||
-          saved.summaryProfile !== artifact.summaryProfile ||
-          (saved.kind === "quiz" && "questions" in saved.payload && "questions" in artifact.payload &&
-            saved.payload.questions.length !== artifact.payload.questions.length)) {
+      const { id: savedId, createdAt: _createdAt, ...savedContent } = saved;
+      // A replay is safe only if the complete published resource is identical.
+      // Equal question counts or matching metadata can still conceal stale work.
+      if (savedId !== id || !isDeepStrictEqual(JSON.parse(JSON.stringify(savedContent)),
+        JSON.parse(JSON.stringify(artifact)))) {
         throw new AppError(409, "This operation ID belongs to a different learning resource.");
       }
-      if (artifact.generation) await retireSuperseded(accessToken, saved);
+      if (artifact.generation && artifact.completion !== "partial") await retireSuperseded(accessToken, saved);
       return saved;
     }
   }
   const full: ArtifactRecord = { ...artifact, id, createdAt: new Date().toISOString() };
   await createAppData(accessToken, name, full,
     { kind: "artifact", documentId: full.documentId, artifactId: full.id, artifactKind: full.kind,
-      sourceMd5: full.sourceMd5, ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) }, `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`);
-  if (full.generation) await retireSuperseded(accessToken, full);
+      sourceMd5: full.sourceMd5, completion: full.completion || "complete",
+      ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) }, `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`);
+  if (full.generation && full.completion !== "partial") await retireSuperseded(accessToken, full);
   return full;
 }
 
@@ -137,11 +139,15 @@ export async function listArtifacts(accessToken: string, documentId: string) {
   for (const meta of files) {
     const kind = meta.appProperties?.artifactKind || "";
     if (!["summary", "quiz"].includes(kind) || !/^[0-9a-f-]{36}$/i.test(meta.appProperties?.artifactId || "")) continue;
-    const old = winners.get(kind);
-    if (!old || artifactOrder(meta) > artifactOrder(old)) winners.set(kind, meta);
+    const key = `${kind}:${meta.appProperties?.completion === "partial" ? "partial" : "complete"}`;
+    const old = winners.get(key);
+    if (!old || artifactOrder(meta) > artifactOrder(old)) winners.set(key, meta);
   }
-  return [...winners.values()].map((meta) => ({ id: meta.appProperties?.artifactId || "", kind: meta.appProperties?.artifactKind || "",
-    sourceMd5: meta.appProperties?.sourceMd5 || "", createdAt: meta.modifiedTime || "", recordId: meta.id }))
+  return [...winners.values()].sort((a, b) =>
+    (a.appProperties?.completion === "partial" ? 1 : 0) - (b.appProperties?.completion === "partial" ? 1 : 0))
+    .map((meta) => ({ id: meta.appProperties?.artifactId || "", kind: meta.appProperties?.artifactKind || "",
+      completion: meta.appProperties?.completion === "partial" ? "partial" as const : "complete" as const,
+      sourceMd5: meta.appProperties?.sourceMd5 || "", createdAt: meta.modifiedTime || "", recordId: meta.id }))
     .filter((item) => /^[0-9a-f-]{36}$/i.test(item.id));
 }
 
@@ -153,7 +159,8 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
   try { files = await artifactFiles(accessToken, accepted.documentId); }
   catch { console.warn("artifact_cleanup_deferred", { kind: accepted.kind }); return; }
   const rank = `${accepted.generation!.startedAt}|${accepted.generation!.operationId}`;
-  const newer = files.find((meta) => meta.appProperties?.artifactKind === accepted.kind && artifactOrder(meta) > rank);
+  const newer = files.find((meta) => meta.appProperties?.artifactKind === accepted.kind &&
+    meta.appProperties?.completion !== "partial" && artifactOrder(meta) > rank);
   if (newer) {
     // A delayed older operation must not resurrect a resource or remove the winner.
     for (const meta of files.filter((file) => file.appProperties?.artifactId === accepted.id)) {
@@ -163,7 +170,8 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
   }
   for (const meta of files) {
     if (meta.appProperties?.documentId !== accepted.documentId || meta.appProperties?.artifactKind !== accepted.kind ||
-        meta.appProperties?.artifactId === accepted.id || artifactOrder(meta) >= rank) continue;
+        meta.appProperties?.artifactId === accepted.id || artifactOrder(meta) > rank ||
+        (artifactOrder(meta) === rank && meta.appProperties?.completion !== "partial")) continue;
     try {
       // Delete dependent attempts only for exactly the superseded quiz identity.
       if (accepted.kind === "quiz") {
@@ -223,8 +231,9 @@ export async function getArtifact(accessToken: string, artifactId: string): Prom
 
 export async function saveAttempt(accessToken: string, attempt: Omit<AttemptRecord, "id" | "createdAt">): Promise<AttemptRecord> {
   const assertCurrent = async () => {
-    const current = (await listArtifacts(accessToken, attempt.documentId)).find((item) => item.kind === "quiz");
-    if (!current || current.id !== attempt.artifactId) throw new AppError(409, "Bộ câu hỏi này đã được thay thế. Mở bộ hiện hành để làm bài mới.");
+    const current = (await listArtifacts(accessToken, attempt.documentId)).some((item) =>
+      item.kind === "quiz" && item.id === attempt.artifactId);
+    if (!current) throw new AppError(409, "Bộ câu hỏi này đã được thay thế. Mở bộ hiện hành để làm bài mới.");
   };
   await assertCurrent();
   const full: AttemptRecord = { ...attempt, id: randomUUID(), createdAt: new Date().toISOString() };

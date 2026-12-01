@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { checkpointEvidence, checkpointInference, GenerationContinuation, withGenerationCheckpoints,
+import { createHash } from "node:crypto";
+import { checkpointEvidence, checkpointInference, GenerationContinuation, peekFirstInference, withGenerationCheckpoints,
   checkpointProviderUnavailable, markCheckpointProviderUnavailable, type CheckpointStore, type CheckpointValue } from "./generation-checkpoints";
-import { summarizeChunk } from "./nvidia";
 import { AppError } from "./errors";
 
 function memoryStore(): CheckpointStore {
@@ -11,25 +11,20 @@ function memoryStore(): CheckpointStore {
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
-it("persists a real summary draft before yielding and reviews it on the next request without regenerating", async () => {
-  vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-  const digest = "Phương pháp được áp dụng khi có đồng thời điều kiện A và B. Ngoại lệ C cần được loại trừ trước khi áp dụng phương pháp trong tình huống đã nêu.";
-  const completion = (value: unknown) => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(value) } }] });
-  const fetch = vi.fn().mockResolvedValueOnce(completion({ digest }))
-    .mockResolvedValueOnce(completion({ checks: [{ unit: 1, references: ["E1"], issue: "" }], omissions: [] }));
-  vi.stubGlobal("fetch", fetch);
-  const reserve = vi.fn(async () => {});
-  const store = memoryStore();
-  const models: string[] = [];
-  const run = () => withGenerationCheckpoints(store, () => summarizeChunk(
-    digest, 1, 1, "medical", "Điều kiện áp dụng", "heading",
-    40, reserve, undefined, [], (model) => models.push(model)));
-  await expect(run()).rejects.toBeInstanceOf(GenerationContinuation);
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(await run()).toBe(digest);
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(reserve).toHaveBeenCalledTimes(2);
-  expect(models).toHaveLength(3); // The saved draft retains its actual model attribution.
+it("peeks exact standalone draft ownership without writing, generating, or replaying rejected legacy rounds", async () => {
+  const store = memoryStore(), identity = { model: "primary", prompt: "unchanged original source" };
+  const write = vi.spyOn(store, "write"), generate = vi.fn(async () => ({ content: "original draft", model: "primary" }));
+  expect(await peekFirstInference(store, identity)).toEqual({ value: null, hasHistory: false });
+  expect(write).not.toHaveBeenCalled();
+  await withGenerationCheckpoints(store, () => checkpointInference(identity, generate));
+  write.mockClear();
+  expect(await peekFirstInference(store, identity)).toEqual({ value: { content: "original draft", model: "primary" }, hasHistory: true });
+  expect(await peekFirstInference(store, { ...identity, prompt: "changed" })).toEqual({ value: null, hasHistory: false });
+  expect(write).not.toHaveBeenCalled(); expect(generate).toHaveBeenCalledTimes(1);
+  const legacy = memoryStore(), hash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  await legacy.write(`round-0-inference-${hash}`, { content: "rejected legacy" });
+  await legacy.write("round-0-failed", { content: "failed" });
+  expect(await peekFirstInference(legacy, identity)).toEqual({ value: null, hasHistory: true });
 });
 
 it("keeps rejected drafts and review decisions recoverable while requiring a newly reviewed repair", async () => {
@@ -95,6 +90,56 @@ it("does not replay a permanently rejected response forever and bounds repeated 
   });
   for (let round = 0; round < 3; round++) await expect(run()).rejects.toMatchObject({ code: "RESTART_SECTION" });
   expect(generate).toHaveBeenCalledTimes(3);
-  await expect(run()).rejects.toMatchObject({ code: "RESTART_GENERATION" });
+  await expect(run()).rejects.toMatchObject({ code: "GENERATION_REVIEW_REQUIRED" });
   expect(generate).toHaveBeenCalledTimes(3);
+});
+
+it("recovers changed requests or review policy without resetting rejected-policy limits or accepted siblings", async () => {
+  const store = memoryStore();
+  const accepted = vi.fn(async () => ({ content: "accepted sibling" }));
+  const sibling = () => withGenerationCheckpoints(store, () => checkpointInference({ prompt: "unaffected section" }, accepted));
+  expect(await sibling()).toBe("accepted sibling");
+  const generate = vi.fn(async () => ({ content: "candidate" }));
+  const run = (model: string, revision: string, reject = true) => withGenerationCheckpoints(store, async () => {
+    const result = await checkpointInference({ prompt: "same source", model }, generate);
+    if (reject) throw new AppError(422, "Material issue", "RESTART_SECTION");
+    return result;
+  }, revision);
+  for (let round = 0; round < 3; round++) await expect(run("model-a", "review-1")).rejects.toMatchObject({ code: "RESTART_SECTION" });
+  await expect(run("model-a", "review-1")).rejects.toMatchObject({ code: "GENERATION_REVIEW_REQUIRED" });
+  expect(generate).toHaveBeenCalledTimes(3);
+
+  expect(await run("model-b", "review-1", false)).toBe("candidate");
+  expect(await run("model-a", "review-2", false)).toBe("candidate");
+  expect(generate).toHaveBeenCalledTimes(5);
+  expect(await run("model-a", "review-2", false)).toBe("candidate");
+  await expect(run("model-a", "review-1")).rejects.toMatchObject({ code: "GENERATION_REVIEW_REQUIRED" });
+  expect(generate).toHaveBeenCalledTimes(5);
+  expect(await sibling()).toBe("accepted sibling");
+  expect(accepted).toHaveBeenCalledTimes(1);
+});
+
+it("migrates exact legacy requests only from an unfailed round and never replays rejected responses", async () => {
+  const identity = { prompt: "same source", model: "test" };
+  const hash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  const store = memoryStore();
+  await store.write(`round-0-inference-${hash}`, { content: "rejected legacy draft" });
+  await store.write("round-0-failed", { content: "validation-failed" });
+  await store.write(`round-1-inference-${hash}`, { content: "unfinished legacy candidate" });
+  const generate = vi.fn(async () => ({ content: "fresh" }));
+  const run = () => withGenerationCheckpoints(store, () => checkpointInference(identity, generate));
+  expect(await run()).toBe("unfinished legacy candidate");
+  expect(generate).not.toHaveBeenCalled();
+  // The migrated request is now independent of the old key; a different exact
+  // request still needs inference, and failed-round content cannot migrate.
+  await store.write(`round-1-inference-${hash}`, { content: "changed legacy bytes" });
+  expect(await run()).toBe("unfinished legacy candidate");
+  expect(await withGenerationCheckpoints(store, () => checkpointInference({ ...identity, model: "changed" }, generate))).toBe("fresh");
+  const rejected = memoryStore();
+  for (let round = 0; round < 3; round++) {
+    await rejected.write(`round-${round}-inference-${hash}`, { content: "rejected legacy draft" });
+    await rejected.write(`round-${round}-failed`, { content: "validation-failed" });
+  }
+  expect(await withGenerationCheckpoints(rejected, () => checkpointInference(identity, generate))).toBe("fresh");
+  expect(generate).toHaveBeenCalledTimes(2);
 });

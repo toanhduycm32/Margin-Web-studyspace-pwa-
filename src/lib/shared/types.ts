@@ -44,6 +44,12 @@ export type QuizQuestionV2 = {
   startPage: number;
   endPage: number;
   objectiveId?: string;
+  sectionId?: string;
+  subtopic?: string;
+  knowledgeTarget?: string;
+  assessmentObjective?: string;
+  clinicalCase?: string;
+  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean }>;
   shuffleOptions?: boolean;
 };
 export type QuizQuestion = LegacyQuizQuestion | QuizQuestionV2;
@@ -96,6 +102,10 @@ export type ArtifactRecord = {
   learningObjectives?: LearningObjective[];
   assessedObjectiveIds?: string[];
   planningLimitations?: string[];
+  completion?: "complete" | "partial";
+  coveredThroughPage?: number;
+  plannedChunkCount?: number;
+  requestedQuestionCount?: number;
   payload: { text: string } | { questions: QuizQuestion[] };
 };
 
@@ -123,6 +133,7 @@ export type MapRecord = {
   pageCount: number;
   requestedCount: number;
   textHash: string;
+  boundaryContextHash?: string;
   emptyPages: number[];
   ruleVersion?: string;
   summaryProfile?: string;
@@ -131,6 +142,10 @@ export type MapRecord = {
   plannedFormats?: ResponseType[];
   plannedFamilies?: string[];
   digest?: string;
+  summarySelections?: SummarySelectionBlock[];
+  summaryReviewRevision?: string;
+  summaryReviewBaseSignature?: string;
+  summaryReselection?: { revision: string; planId: string; baseSignature: string };
   questions?: QuizQuestion[];
   evidenceMode?: EvidenceMode;
   evidenceReferences?: EvidenceReference[];
@@ -138,6 +153,16 @@ export type MapRecord = {
   operationId?: string;
   objectives?: LearningObjective[];
   planningLimitations?: string[];
+  segmentStatus?: "complete" | "partial";
+  duplicateRepair?: { round: number; planHash: string; baseSignature: string };
+  questionReviewRevision?: string;
+  reviewBaseSignature?: string;
+};
+
+export type SummarySelectionBlock = {
+  heading: string;
+  headingLocation: { page: number; line: number };
+  passages: Array<{ text: string; spans: Array<{ page: number; fromLine: number; lines: string[] }> }>;
 };
 
 export type SignedMap = { map: MapRecord; signature: string };
@@ -154,3 +179,5 @@ export type DriveFile = {
 };
 export type ChunkProgress = { pending: true; completedQuestions: number; totalQuestions: number; stage?: string };
 export type ChunkResult = SignedMap | ChunkProgress;
+export type QuizRepair = { round: number; chunkIndexes: number[] };
+export type FinalizeResult = { artifact: ArtifactRecord } | { repair: QuizRepair };

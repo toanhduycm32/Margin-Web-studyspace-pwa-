@@ -73,11 +73,55 @@ describe("Drive artifact replacement", () => {
     expect((await save("A", "summary", 2)).id).toBe(newer.id);
     expect(drive.files.get("A")).toHaveLength(1);
   });
+  it("refuses to replay an operation with changed content even when its size is unchanged", async () => {
+    const summary = artifact("summary", 1);
+    const publishedSummary = await saveArtifact("A", summary.data, summary.operationId);
+    await expect(saveArtifact("A", { ...summary.data, payload: { text: "Một nội dung học tập khác." } },
+      summary.operationId)).rejects.toMatchObject({ status: 409 });
+
+    const quiz = artifact("quiz", 2);
+    const question = { id: "q1", stem: "Original" };
+    const first = { ...quiz.data, payload: { questions: [question] } } as typeof quiz.data;
+    const publishedQuiz = await saveArtifact("A", first, quiz.operationId);
+    const changed = { ...quiz.data, payload: { questions: [{ ...question, stem: "Revised" }] } } as typeof quiz.data;
+    await expect(saveArtifact("A", changed, quiz.operationId)).rejects.toMatchObject({ status: 409 });
+    expect((await saveArtifact("A", summary.data, summary.operationId)).id).toBe(publishedSummary.id);
+    expect((await saveArtifact("A", first, quiz.operationId)).id).toBe(publishedQuiz.id);
+  });
   it("does not report a successful write as failed when cleanup discovery is unavailable", async () => {
     drive.failList = true;
     const newer = await save("A", "summary", 2);
     drive.failList = false;
     expect((await listArtifacts("A", newer.documentId))[0].id).toBe(newer.id);
+  });
+  it("keeps an accepted complete resource while making a partial replacement available", async () => {
+    const complete = await save("A", "summary", 1);
+    const next = artifact("summary", 2);
+    const partial = await saveArtifact("A", { ...next.data, completion: "partial" }, next.operationId);
+    expect((await listArtifacts("A", complete.documentId)).map((item) => [item.id, item.completion])).toEqual([
+      [complete.id, "complete"], [partial.id, "partial"],
+    ]);
+    expect(drive.files.get("A")!.filter((file) => file.meta.appProperties?.kind === "artifact")).toHaveLength(2);
+  });
+  it("promotes a later complete result from the same generation after a saved prefix", async () => {
+    const old = await save("A", "summary", 1);
+    const next = artifact("summary", 2);
+    const partial = await saveArtifact("A", { ...next.data, completion: "partial", coveredThroughPage: 1 },
+      `${next.operationId}:partial:1`);
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([old.id, partial.id]);
+    const complete = await saveArtifact("A", next.data, next.operationId);
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([complete.id]);
+  });
+  it("allows a saved partial quiz to keep its own progress until a complete replacement arrives", async () => {
+    const old = await save("A", "quiz", 1);
+    const next = artifact("quiz", 2);
+    const partial = await saveArtifact("A", { ...next.data, completion: "partial" }, next.operationId);
+    const attempt = { schema: 2 as const, artifactId: partial.id, documentId: partial.documentId,
+      answers: [], score: 0, questionCount: 0 };
+    await saveAttempt("A", attempt);
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([old.id, partial.id]);
+    await save("A", "quiz", 3);
+    await expect(saveAttempt("A", attempt)).rejects.toMatchObject({ status: 409 });
   });
   it("removes attempts only for the replaced quiz and refuses a stale attempt submission", async () => {
     const old = await save("A", "quiz", 1);

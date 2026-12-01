@@ -48,7 +48,8 @@ describe("PDF.js Drive range transport", () => {
     transport.requestDataRange(0, bytes.length);
     await vi.waitFor(() => expect(received.length + failures.length).toBe(1));
     expect(failures).toEqual([]);
-    expect(received[0]).toEqual(bytes);
+    expect(received[0].length).toBe(bytes.length);
+    expect(Buffer.compare(received[0], bytes)).toBe(0);
     expect(Math.max(...requestedSizes)).toBeLessThanOrEqual(1024 * 1024);
   });
   it("loads and renders a PDF through multiple exact byte ranges", async () => {

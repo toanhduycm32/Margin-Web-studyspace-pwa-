@@ -1,7 +1,10 @@
 import { canonicalSummaryTarget, VIETNAMESE_STANDARD } from "./education";
 import type { ResponseType } from "./types";
 
-export const STUDY_RULE_VERSION = "2026-11-28-source-selection-2";
+export const STUDY_RULE_VERSION = "2026-11-30-source-conflict-list-units-2";
+// A reviewer revision rechecks accepted quiz maps without invalidating their
+// source/generation identities or regenerating already valid questions.
+export const QUESTION_REVIEW_REVISION = "2026-11-29-task-key-answer-leak-veto-2";
 
 export type StudyDomain = "general" | "medical" | "dental";
 
@@ -70,7 +73,8 @@ export const QUESTION_FAMILY_RULES: Record<typeof QUESTION_FAMILIES[number], str
   integrated_case: "Connect two or more supported clinical concepts in a short educational case without inventing a medically consequential premise.",
 };
 
-export const ASSESSMENT_ITEM_RULES = `Độ khó: remember = nhận diện một dữ kiện; understand = giải thích/phân biệt một quan hệ; apply = áp dụng một quy tắc có điều kiện; analyze = kết hợp từ hai quan hệ được hỗ trợ. Không nâng độ khó bằng câu chữ rối, số liệu không cần thiết hay ngoại lệ ngoài nguồn.
+export const ASSESSMENT_ITEM_RULES = `Ưu tiên câu lý thuyết rõ ràng ở mức trung bình: hiểu quan hệ, phân biệt khái niệm và áp dụng điều kiện có trong nguồn. Dùng tình huống lâm sàng ngắn khi tài liệu đủ chứng cứ; không ép mọi câu thành ca khó. Mức độ phức tạp và độ dài lời giải là mục tiêu chất lượng, không quan trọng hơn khóa đúng và giá trị ôn tập.
+Độ khó: remember = nhận diện một dữ kiện; understand = giải thích/phân biệt một quan hệ; apply = áp dụng một quy tắc có điều kiện; analyze = kết hợp từ hai quan hệ được hỗ trợ. Không nâng độ khó bằng câu chữ rối, số liệu không cần thiết hay ngoại lệ ngoài nguồn.
 Khóa đáp án: kiểm tra từng lựa chọn dưới cùng điều kiện; một nhận định đúng nhưng ít liên quan không được gán sai. Nhiễu: đảo quan hệ, nhầm cơ chế, thiếu điều kiện, dùng nhầm tiêu chí hoặc lẫn nguyên nhân với hậu quả; phải có cơ sở giải thích rõ vì sao sai.
 Loại câu nếu thiếu dữ kiện phân biệt, có nhiều đáp án hợp lý ngoài khóa, lặp một mục tiêu bằng thay tên, hoặc cần kiến thức ngoài PDF. Giải thích phải nêu quan hệ được kiểm tra, áp dụng chứng cứ và sửa ngộ nhận của từng lựa chọn; không chỉ nhắc lại chữ đúng/sai.`;
 

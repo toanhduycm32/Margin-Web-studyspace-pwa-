@@ -18,19 +18,14 @@ vi.mock("./store", () => ({
 vi.mock("./ai-admission", () => ({ withAiAdmission: async (_principal: unknown, fn: (reserve: () => Promise<void>) => unknown) => fn(async () => {}) }));
 afterEach(() => { checkpointValues.clear(); vi.resetAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it("does not expose or finalize an unreviewed draft and resumes a rejected summary through a reviewed repair", async () => {
+it("stores useful model prose in one call and reuses its signed Drive map", async () => {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 7).toString("base64"));
   const maps = new Map<string, SignedMap>();
   vi.mocked(getMap).mockImplementation(async (_token, name) => maps.get(name) || null);
   vi.mocked(saveMap).mockImplementation(async (_token, name, map) => { maps.set(name, structuredClone(map)); });
-  const digest = "Phương pháp được áp dụng khi có đồng thời điều kiện A và B. Ngoại lệ C cần được loại trừ trước khi áp dụng phương pháp trong tình huống đã nêu.";
-  const fixed = digest + " Điều kiện D cũng phải được bảo đảm.";
-  const completion = (value: unknown) => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(value) } }] });
-  const fetch = vi.fn().mockResolvedValueOnce(completion({ digest }))
-    .mockResolvedValueOnce(completion({ checks: [{ unit: 1, references: ["E1"], issue: "Thiếu điều kiện D." }], omissions: [] }))
-    .mockResolvedValueOnce(completion({ digest: fixed }))
-    .mockResolvedValueOnce(completion({ checks: [{ unit: 1, references: ["E1"], issue: "" }], omissions: [] }));
+  const fixed = "Phương pháp được áp dụng khi có đồng thời điều kiện A và B. Ngoại lệ C cần được loại trừ trước khi áp dụng phương pháp trong tình huống đã nêu. Điều kiện D cũng phải được bảo đảm.";
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: { content: fixed } }] }));
   vi.stubGlobal("fetch", fetch);
   const principal = { sub: "alice", accessToken: "alice-token" };
   const input: ChunkInput = { kind: "summary", operationId: "12345678-1234-1234-1234-123456789abc",
@@ -39,20 +34,13 @@ it("does not expose or finalize an unreviewed draft and resumes a rejected summa
     text: `Page 1\n${fixed}`,
     section: { id: "section-1", title: "Điều kiện áp dụng", startPage: 1, endPage: 1, source: "heading" },
     summaryProfile: "medical", wordTarget: 40 };
-  for (let request = 1; request <= 3; request++) {
-    const pending = await processChunk(principal, input);
-    expect(pending).toMatchObject({ pending: true });
-    expect("map" in pending).toBe(false);
-    expect(fetch).toHaveBeenCalledTimes(request);
-    expect(saveMap).not.toHaveBeenCalled();
-    expect(saveArtifact).not.toHaveBeenCalled();
-  }
   const result = await processChunk(principal, input);
   if ("pending" in result) throw Error("Expected accepted map");
   expect(result.map.digest).toBe(fixed);
   expect(verifyMap(result.map, result.signature)).toBe(true);
   expect(await processChunk(principal, input)).toEqual(result);
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(saveMap).toHaveBeenCalledTimes(1);
   await finalize(principal, { kind: "summary", operationId: input.operationId, documentId: input.documentId,
     sourceMd5: input.sourceMd5, requestedCount: 0, summaryProfile: "medical",
     maps: [JSON.parse(JSON.stringify(result))] });

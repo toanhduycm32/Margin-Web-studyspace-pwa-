@@ -1,147 +1,118 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateChunkQuestions, summarizeChunk, inferenceControls } from "./nvidia";
-import { AppError } from "./errors";
+import { createHash } from "node:crypto";
+import { callNvidia, modelName } from "./nvidia";
+import { GENERATION_RECOVERY_REVISION, withGenerationCheckpoints } from "./generation-checkpoints";
 
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
-describe("NVIDIA reasoning request", () => {
-  it("sends every requested item schema and reports exhausted validation as a recoverable error", async () => {
+it("keeps MiniMax as the only active model even with a stale deployment override", () => {
+  vi.stubEnv("NVIDIA_MODEL", "mistralai/mistral-large-4-1t-a52b");
+  expect(modelName()).toBe("minimaxai/minimax-m3.1-flash");
+});
+describe("local long inference", () => {
+  function configure() {
+    vi.stubEnv("VERCEL", undefined); vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", "1");
+    vi.stubEnv("APP_ORIGIN", "http://localhost:3000");
     vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    const fetchMock = vi.fn().mockImplementation(async () => Response.json({
-      choices: [{ finish_reason: "stop", message: { content: '{"questions":[]}' } }],
+    vi.stubEnv("NVIDIA_MODEL", "mistralai/mistral-large-4-1t-a52b");
+  }
+  const event = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }] })}\n\n`;
+
+  it("accepts a completed answer after the old wall limit without exposing reasoning", async () => {
+    configure(); vi.useFakeTimers();
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (_url, options: RequestInit) => {
+      expect(JSON.parse(String(options.body)).stream).toBe(true);
+      expect(JSON.parse(String(options.body)).max_tokens).toBe(8500);
+      return new Response(new ReadableStream({ start(controller) {
+        const send = (text: string) => controller.enqueue(new TextEncoder().encode(text));
+        setTimeout(() => send(event({ reasoning_content: "PRIVATE_REASONING_SENTINEL" })), 100_000);
+        setTimeout(() => send(event({ reasoning_content: "Still computing" })), 250_000);
+        setTimeout(() => {
+          const text = new TextEncoder().encode(event({ content: '{"digest":"Tủy răng"}' }, "stop") + "data: [DONE]\n\n");
+          // The UTF-8 decoder and line parser must handle arbitrary transport cuts.
+          for (let index = 0; index < text.length; index += 7) controller.enqueue(text.slice(index, index + 7));
+          controller.close();
+        }, 400_000);
+      } }));
     }));
+    const result = callNvidia("Source", 8500, 1024, async () => {});
+    await vi.advanceTimersByTimeAsync(400_001);
+    expect(await result).toBe('{"digest":"Tủy răng"}');
+    expect(JSON.stringify(info.mock.calls)).not.toContain("PRIVATE_REASONING_SENTINEL");
+    expect(info.mock.calls[0][1]).toMatchObject({ outcome: "completed", elapsedMs: 400_000 });
+  });
+
+  it.each([
+    [event({ content: "Partial answer" }, "length") + "data: [DONE]\n\n", "incomplete"],
+    [event({ content: "Apparently finished" }, "stop"), "before a completed answer"],
+    [event({ reasoning_content: "No final answer" }, "stop") + "data: [DONE]\n\n", "no final answer"],
+  ])("does not checkpoint an incomplete stream %#", async (body, message) => {
+    configure();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+    const write = vi.fn();
+    await expect(withGenerationCheckpoints({ read: async () => null, write },
+      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow(message);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    event({ content: "Truncated" }, "length") + event({}, "stop"),
+    event({ content: "Finished" }, "stop") + event({ content: "Unexpected suffix" }),
+    event({ content: "Finished" }, "stop") + event({ reasoning_content: "Unexpected reasoning" }),
+    event({ content: "Finished" }, "stop") + event({}, "length"),
+  ])("rejects events that contradict a terminal stream choice %#", async (body) => {
+    configure();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body + "data: [DONE]\n\n")));
+    const write = vi.fn();
+    await expect(withGenerationCheckpoints({ read: async () => null, write },
+      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow("after a terminal response");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("accepts usage after a completed stream choice before DONE", async () => {
+    configure();
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const usage = { prompt_tokens: 123, completion_tokens: 45, total_tokens: 168 };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(event({ content: "Complete answer" }, "stop") +
+      `data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`)));
+    expect(await callNvidia("Source", 8500, 1024, async () => {})).toBe("Complete answer");
+    expect(info.mock.calls[0][1]).toMatchObject({ outcome: "completed", usage: { input: 123, output: 45, total: 168 } });
+  });
+
+  it.each([undefined, null, "", "tool_calls"])("does not checkpoint a nonstream answer without exact stop (%s)", async (finish) => {
+    configure(); vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ choices: [{ finish_reason: finish, message: { content: "Plausible answer" } }] })));
+    const write = vi.fn();
+    await expect(withGenerationCheckpoints({ read: async () => null, write },
+      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow("did not complete");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("stops an inactive stream and preserves explicit user cancellation", async () => {
+    configure(); vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async (_url, options: RequestInit) => new Response(new ReadableStream({
+      start(controller) { options.signal!.addEventListener("abort", () => controller.error(options.signal!.reason)); },
+    }))));
+    const idleResult = expect(callNvidia("Source", 8500, 1024, async () => {})).rejects.toThrow("stopped sending progress");
+    await vi.advanceTimersByTimeAsync(900_001); await idleResult;
+    const user = new AbortController();
+    const cancelled = expect(callNvidia("Source", 8500, 1024, async () => {}, user.signal)).rejects.toMatchObject({ status: 499 });
+    await vi.advanceTimersByTimeAsync(1); user.abort(); await cancelled;
+  });
+
+  it("binds a checkpoint to the full effective model request", async () => {
+    vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", undefined);
+    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
+    const fetchMock = vi.fn(async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: "accepted" } }] }));
     vi.stubGlobal("fetch", fetchMock);
-    await expect(generateChunkQuestions("Source content with enough readable evidence.",
-      ["select_all", "select_n", "single_best"], ["mechanism", "comparison", "definition"],
-      1, 1, "Source section", async () => {})).rejects.toMatchObject({
-      status: 502, message: expect.stringContaining("complete, source-backed quiz"),
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const prompt = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).messages[1].content;
-    const template = prompt.match(/complete ordered template: (.+?)\. Fill every/)[1];
-    const schemas = JSON.parse(template).questions;
-    expect(schemas.map((q: { response_type: string }) => q.response_type)).toEqual(["select_all", "select_n", "single_best"]);
-    expect(schemas.map((q: { selection_count: number | null }) => q.selection_count)).toEqual([null, 2, null]);
-    expect(schemas.every((q: { evidence_id?: string }) => q.evidence_id === "E1")).toBe(true);
-  });
-  it("sends source synthesis with the released model's supported low reasoning level", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    vi.stubEnv("NVIDIA_MODEL", "minimaxai/minimax-m3.1-flash");
-    const digest = "This section defines the topic, describes its mechanism, relates it to the broader course, and notes its limits in enough detail for study.";
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ digest }) } }],
-    }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await summarizeChunk("A source passage about a mechanism and its limits.", 1, 2,
-      "academic", "Introduction", "heading", 50, async () => {})).toBe(digest);
-    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
-    const body = JSON.parse(String(options.body));
-    expect(body.model).toBe("mistralai/mistral-large-4-1t-a52b");
-    expect(body.reasoning_effort).toBe("low");
-    expect(body.max_tokens).toBe(3000);
-    expect(body.chat_template_kwargs).toBeUndefined();
-    expect(body.stream).toBe(false);
-    expect(body.response_format).toMatchObject({ type: "json_schema", json_schema: {
-      strict: true, schema: { required: ["digest"], additionalProperties: false },
-    } });
-  });
-  it("uses model-specific controls without the rejected Mistral preview none level", () => {
-    const model = "mistralai/mistral-large-4-1t-a52b";
-    expect(inferenceControls(model, 0)).toEqual({ reasoning_effort: "low" });
-    expect(inferenceControls(model, 4096)).toEqual({ reasoning_effort: "medium" });
-    expect(inferenceControls(model, 8192)).toEqual({ reasoning_effort: "high" });
-  });
-  it("reserves a call again before retrying malformed model output", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    const digest = "This section defines the topic, describes its mechanism, relates it to the broader course, and notes its limits in enough detail for study.";
-    vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: { content: "not-json" } }] }))
-      .mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ digest }) } }] })));
-    const reserve = vi.fn(async () => {});
-    expect(await summarizeChunk("A passage about a mechanism and its limits.", 1, 1,
-      "academic", "Introduction", "heading", 50, reserve)).toBe(digest);
-    expect(reserve).toHaveBeenCalledTimes(2);
-  });
-  it("regenerates a structurally valid item rejected by the independent answer audit", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    const source = "The cell membrane controls movement of substances into and out of the cell.";
-    const question = { response_type: "single_best", question_family: "definition", cognitive_demand: "understand",
-      difficulty: "foundational", question: "Which statement describes the cell membrane?",
-      options: ["It controls movement of substances.", "It produces sunlight for the cell.",
-        "It stores every genetic instruction.", "It is a kind of digestive enzyme."],
-      correct_option_ids: [0], selection_count: null,
-      explanation: "The membrane regulates movement across the cell boundary, which is the function stated in the source.",
-      option_explanations: ["Correct because the source states this function.", "Incorrect; this is not a membrane function.",
-        "Incorrect; this describes genetic storage.", "Incorrect; a membrane is not an enzyme."],
-      source_excerpt: "controls movement of substances" };
-    const completion = (content: object) => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(content) } }] });
-    const fetchMock = vi.fn().mockResolvedValueOnce(completion({ questions: [question] }))
-      .mockResolvedValueOnce(completion({ valid: false, issues: ["The stem is ambiguous."] }))
-      .mockResolvedValueOnce(completion({ questions: [question] }))
-      .mockResolvedValueOnce(completion({ valid: true, issues: [] }));
-    vi.stubGlobal("fetch", fetchMock);
-    const reserve = vi.fn(async () => {});
-    const result = await generateChunkQuestions(source, ["single_best"], ["definition"], 1, 1, "Cells", reserve);
-    expect(result).toHaveLength(1);
-    expect(reserve).toHaveBeenCalledTimes(4);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    const retry = JSON.parse(String((fetchMock.mock.calls[2][1] as RequestInit).body));
-    expect(retry.messages[1].content).toContain("The stem is ambiguous.");
-  });
-  it("repairs one rejected item and audits the bank again", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    const source = "The cell membrane controls movement of substances into and out of the cell.";
-    const item = { response_type: "single_best", question_family: "definition", cognitive_demand: "understand",
-      difficulty: "foundational", question: "Which statement describes the cell membrane?",
-      options: ["It controls movement of substances.", "It produces sunlight for the cell.",
-        "It stores every genetic instruction.", "It is a kind of digestive enzyme."],
-      correct_option_ids: [0], selection_count: null,
-      explanation: "The membrane regulates movement across the cell boundary, which is the function stated in the source.",
-      option_explanations: ["Correct because the source states this function.", "Incorrect; this is not a membrane function.",
-        "Incorrect; this describes genetic storage.", "Incorrect; a membrane is not an enzyme."],
-      source_excerpt: "controls movement of substances" };
-    const completion = (content: object) => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(content) } }] });
-    const fetchMock = vi.fn().mockResolvedValueOnce(completion({ questions: [item] }))
-      .mockResolvedValueOnce(completion({ valid: false, issues: [{ index: 1, reason: "Replace a distractor." }] }))
-      .mockResolvedValueOnce(completion({ questions: [{ ...item, question: "Which function is attributed to the cell membrane?" }] }))
-      .mockResolvedValueOnce(completion({ valid: true, issues: [] }));
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await generateChunkQuestions(source, ["single_best"], ["definition"], 1, 1, "Cells", async () => {});
-    expect(result[0].question).toContain("Which function");
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    const repair = JSON.parse(String((fetchMock.mock.calls[2][1] as RequestInit).body));
-    expect(repair.messages[1].content).toContain("Replace only item 1");
-    expect(repair.messages[1].content).toContain('"correct_option_ids"');
-    expect(repair.messages[1].content).toContain('"option_explanations"');
-  });
-  it("does not retry a user's quota rejection as a provider outage", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const reserve = vi.fn().mockRejectedValue(new AppError(429, "Daily quota reached."));
-    await expect(summarizeChunk("A source passage about a mechanism and its limits.", 1, 1,
-      "academic", "Introduction", "heading", 50, reserve)).rejects.toThrow("Daily quota reached.");
-    expect(reserve).toHaveBeenCalledTimes(1);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-  it("never silently falls back to an unqualified model after provider failure", async () => {
-    vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
-    vi.stubEnv("NVIDIA_FALLBACK_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b");
-    const request = vi.fn().mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
-    vi.stubGlobal("fetch", request);
-    const reserve = vi.fn(async () => {});
-    await expect(summarizeChunk("Source content.", 1, 1, "academic", "Section", "heading", 40, reserve))
-      .rejects.toMatchObject({ status: 504 });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(reserve).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(request.mock.calls[0][1].body)).model).toBe("mistralai/mistral-large-4-1t-a52b");
-  });
-  it("uses the candidate GLM model's actual effort vocabulary", () => {
-    expect(inferenceControls("z-ai/glm-5.3-flash", 0)).toEqual({ reasoning_effort: "low" });
-    expect(inferenceControls("z-ai/glm-5.3-flash", 2048)).toEqual({ reasoning_effort: "high" });
-    expect(inferenceControls("minimaxai/minimax-m3.1-flash", 2048)).toEqual({
-      reasoning_effort: "low", temperature: 1, top_p: 0.95,
-    });
+    const write = vi.fn();
+    await withGenerationCheckpoints({ read: async () => null, write }, () => callNvidia("Source", 1234, 512, async () => {}));
+    const [endpoint, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const request = JSON.parse(String(init.body));
+    const key = createHash("sha256").update(JSON.stringify({ endpoint, request })).digest("hex");
+    expect(request).toHaveProperty("temperature"); expect(request.messages[0].role).toBe("system");
+    const policy = createHash("sha256").update(JSON.stringify([GENERATION_RECOVERY_REVISION, key])).digest("hex");
+    expect(write).toHaveBeenCalledWith(`policy-${policy}-round-0-inference-${key}`, expect.objectContaining({ content: "accepted" }));
   });
 });

@@ -31,6 +31,8 @@ h1,h2,h3,p{margin-top:0}h1,h2{font-family:Georgia,'Times New Roman',serif;font-w
 .question-instruction{margin:-8px 0 14px;color:#5b7160;font-size:.79rem;font-weight:700}
 .quiz-option:focus-within{outline:2px solid #5c9065;outline-offset:2px}
 .quiz-option:has(input[type="checkbox"]) .option-letter{border-radius:5px}
+.page-position{display:flex;align-items:center;gap:4px;margin:0}.page-position input{width:3.6em;min-height:34px;padding:4px 3px;border:1px solid transparent;border-bottom-color:#cbd5c9;border-radius:4px;background:transparent;color:var(--green);text-align:center;font-variant-numeric:tabular-nums;appearance:textfield}.page-position input::-webkit-inner-spin-button,.page-position input::-webkit-outer-spin-button{appearance:none;margin:0}.page-position input:focus{border-color:#789c7c;background:#f4f8f1}
+@media(max-width:700px){.page-position input{width:3em;min-height:44px;font-size:16px}}
 .option-feedback{display:block;margin-top:6px;color:#526858;font-size:.74rem;line-height:1.5}
 .research-choice{justify-content:flex-start;align-items:flex-start;line-height:1.5;margin-top:18px;cursor:pointer}
 .research-choice input{width:16px;height:16px;flex:0 0 16px;margin:2px 0 0;accent-color:var(--green)}
@@ -50,3 +52,43 @@ h1,h2,h3,p{margin-top:0}h1,h2{font-family:Georgia,'Times New Roman',serif;font-w
 /* Georgia on Windows falls back per glyph for Vietnamese stacked accents. */
 html[lang="vi"] h1,html[lang="vi"] h2,html[lang="vi"] .processing h3,
 html[lang="vi"] .summary-body h3,html[lang="vi"] .reader-name{font-family:'Times New Roman',serif}
+
+/* One complete Vietnamese family avoids per-glyph fallback for stacked accents. */
+body,html[lang="vi"] h1,html[lang="vi"] h2,html[lang="vi"] .processing h3,
+html[lang="vi"] .summary-body h3,html[lang="vi"] .reader-name{font-family:'Noto Sans',Arial,sans-serif}
+html[lang="vi"] h1,html[lang="vi"] h2{font-weight:500;letter-spacing:-.035em;line-height:1.25}
+.sheet-body{font-size:1rem;line-height:1.75;overscroll-behavior:contain;scrollbar-gutter:stable}
+.summary-body{font-size:1rem;line-height:1.85;overflow-wrap:break-word}
+.summary-body h3,.summary-body h4,.summary-body h5{line-height:1.55;font-weight:600;letter-spacing:0}
+.summary-section-heading{margin:25px 0 12px}.summary-section-heading:first-child{margin-top:0}.summary-section-heading h3{margin:0 0 4px}.summary-section-heading .text-link{font-size:.78rem;min-height:44px}
+.quiz-question h3{font-size:1.08rem;line-height:1.7;font-weight:600}
+.quiz-option{align-items:flex-start;font-size:.95rem;line-height:1.75;padding:14px;min-height:52px;overflow-wrap:break-word}
+.option-letter{margin-top:3px}.option-feedback,.answer-explanation{font-size:.87rem;line-height:1.75}
+.question-instruction{font-size:.85rem;line-height:1.6}.resource-meta{color:#607365;line-height:1.65}
+.question-topic{font-size:.83rem;color:#52705d;margin-bottom:10px}
+.clinical-case{border-left:3px solid #88a58a;padding:12px 15px;background:#edf3e9;border-radius:0 8px 8px 0;margin:16px 0}
+.clinical-case strong{font-size:.78rem;color:#45634c}.clinical-case p{margin:6px 0 0;color:#324336;font-size:.95rem}
+.question-sources{margin-top:12px;border-top:1px solid #dbe5d7;padding-top:8px}.question-sources summary{cursor:pointer;padding:8px 0;color:#45634c;font-weight:600}.question-source{margin-top:10px}.question-source .text-link{min-height:44px}.question-source blockquote{margin:0;padding:0 0 0 12px;border-left:2px solid #b8cdb3;white-space:pre-line;color:#526456;overflow-wrap:anywhere}
+.panel-controls{display:flex;gap:8px}.panel-expand,.sheet-close{min-width:44px;min-height:44px;display:grid;place-items:center;border:0;background:transparent;color:var(--green);font-size:1.4rem}
+.panel-resize{display:none}.resource-tabs{display:flex;gap:6px;padding:9px 23px;border-bottom:1px solid var(--line)}
+.resource-tabs button{flex:1;min-height:43px;border:0;background:transparent;color:#5f7264;border-radius:7px;font-weight:600;font-size:.85rem}
+.resource-tabs button[aria-current]{background:#e8efe2;color:var(--green)}
+.lesson-navigation{display:grid;gap:12px;padding:16px;background:#edf2e9;border-radius:10px;margin:15px 0 22px}
+.lesson-navigation label{display:grid;gap:5px;font-size:.77rem;font-weight:600;color:#47614e}
+.lesson-navigation select{width:100%;min-width:0;max-width:100%;padding:10px 7px;border:1px solid #b8cbb6;border-radius:6px;background:#fff;color:var(--ink);font-size:.88rem;text-overflow:ellipsis}
+.lesson-navigation .text-link{text-align:left;font-size:.8rem;min-height:35px}
+.question-kicker .text-link{min-height:30px;font-size:inherit;letter-spacing:.05em}
+@media(min-width:1000px){
+  .study-open .pdf-flow{margin-left:0;margin-right:var(--study-width);max-width:none;padding-left:24px;padding-right:24px}
+  .study-open .study-sheet{top:63px;width:var(--study-width);box-shadow:-2px 0 12px #223b2b12;border-left:1px solid var(--line)}
+  .study-open .sheet-backdrop{display:none}.panel-expand{display:none}
+  .panel-resize{display:block;position:absolute;left:-7px;top:0;bottom:0;width:12px;padding:0;border:0;background:transparent;cursor:col-resize;touch-action:none;z-index:2}
+  .panel-resize:hover,.panel-resize:focus-visible{background:#8bab8755}
+}
+@media(max-width:999px){
+  .study-sheet{width:min(650px,100%);height:90dvh;top:auto;border-radius:16px 16px 0 0}
+  .study-expanded .study-sheet{height:100dvh;top:0;border-radius:0;padding-top:env(safe-area-inset-top)}
+  .sheet-header{padding:14px 18px}.sheet-body{padding:18px 18px calc(28px + env(safe-area-inset-bottom))}
+  .sheet-header h2{font-size:1.5rem}.resource-tabs{padding:8px 16px}.question-kicker{letter-spacing:.06em}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.progress-track div{transition:none}}
