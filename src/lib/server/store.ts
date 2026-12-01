@@ -81,8 +81,10 @@ export async function getMap(accessToken: string, name: string): Promise<SignedM
 }
 
 export async function saveMap(accessToken: string, name: string, signed: SignedMap): Promise<void> {
+  if (!signed.map.operationId) throw new AppError(400, "Processing operation is missing.");
   await createAppData(accessToken, name, signed,
-    { kind: "map", documentId: signed.map.documentId, sourceMd5: signed.map.sourceMd5 });
+    { kind: "map", documentId: signed.map.documentId, sourceMd5: signed.map.sourceMd5,
+      operationId: signed.map.operationId });
 }
 
 export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactRecord, "id" | "createdAt">,
@@ -135,16 +137,10 @@ export function artifactOrder(meta: AppDataMeta): string {
 
 export async function listArtifacts(accessToken: string, documentId: string) {
   const files = await artifactFiles(accessToken, documentId);
-  const winners = new Map<string, AppDataMeta>();
-  for (const meta of files) {
-    const kind = meta.appProperties?.artifactKind || "";
-    if (!["summary", "quiz"].includes(kind) || !/^[0-9a-f-]{36}$/i.test(meta.appProperties?.artifactId || "")) continue;
-    const key = `${kind}:${meta.appProperties?.completion === "partial" ? "partial" : "complete"}`;
-    const old = winners.get(key);
-    if (!old || artifactOrder(meta) > artifactOrder(old)) winners.set(key, meta);
-  }
-  return [...winners.values()].sort((a, b) =>
-    (a.appProperties?.completion === "partial" ? 1 : 0) - (b.appProperties?.completion === "partial" ? 1 : 0))
+  return files.filter((meta) => ["summary", "quiz"].includes(meta.appProperties?.artifactKind || "") &&
+    /^[0-9a-f-]{36}$/i.test(meta.appProperties?.artifactId || "")).sort((a, b) =>
+    (a.appProperties?.completion === "partial" ? 1 : 0) - (b.appProperties?.completion === "partial" ? 1 : 0) ||
+    artifactOrder(b).localeCompare(artifactOrder(a)))
     .map((meta) => ({ id: meta.appProperties?.artifactId || "", kind: meta.appProperties?.artifactKind || "",
       completion: meta.appProperties?.completion === "partial" ? "partial" as const : "complete" as const,
       sourceMd5: meta.appProperties?.sourceMd5 || "", createdAt: meta.modifiedTime || "", recordId: meta.id }))
@@ -168,29 +164,8 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
     }
     throw new AppError(409, "Một lần tạo mới hơn đã hoàn tất trên thiết bị khác. Mở học liệu hiện hành để tiếp tục.", "GENERATION_SUPERSEDED");
   }
-  for (const meta of files) {
-    if (meta.appProperties?.documentId !== accepted.documentId || meta.appProperties?.artifactKind !== accepted.kind ||
-        meta.appProperties?.artifactId === accepted.id || artifactOrder(meta) > rank ||
-        (artifactOrder(meta) === rank && meta.appProperties?.completion !== "partial")) continue;
-    try {
-      // Delete dependent attempts only for exactly the superseded quiz identity.
-      if (accepted.kind === "quiz") {
-        let pageToken: string | undefined;
-        const obsoleteAttempts: AppDataMeta[] = [];
-        do {
-          const attempts = await listAppData(accessToken, { kind: "attempt", documentId: accepted.documentId,
-            artifactId: meta.appProperties.artifactId, pageSize: 100, pageToken });
-          for (const attempt of attempts.files || []) {
-            if (attempt.appProperties?.artifactId === meta.appProperties.artifactId &&
-                attempt.appProperties?.documentId === accepted.documentId) obsoleteAttempts.push(attempt);
-          }
-          pageToken = attempts.nextPageToken;
-        } while (pageToken);
-        for (const attempt of obsoleteAttempts) await deleteAppData(accessToken, attempt);
-      }
-      await deleteAppData(accessToken, meta);
-    } catch { console.warn("artifact_cleanup_deferred", { kind: accepted.kind }); }
-  }
+  // Earlier complete banks and their attempts are durable study history.
+  // Only a delayed, never-accepted newer write is rejected above.
 }
 
 export async function beginGeneration(subject: string, accessToken: string,

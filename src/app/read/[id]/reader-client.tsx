@@ -11,8 +11,10 @@ import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
 import { sectionQuestionFormats } from "@/lib/shared/learning-workload";
+import { prepareDocumentUnderstanding, type DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
+import { completedPrefix, runWorkPool } from "@/lib/client/work-pool";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
@@ -92,7 +94,8 @@ export default function ReaderClient({ id }: { id: string }) {
   const measuredWidthRef = useRef(760);
   const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
     sections: Awaited<ReturnType<typeof documentSections>>;
-    chunks: Array<ReturnType<typeof partitionSectionPages>[number] & { excluded: boolean }> } | null>(null);
+    chunks: Array<ReturnType<typeof partitionSectionPages>[number] & { excluded: boolean;
+      understanding: DocumentUnderstandingChunk }> } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,7 +287,7 @@ export default function ReaderClient({ id }: { id: string }) {
     setError(""); setNotice(""); setSheetOpen(true);
     setRunning({ stage: "Đang chuẩn bị tài liệu", done: 0, total: 1 });
     try {
-      const [config, account] = await Promise.all([api<{ missing: string[] }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
+      const [config, account] = await Promise.all([api<{ missing: string[]; aiWorkers: number }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
       if (config.missing.includes("NVIDIA_API_KEY")) throw new Error("Add NVIDIA_API_KEY to .env.local before using AI.");
       setRunning({ stage: "Đang đọc toàn bộ tài liệu", done: 0, total: pdf.numPages });
       const preparedKey = `${account.email}:${id}:${file.md5Checksum}:${STUDY_RULE_VERSION}`;
@@ -296,6 +299,7 @@ export default function ReaderClient({ id }: { id: string }) {
         const chunks = partitionSectionPages(learningPages, sections).map((chunk) => ({ ...chunk,
           emptyPages: pages.filter((page) => page.page >= chunk.startPage && page.page <= chunk.endPage && !page.text.trim()).map((page) => page.page),
           excluded: learningPages.filter((page) => page.page >= chunk.startPage && page.page <= chunk.endPage).every((page) => !page.text.trim()),
+          understanding: prepareDocumentUnderstanding(chunk.text),
         }));
         preparedRef.current = { key: preparedKey, pdf, sections, chunks };
       }
@@ -316,7 +320,7 @@ export default function ReaderClient({ id }: { id: string }) {
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
       const blueprint = chunks.map((chunk) => sectionQuestionFormats(chunk.text,
-        chunk.excluded || chunk.section?.role === "front_matter"));
+        chunk.excluded || chunk.section?.role === "front_matter", chunk.understanding));
       requestedCount = kind === "quiz" ? blueprint.reduce((total, formats) => total + formats.length, 0) : 0;
       if (kind === "quiz" && !requestedCount) throw new Error("Chưa tìm thấy đủ nội dung có chứng cứ để tạo trắc nghiệm.");
       if (requestedCount > 800) throw new Error("Ma trận vượt sức chứa của một lượt xử lý. Chưa lưu bộ câu hỏi thiếu nội dung; bản cũ vẫn được giữ.");
@@ -328,40 +332,48 @@ export default function ReaderClient({ id }: { id: string }) {
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
           pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text, boundaryContext: chunk.boundaryContext,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
+          understanding: chunk.understanding,
           plannedFormats: kind === "quiz" ? blueprint[index] : undefined,
           plannedFamilies: kind === "quiz" ? [] : undefined });
       });
-      for (let index = 0; index < chunks.length; index++) {
-        if (controller.signal.aborted) throw new Error("Đã dừng xử lý. Thử lại để tiếp tục từ phần đã lưu.");
+      const stage = kind === "summary" ? "Đang viết tóm tắt theo từng bài" : "Đang tạo câu hỏi theo các phần chính";
+      setRunning({ stage, done: 0, total: chunks.length });
+      let providerWorkers = Math.min(6, Math.max(1, config.aiWorkers || 5));
+      const pool = await runWorkPool(chunks.length, () => providerWorkers, async (index) => {
         const chunk = chunks[index];
-        setRunning({ stage: kind === "summary" ? "Đang viết tóm tắt theo từng bài" : `Tạo ${requestedCount} câu ôn tập theo các phần chính`,
-          detail: chunk.section?.title, done: index, total: chunks.length });
         const body = chunkBodies[index];
         let result: SignedMap | null = null;
         const maxSteps = 2;
         for (let step = 0; !result && step < maxSteps; step++) {
-          for (let retry = 0; retry < 4; retry++) {
+          for (let retry = 0; retry < 5; retry++) {
             await waitUntilReady();
             try {
               const response = await api<ChunkResult>("/api/ai/chunk", { method: "POST", signal: controller.signal, body });
               if ("pending" in response) {
-                setRunning({ stage: response.stage || `Đã lưu ${response.completedQuestions}/${response.totalQuestions} câu của phần này`,
-                  detail: chunk.section?.title, done: index, total: chunks.length });
+                setRunning((old) => old && ({ ...old, stage: response.stage || stage, detail: chunk.section?.title }));
               } else result = response;
               break;
             }
             catch (caught) {
-              if (!(caught instanceof ApiError) || caught.status !== 503 || retry === 3 || controller.signal.aborted) throw caught;
+              if (!(caught instanceof ApiError) || ![429, 502, 503].includes(caught.status) || retry === 4 || controller.signal.aborted) throw caught;
+              if (caught.status === 429) {
+                providerWorkers = Math.max(1, providerWorkers - 1);
+                setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi; hệ thống tự giảm số phần chạy đồng thời và thử lại." }));
+              }
               await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(resolve, 800 * 2 ** retry);
+                const delay = caught.status === 429 ? 20_000 * (retry + 1) + Math.random() * 5_000
+                  : 800 * 2 ** retry + Math.random() * 350;
+                const timer = setTimeout(resolve, delay);
                 controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("Đã dừng xử lý.")); }, { once: true });
               });
             }
           }
         }
         if (!result) throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
-        signed.push(result);
-      }
+        return result;
+      }, (_index, done) => setRunning((old) => old && ({ ...old, stage, done, total: chunks.length })), controller.signal);
+      signed.push(...completedPrefix(pool.results));
+      if (pool.error) throw pool.error;
       await waitUntilReady();
       setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm", done: chunks.length, total: chunks.length, committing: true });
       const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
@@ -379,6 +391,9 @@ export default function ReaderClient({ id }: { id: string }) {
         "Đã lưu phần học liệu tạo được vào Drive. Bản hoàn chỉnh cũ vẫn được giữ; bạn có thể tạo lại phần còn thiếu." :
         refreshed ? `${kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} đã lưu vào Google Drive.` :
         "Đã lưu học liệu vào Drive. Mở lại PDF để cập nhật danh sách.");
+      if (result.artifact.completion === "complete") void api("/api/ai/cleanup", { method: "POST",
+        body: JSON.stringify({ artifactId: result.artifact.id, operationId, documentId: id,
+          sourceMd5: file.md5Checksum }) }).catch(() => {});
     } catch (caught) {
       if (!controller.signal.aborted && operationId && signed.length > 0 && signed.length < totalChunks &&
           !(caught instanceof ApiError && caught.code === "GENERATION_SUPERSEDED")) {
@@ -427,6 +442,8 @@ export default function ReaderClient({ id }: { id: string }) {
 
   if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
   const questions = active?.kind === "quiz" ? (active.payload as { questions: QuizQuestion[] }).questions : [];
+  const olderArtifacts = artifacts.filter((item, index) => artifacts.findIndex((candidate) =>
+    candidate.kind === item.kind && candidate.completion === item.completion) !== index);
   const groups = questionGroups(questions, active?.sections);
   const quizPageCount = groups.length;
   const group = groups[quizPage];
@@ -502,7 +519,7 @@ export default function ReaderClient({ id }: { id: string }) {
             const sourceLocations = "sourceLocations" in question && question.sourceLocations?.length
               ? question.sourceLocations : [{ startPage: question.startPage, endPage: question.endPage, excerpt: question.sourceExcerpt }];
             return <section className="quiz-question" key={"id" in question ? question.id : index}>
-              <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button></div>
+              <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button>{"grounding" in question && question.grounding === "clinical_research" ? " · CA LÂM SÀNG THAM KHẢO" : ""}</div>
               {"subtopic" in question && question.subtopic && <p className="question-topic">{question.subtopic}</p>}
               {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{question.clinicalCase}</p></div>}
               <h3>{question.question}</h3>
@@ -525,7 +542,7 @@ export default function ReaderClient({ id }: { id: string }) {
                     <button className="text-link" onClick={() => jumpToPage(location.startPage)}>Trang {location.startPage}{location.endPage !== location.startPage ? `–${location.endPage}` : ""} ↗</button>
                     <blockquote>{location.excerpt}</blockquote>
                   </div>)}
-                </details></div>}
+                </details>{"externalSources" in question && question.externalSources?.length ? <details className="question-sources"><summary>Nguồn ca lâm sàng tham khảo · {question.externalSources.length}</summary><p className="quiet">Nguồn ca dùng để dựng tình huống học tập. Đáp án vẫn cần được đối chiếu với PDF; ca riêng lẻ không phải khuyến cáo chung.</p>{question.externalSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a>{source.license ? ` · ${source.license}` : ""}</p>)}</details> : null}</div>}
             </section>;
           })}
           {quizPageCount > 1 && <div className="quiz-pagination"><button className="button secondary" onClick={() => { setQuizPage((page) => Math.max(0, page - 1)); setSubtopic(""); }} disabled={quizPage === 0}>← Bài trước</button><span>{quizPage + 1} / {quizPageCount} bài</span><button className="button secondary" onClick={() => { setQuizPage((page) => Math.min(quizPageCount - 1, page + 1)); setSubtopic(""); }} disabled={quizPage >= quizPageCount - 1}>Bài tiếp →</button></div>}
@@ -537,7 +554,7 @@ export default function ReaderClient({ id }: { id: string }) {
           const partial = artifacts.find((item) => item.kind === kind && item.completion === "partial" && item.id !== saved?.id);
           return <div className="resource-action" key={kind}><button className="study-action" disabled={!pdf || !!running && !saved}
             onClick={() => saved ? void openArtifact(saved.id) : void run(kind)}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{saved?.completion === "partial" ? "Xem phần đã tạo" : kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>{partial && <button className="text-link regenerate" onClick={() => void openArtifact(partial.id)}>Xem bản một phần</button>}{saved && <button className="text-link regenerate" disabled={!!running || !pdf} onClick={() => void run(kind)}>{resumable.has(kind) ? "Tiếp tục phần đang tạo" : kind === "summary" ? "Tạo lại tóm tắt" : "Tạo lại trắc nghiệm"}</button>}</div>;
-        })}</div><p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
+        })}</div>{olderArtifacts.length > 0 && <details className="resource-history-panel"><summary>Các bản học liệu trước · {olderArtifacts.length}</summary><div className="resource-history">{olderArtifacts.map((item) => <button key={item.id} className="text-link" onClick={() => void openArtifact(item.id)}>{item.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · {humanDate(item.createdAt)}{item.completion === "partial" ? " · một phần" : ""}</button>)}</div></details>}<p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
     </div></aside></>}
   </div>;
 }

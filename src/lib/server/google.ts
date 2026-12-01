@@ -122,13 +122,14 @@ export type AppDataMeta = {
 
 function quote(value: string): string { return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`; }
 
-export async function listAppData(accessToken: string, filters: { kind?: string; name?: string; documentId?: string; artifactId?: string; quotaDay?: string; pageToken?: string; pageSize?: number; orderBy?: string } = {}) {
+export async function listAppData(accessToken: string, filters: { kind?: string; name?: string; documentId?: string; artifactId?: string; operationId?: string; quotaDay?: string; pageToken?: string; pageSize?: number; orderBy?: string } = {}) {
   const url = new URL("https://www.googleapis.com/drive/v3/files");
   url.searchParams.set("spaces", "appDataFolder");
   const clauses = ["trashed = false", "appProperties has { key='app' and value='margin-v1' }"];
   if (filters.kind) clauses.push(`appProperties has { key='kind' and value=${quote(filters.kind)} }`);
   if (filters.documentId) clauses.push(`appProperties has { key='documentId' and value=${quote(filters.documentId)} }`);
   if (filters.artifactId) clauses.push(`appProperties has { key='artifactId' and value=${quote(filters.artifactId)} }`);
+  if (filters.operationId) clauses.push(`appProperties has { key='operationId' and value=${quote(filters.operationId)} }`);
   if (filters.quotaDay) clauses.push(`appProperties has { key='quotaDay' and value=${quote(filters.quotaDay)} }`);
   if (filters.name) clauses.push(`name = ${quote(filters.name)}`);
   url.searchParams.set("q", clauses.join(" and "));
@@ -177,6 +178,17 @@ export async function deleteAppData(accessToken: string, meta: AppDataMeta): Pro
       !["artifact", "attempt"].includes(meta.appProperties?.kind || "")) {
     throw new AppError(400, "Không thể xóa bản ghi ngoài phạm vi học liệu.");
   }
+  try { await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, { method: "DELETE" }); }
+  catch (error) { if (!(error instanceof AppError) || error.status !== 404) throw error; }
+}
+
+export async function deleteTemporaryAppData(accessToken: string, meta: AppDataMeta,
+  scope: { operationId: string; documentId: string; sourceMd5: string }): Promise<void> {
+  const props = meta.appProperties;
+  if (!/^[A-Za-z0-9_-]{8,160}$/.test(meta.id) || props?.app !== "margin-v1" ||
+      !["map", "generation-checkpoint", "generation"].includes(props.kind || "") ||
+      props.operationId !== scope.operationId || props.documentId !== scope.documentId ||
+      props.sourceMd5 !== scope.sourceMd5) throw new AppError(400, "Bản ghi tạm không khớp phiên tạo học liệu.");
   try { await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, { method: "DELETE" }); }
   catch (error) { if (!(error instanceof AppError) || error.status !== 404) throw error; }
 }

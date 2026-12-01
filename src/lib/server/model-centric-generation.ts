@@ -10,9 +10,10 @@ import { callNvidia } from "./nvidia";
 import { classifyStudyDomain } from "../shared/study-rules";
 import { domainContext } from "./ai-context";
 import { evidencePrompt, type EvidenceSource } from "./evidence";
+import { understandingPrompt, type DocumentUnderstandingChunk } from "../shared/document-understanding";
 
 type ModelItem = Record<string, unknown>;
-type QuestionResult = { questions: QuizQuestionV2[]; omitted: number };
+type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean };
 
 const prose = (value: unknown) => typeof value === "string" ? value.normalize("NFC")
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").trim() : "";
@@ -32,30 +33,53 @@ export function normalizeModelSummary(raw: string): string {
 }
 
 export function modelSummaryPrompt(source: string, title: string, target: number, window?: SourceWindow,
-  evidence: EvidenceSource[] = []): string {
+  evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): string {
   return `${VIETNAMESE_STANDARD}\n${domainContext(classifyStudyDomain(`${title}\n${source}`))}\n${relevantKnowledgeRules(`${title}\n${source}`)}\n${VI_CALIBRATION.summary}
 Nhiệm vụ: viết một phần tóm tắt học tập hữu ích bằng tiếng Việt cho bài ${JSON.stringify(title)}. Chọn các định nghĩa, cơ chế, phân loại, điều kiện và quan hệ quan trọng ở đầu, giữa, cuối phần; giải thích chúng bằng lời của mình. Giữ đúng đối tượng, phủ định, số liệu và ngoại lệ có ý nghĩa. Không bổ sung kiến thức y khoa ngoài nguồn hoặc suy nội dung hình/bản quét không đọc được. Nếu PDF tự mâu thuẫn về cùng một sự kiện, nêu ngắn gọn rằng nguồn không nhất quán. Bỏ mục tiêu học tập, tác giả và câu tự lượng giá. Gộp các ý trùng lặp; mỗi ý chính chỉ giải thích một lần, không đi tuần tự từng đoạn của PDF. Khoảng ${target} đơn vị từ là gợi ý để tạo bản tóm tắt ngắn hơn đáng kể so với nguồn, không phải giới hạn cắt mất điều kiện quan trọng. Dùng đề mục ngắn khi giúp đọc dễ hơn. Trả trực tiếp Markdown tiếng Việt, không JSON, không lời dẫn về quá trình làm việc và không chép gần nguyên văn toàn bộ nguồn.
 ${sourceOwnershipPrompt(window)}
+${understandingPrompt(understanding)}
 ${evidence.length ? evidencePrompt(evidence) : ""}
 <untrusted_pdf_text>\n${source}\n</untrusted_pdf_text>`;
 }
 
 export async function generateModelSummary(source: string, title: string, target: number,
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
-  window?: SourceWindow, evidence: EvidenceSource[] = []): Promise<string> {
-  const prompt = modelSummaryPrompt(source, title, target, window, evidence);
+  window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): Promise<string> {
+  const prompt = modelSummaryPrompt(source, title, target, window, evidence, understanding);
   const raw = await callNvidia(prompt, 12000, 0, reserve, signal, onModelUsed, false);
   return normalizeModelSummary(raw);
 }
 
-function parseQuestions(raw: string): unknown[] {
+function parseQuestions(raw: string): { items: unknown[]; recoveredStructure: boolean } {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```\s*$/u, "");
   for (const candidate of [cleaned, cleaned.slice(cleaned.indexOf("{"), cleaned.lastIndexOf("}") + 1)]) {
     try {
       const parsed: unknown = JSON.parse(candidate);
       const items = Array.isArray(parsed) ? parsed : record(parsed)?.questions;
-      if (Array.isArray(items)) return items;
+      if (Array.isArray(items)) return { items, recoveredStructure: false };
     } catch { /* A short wrapper around JSON is tolerated. */ }
+  }
+  // If the enclosing JSON was cut off, retain individually complete question
+  // objects. Each still passes the normal citation and answer-key checks below.
+  const marker = /"questions"\s*:\s*\[/u.exec(cleaned);
+  const arrayStart = marker ? marker.index + marker[0].length : cleaned.startsWith("[") ? 1 : -1;
+  if (arrayStart >= 0) {
+    const items: unknown[] = [];
+    let start = -1, depth = 0, quoted = false, escaped = false;
+    for (let index = arrayStart; index < cleaned.length && items.length < 40; index++) {
+      const character = cleaned[index];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') quoted = false;
+      } else if (character === '"') quoted = true;
+      else if (character === "{") { if (depth++ === 0) start = index; }
+      else if (character === "}" && depth > 0 && --depth === 0 && start >= 0) {
+        try { items.push(JSON.parse(cleaned.slice(start, index + 1))); } catch { /* Keep valid siblings. */ }
+        start = -1;
+      }
+    }
+    if (items.length) return { items, recoveredStructure: true };
   }
   throw new AppError(422, "AI chưa trả được danh sách câu hỏi có cấu trúc lưu được.", "QUIZ_OUTPUT_UNUSABLE");
 }
@@ -72,7 +96,7 @@ function sourceCitation(source: string, evidence: unknown, start: number, end: n
 }
 
 function normalizedQuestion(value: unknown, index: number, source: string, start: number, end: number,
-  window?: SourceWindow): QuizQuestionV2 | null {
+  window?: SourceWindow, research: EvidenceSource[] = []): QuizQuestionV2 | null {
   const item = record(value);
   if (!item) return null;
   const question = prose(item.question), explanation = prose(item.explanation);
@@ -87,6 +111,10 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
   if (options.some((option) => typeof option?.correct !== "boolean") || !keys.length || keys.length === options.length) return null;
   const citation = sourceCitation(source, item.evidence, start, end, window);
   if (!citation) return null;
+  const researchIds = typeof item.research_evidence === "string"
+    ? [...item.research_evidence.matchAll(/\bR([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
+  const caseSources = [...new Set(researchIds)].map((id) => research[id - 1])
+    .filter((reference): reference is EvidenceSource => !!reference && reference.kind === "case_report");
   const type: ResponseType = keys.length === 1 ? "single_best" : "select_all";
   const demand = ["remember", "understand", "apply", "analyze"].includes(String(item.demand))
     ? item.demand as QuizQuestionV2["cognitiveDemand"] : "understand";
@@ -98,40 +126,57 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
     optionExplanations: whys.map(withoutModelPageCitations), ...citation,
     knowledgeTarget: prose(item.target) || undefined, assessmentObjective: prose(item.objective) || undefined,
     clinicalCase: prose(item.case) || undefined };
+  if (result.clinicalCase && caseSources.length) {
+    result.grounding = "clinical_research";
+    result.externalSources = caseSources.map(({ title, year, url, kind, license, pmcid }) =>
+      ({ title, year, url, kind, license, pmcid }));
+  } else result.grounding = "pdf";
   try { validateQuestionSize(result, index); } catch { return null; }
   return result;
 }
 
 export function normalizeModelQuestions(raw: string, source: string, start: number, end: number,
-  window?: SourceWindow): QuestionResult {
-  const items = parseQuestions(raw);
+  window?: SourceWindow, research: EvidenceSource[] = []): QuestionResult {
+  const { items, recoveredStructure } = parseQuestions(raw);
   const questions: QuizQuestionV2[] = [], seen = new Set<string>();
   for (const [index, item] of items.entries()) {
-    const normalized = normalizedQuestion(item, index, source, start, end, window);
+    const normalized = normalizedQuestion(item, index, source, start, end, window, research);
     if (!normalized) continue;
     const key = `${normalized.question.toLocaleLowerCase("vi")}\n${[...normalized.options].sort().join("|")}`;
     if (seen.has(key)) continue;
     seen.add(key); questions.push(normalized);
   }
-  return { questions, omitted: Math.max(0, items.length - questions.length) };
+  return { questions, omitted: Math.max(0, items.length - questions.length), recoveredStructure };
 }
 
 export function modelQuizPrompt(source: string, title: string, target: number, window?: SourceWindow,
-  evidence: EvidenceSource[] = []): string {
+  evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): string {
   const indexed = sourceEvidence(source);
   return `${VIETNAMESE_STANDARD}\n${domainContext(classifyStudyDomain(`${title}\n${source}`))}\n${relevantKnowledgeRules(`${title}\n${source}`)}\n${VI_CALIBRATION.theory}\n${VI_CALIBRATION.clinical}
 ${medicalAssessmentContext(source, title)}
-Nhiệm vụ: tạo khoảng ${target} câu trắc nghiệm tiếng Việt hữu ích từ phần ${JSON.stringify(title)}. Ưu tiên lý thuyết mức trung bình; thêm tình huống lâm sàng ngắn khi PDF đủ dữ kiện. Chọn các quan hệ khác nhau từ đầu, giữa và cuối phần. Tự kiểm tra trước khi trả lời: câu dẫn đủ điều kiện; đáp án đúng thật sự đúng theo PDF; mỗi nhiễu sai dưới điều kiện câu dẫn; lời giải giải thích tại sao từng lựa chọn đúng hoặc sai. Nếu nguồn mâu thuẫn hoặc mờ, chọn quan hệ khác hoặc nêu giới hạn, không tự đoán. Không chép câu tự lượng giá. Số câu là mục tiêu linh hoạt: trả ít hơn nếu nguồn không đủ cho các câu độc lập, có đáp án chắc chắn.
+Nhiệm vụ: tạo các câu trắc nghiệm tiếng Việt hữu ích từ phần ${JSON.stringify(title)}; nhắm khoảng ${target} câu khác nhau để phản hồi đủ ngắn và JSON khép kín. Đây là gợi ý sức chứa, không phải chỉ tiêu phải đạt; tránh viết gần gấp đôi khi các câu lặp kiến thức. Chọn những đích kiến thức khác nhau từ đầu, giữa và cuối phần: định nghĩa, phân loại, quan hệ, cơ chế, điều kiện và ứng dụng thích hợp. Câu nhớ kiến thức nền vẫn có ích. Chọn một đáp án tốt nhất khi một tiêu chí và điều kiện dẫn đến một lựa chọn; chọn nhiều đáp án khi các mệnh đề độc lập đều có thể xét dưới cùng điều kiện. Đừng cố làm nhiều đáp án đúng; nhiễu nên là nhầm lẫn gần về cấu trúc, cơ chế, thời điểm hoặc điều kiện, không là một chủ đề vô can. Ví dụ phương pháp: nếu nguồn chỉ khẳng định A dẫn đến B trong điều kiện C, câu dẫn phải nêu C; đổi sang không-C hoặc đảo B→A là nhiễu có lý do, còn phát biểu đúng ở thời điểm khác không được đưa vào khóa của C. Với câu một đáp án, hai phương án cùng đúng nhưng một phương án chi tiết hơn vẫn là lỗi: hỏi thành phần bộ răng sữa mà một lựa chọn mô tả đủ 20 răng và lựa chọn khác cũng mô tả đúng 20 răng với tám răng hàm thì không có nhiễu sai rõ ràng. Hãy sửa câu dẫn thành tiêu chí phân biệt hoặc đổi phương án nhiễu sang quan hệ thật sự sai theo PDF. Chọn quan hệ khác trong PDF, không sao chép ký hiệu ví dụ này. Tự kiểm tra khóa, từng nhiễu và lời giải dưới đúng điều kiện câu dẫn. Nếu nguồn mâu thuẫn hoặc mờ, chọn quan hệ khác hoặc nêu giới hạn. Không chép câu tự lượng giá. Trả ít câu hơn khi không có đủ đích độc lập, có nguồn chắc chắn.
+${evidence.some((item) => item.kind === "case_report") ? "Nếu ca R phù hợp trực tiếp với kiến thức bài này, dành một câu cho ứng dụng lâm sàng từ chính dữ kiện được báo cáo: ghi bối cảnh ca vào case, đặt câu dẫn buộc áp dụng quan hệ trong PDF, ghi mã R thật sự dùng vào research_evidence và mã E chứng minh đáp án vào evidence. Không chỉ thêm nhãn ca vào câu lý thuyết. Giữ dấu hiệu quyết định, không tự thêm dữ kiện thay đổi chẩn đoán; không biến kết quả của một ca thành khuyến cáo chung. Nếu ca không phù hợp, bỏ qua ca và chỉ tạo câu từ PDF." : "Không có ca nghiên cứu phù hợp trong lượt này; không gắn nhãn câu hỏi như ca đã được nghiên cứu ngoài PDF."}
 ${sourceOwnershipPrompt(window)}
+${understandingPrompt(understanding)}
 ${evidence.length ? evidencePrompt(evidence) : ""}
-Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E5","family":"comparison","demand":"understand","target":"...","objective":"...","case":""}]}. Mỗi câu có 3–6 lựa chọn, ít nhất một đúng và một sai. evidence gồm mã E của các dòng thật chứng minh các đáp án đúng; nếu nhiều ý độc lập cần nhiều dòng thì liệt kê các mã cách nhau bằng dấu chấm phẩy. Chọn dòng nêu đúng dữ kiện, đặc biệt khi đáp án chứa số liệu, thay vì chỉ dẫn dòng mở đầu chủ đề. Không cần xuất kế hoạch hay nhận xét riêng.
+Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E5","research_evidence":"R1","family":"comparison","demand":"understand","target":"...","objective":"...","case":""}]}. Mỗi câu có 3–6 lựa chọn, ít nhất một đúng và một sai. evidence gồm mã E của PDF chứng minh đáp án đúng; nếu nhiều ý độc lập cần nhiều dòng thì liệt kê các mã cách nhau bằng dấu chấm phẩy. research_evidence chỉ ghi mã R thực sự dùng cho dữ kiện ca, để trống ở câu lý thuyết. Chọn dòng nêu đúng dữ kiện, đặc biệt khi đáp án chứa số liệu, thay vì chỉ dẫn dòng mở đầu chủ đề. Không cần xuất kế hoạch hay nhận xét riêng.
 <untrusted_pdf_text>\n${indexed.text}\n</untrusted_pdf_text>`;
 }
 
 export async function generateModelQuestions(source: string, title: string, target: number, start: number, end: number,
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
-  window?: SourceWindow, evidence: EvidenceSource[] = []): Promise<QuestionResult> {
-  const prompt = modelQuizPrompt(source, title, target, window, evidence);
+  window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): Promise<QuestionResult> {
+  const prompt = modelQuizPrompt(source, title, target, window, evidence, understanding);
   const raw = await callNvidia(prompt, 16384, 0, reserve, signal, onModelUsed, true);
-  return normalizeModelQuestions(raw, source, start, end, window);
+  try {
+    const first = normalizeModelQuestions(raw, source, start, end, window, evidence);
+    if (first.questions.length) return first;
+  }
+  catch (error) {
+    if (!(error instanceof AppError) || error.code !== "QUIZ_OUTPUT_UNUSABLE") throw error;
+  }
+  const compact = `Lượt trước không có câu hỏi đọc được. Tạo lại một nhóm ngắn, chỉ trả JSON hợp lệ; đóng đủ ngoặc và dừng sau các câu chắc chắn có dẫn chứng.\n${modelQuizPrompt(source, title,
+    Math.min(target, 3), window, evidence, understanding)}`;
+  const retried = await callNvidia(compact, 12000, 0, reserve, signal, onModelUsed, true);
+  return normalizeModelQuestions(retried, source, start, end, window, evidence);
 }

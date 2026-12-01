@@ -8,7 +8,7 @@ export type TextChunk = { startPage: number; endPage: number; text: string; empt
 // Vietnamese text needs substantially more output tokens than English. Keep each
 // transport segment small while retaining the original lesson as its owning section.
 export const MAX_CHUNK_CHARACTERS = 45_000;
-const TARGET_CHUNK_CHARACTERS = 9_000;
+const TARGET_CHUNK_CHARACTERS = 6_000;
 export const MAX_CHUNKS = 160;
 
 type PdfTextItems = Awaited<ReturnType<Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["getTextContent"]>>["items"];

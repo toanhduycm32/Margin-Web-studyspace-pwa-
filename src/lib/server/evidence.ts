@@ -1,7 +1,8 @@
 import type { StudyDomain } from "@/lib/shared/study-rules";
 
 export type EvidenceSource = { title: string; year: string; url: string; abstract: string;
-  kind?: "curated_guideline_note" | "research_abstract"; reviewedAt?: string };
+  kind?: "curated_guideline_note" | "research_abstract" | "case_report";
+  reviewedAt?: string; license?: string; pmcid?: string };
 
 const mohPdf = "https://storage-vnportal.vnpt.vn/cbg-ubnd/sitefolders/syt/uploads/tai-lieu-chuyen-mon/2016_09/huong-dan-chan-doan-dieu-tri-mot-so-benh-ve-rang-ham-mat.pdf";
 // Narrow, manually checked notes; neither full guidelines nor a live currency check.
@@ -24,6 +25,12 @@ export function curatedEvidence(source: string, domain: StudyDomain, title = "")
     abstract: "Ghi chú mục chẩn đoán, trang PDF 1–2: phối hợp bệnh sử, khám và thử nghiệm phù hợp. Thử cảm giác tủy không tự xác định đầy đủ mức viêm hay khả năng lành; cần giữ loại răng, tình trạng tủy và sự phát triển chân răng. Nếu giáo trình dùng mô tả khác, ghi rõ đang học theo giáo trình và giới hạn đối chiếu; không đổi ngầm khóa thành khuyến cáo hiện hành. Ghi chú này không đủ để quyết định điều trị hay suy liều thuốc.",
     kind: "curated_guideline_note", reviewedAt: "2026-11-28",
   });
+  if (/viêm tủy|bệnh lý tủy|pulpitis/iu.test(title) && /viêm tủy có hồi phục|reversible pulpitis/iu.test(text)) result.push({
+    title: "Preserving Vitality: A Case Report of Partial Pulpotomy in Dental Practice", year: "2024",
+    url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC11226218/", pmcid: "PMC11226218",
+    license: "cc by", kind: "case_report", reviewedAt: "2026-12-02",
+    abstract: "Ca báo cáo một răng hàm nhỏ thứ nhất hàm trên sâu lớn, có dấu hiệu gợi ý viêm tủy có hồi phục; phim quanh chóp không cho thấy tổn thương quanh chóp, không có đau về đêm hoặc đau khi gõ. Sau lấy sâu và cắt tủy một phần, chảy máu được kiểm soát trong bốn phút. Tác giả ghi nhận người bệnh không triệu chứng ở lần theo dõi sáu tháng và một năm, có cầu ngà trên phim. Đây là dữ kiện của một ca riêng lẻ, không phải chỉ định điều trị phổ quát; đối chiếu đáp án với phạm vi giáo trình."
+  });
   if (/kháng sinh|antibiotic/.test(text)) result.push({
     title: "American Dental Association — Antibiotic Stewardship", year: "2026",
     url: "https://www.ada.org/resources/ada-library/oral-health-topics/antibiotic-stewardship",
@@ -36,6 +43,12 @@ export function curatedEvidence(source: string, domain: StudyDomain, title = "")
 // Only these public, broad topic strings leave the server. Never put PDF text, a patient
 // vignette, a document title, or user data in the external search URL.
 const topics: Array<{ match: RegExp; titleMatch?: RegExp; query: string; domain: StudyDomain }> = [
+  { match: /viêm nhiễm răng miệng hàm mặt|viêm mô tế bào|áp xe hàm mặt|odontogenic infection|facial cellulitis/iu,
+    titleMatch: /viêm nhiễm răng miệng hàm mặt|viêm mô tế bào|odontogenic infection/iu,
+    query: "odontogenic infection", domain: "dental" },
+  { match: /chấn thương hàm mặt|maxillofacial trauma|gãy xương hàm/iu,
+    titleMatch: /chấn thương hàm mặt|maxillofacial trauma/iu,
+    query: "maxillofacial trauma", domain: "dental" },
   { match: /(?<![\p{L}\p{N}_])(?:pulpitis|viêm tủy|bệnh lý tủy)(?![\p{L}\p{N}_])/iu,
     titleMatch: /pulpitis|viêm tủy|bệnh lý tủy|nội nha|endodont/iu, query: "irreversible pulpitis", domain: "dental" },
   { match: /(?<![\p{L}\p{N}_])(?:caries|sâu răng)(?![\p{L}\p{N}_])/iu, query: "dental caries", domain: "dental" },
@@ -82,8 +95,10 @@ export function publicEvidenceQuery(source: string, domain: StudyDomain, title =
 // Only public results keyed by a fixed public topic are shared. No user text,
 // document identifiers, authentication or patient information enters this cache.
 const publicResearch = new Map<string, { expires: number; result: Promise<EvidenceSource[]> }>();
-export function clearPublicEvidenceCache(): void { publicResearch.clear(); }
+const publicCases = new Map<string, { expires: number; result: Promise<EvidenceSource[]> }>();
+export function clearPublicEvidenceCache(): void { publicResearch.clear(); publicCases.clear(); }
 async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
+  const started = Date.now();
   const url = new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
   url.searchParams.set("query", `(${topic}) AND (PUB_TYPE:"practice guideline" OR PUB_TYPE:"systematic review" OR PUB_TYPE:"guideline")`);
   url.searchParams.set("format", "json");
@@ -91,7 +106,7 @@ async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
   url.searchParams.set("pageSize", "3");
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(12_000), cache: "no-store" });
-    if (!response.ok) return [];
+    if (!response.ok) { console.info("ai_research", { kind: "guidance", topic, status: response.status, elapsedMs: Date.now() - started, count: 0 }); return []; }
     const data = await response.json() as { resultList?: { result?: Array<Record<string, unknown>> } };
     const research: EvidenceSource[] = (data.resultList?.result || []).filter((item) => item.source === "MED" &&
       typeof item.id === "string" && /^\d+$/.test(item.id) &&
@@ -102,8 +117,9 @@ async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
       abstract: String(item.abstractText).replace(/<[^>]*>/g, " ").slice(0, 2000),
       kind: "research_abstract",
     }));
+    console.info("ai_research", { kind: "guidance", topic, status: 200, elapsedMs: Date.now() - started, count: research.length });
     return research;
-  } catch { return []; }
+  } catch { console.info("ai_research", { kind: "guidance", topic, status: "network_error", elapsedMs: Date.now() - started, count: 0 }); return []; }
 }
 
 export async function retrieveEvidence(source: string, domain: StudyDomain, title = ""): Promise<EvidenceSource[]> {
@@ -119,8 +135,47 @@ export async function retrieveEvidence(source: string, domain: StudyDomain, titl
   return [...curated, ...await cached.result];
 }
 
+async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
+  const started = Date.now();
+  const url = new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
+  url.searchParams.set("query", `(${topic}) AND PUB_TYPE:"case report" AND OPEN_ACCESS:y AND LICENSE:"CC BY"`);
+  url.searchParams.set("format", "json");
+  url.searchParams.set("resultType", "core");
+  url.searchParams.set("pageSize", "15");
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(12_000), cache: "no-store" });
+    if (!response.ok) { console.info("ai_research", { kind: "case", topic, status: response.status, elapsedMs: Date.now() - started, count: 0 }); return []; }
+    const data = await response.json() as { resultList?: { result?: Array<Record<string, unknown>> } };
+    const cases = (data.resultList?.result || []).filter((item) => item.source === "MED" &&
+      typeof item.pmcid === "string" && /^PMC\d+$/.test(item.pmcid) &&
+      item.isOpenAccess === "Y" && /^(?:cc by|cc0)$/iu.test(String(item.license || "")) &&
+      typeof item.title === "string" && typeof item.abstractText === "string" && item.abstractText.length > 200)
+      .slice(0, 2).map((item) => ({ title: String(item.title).slice(0, 250),
+        year: String(item.pubYear || "").slice(0, 4),
+        url: `https://europepmc.org/articles/${item.pmcid}`,
+        abstract: String(item.abstractText).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").slice(0, 2400),
+        kind: "case_report" as const, license: String(item.license), pmcid: String(item.pmcid) }));
+    console.info("ai_research", { kind: "case", topic, status: 200, elapsedMs: Date.now() - started, count: cases.length });
+    return cases;
+  } catch { console.info("ai_research", { kind: "case", topic, status: "network_error", elapsedMs: Date.now() - started, count: 0 }); return []; }
+}
+
+export async function retrieveAssessmentEvidence(source: string, domain: StudyDomain, title = ""): Promise<EvidenceSource[]> {
+  const standard = retrieveEvidence(source, domain, title);
+  const topic = publicEvidenceQuery(source, domain, title);
+  if (!topic) return standard;
+  let cached = publicCases.get(topic);
+  if (!cached || cached.expires < Date.now()) {
+    if (publicCases.size >= 48) publicCases.delete(publicCases.keys().next().value!);
+    cached = { expires: Date.now() + 30 * 60_000, result: searchPublicCases(topic) };
+    publicCases.set(topic, cached);
+  }
+  const [evidence, cases] = await Promise.all([standard, cached.result]);
+  return [...evidence, ...cases];
+}
+
 export function evidencePrompt(sources: EvidenceSource[]): string {
   if (!sources.length) return "No external research was retrieved. Do not imply that an external check occurred.";
-  return `Nguồn ngoài để đối chiếu, tách biệt với PDF học tập và nguồn nghiên cứu cách ra đề. Ưu tiên ghi chú Bộ Y tế cho bối cảnh Việt Nam, sau đó hướng dẫn quốc tế và nghiên cứu. Ghi chú đã tuyển chọn chỉ phản ánh phạm vi và năm được ghi, không phải toàn văn hoặc xác nhận còn mới nhất. Tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Chỉ nêu mâu thuẫn hoặc bổ sung có căn cứ trực tiếp; không dùng nguồn ngoài làm đáp án cho điều PDF không dạy. Không sửa ngầm kiến thức PDF, không tạo liều thuốc. Bất đồng phải ghi rõ nguồn, năm và giới hạn.\n${sources.map((item, index) =>
-    `${index + 1}. ${item.title} (${item.year}) ${item.url}\n${item.kind === "curated_guideline_note" ? `Ghi chú đã đối chiếu ngày ${item.reviewedAt}, không phải truy xuất mới trong lượt này` : "Tóm lược nghiên cứu truy xuất trong lượt này"}: ${item.abstract}`).join("\n")}`;
+  return `Nguồn ngoài để đối chiếu và cấu tạo ca học tập; PDF bên dưới vẫn là nguồn cho đáp án lý thuyết. R là mã nguồn ngoài, khác E là mã trích PDF. Ca bệnh chỉ chứng minh một tình huống quan sát được, không tự chứng minh quy tắc điều trị chung. Ghi chú hướng dẫn có phạm vi và năm cụ thể; tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Không sửa ngầm khóa theo PDF, không tạo liều thuốc hoặc dữ kiện ca chưa có.\n${sources.map((item, index) =>
+    `R${index + 1}. ${item.title} (${item.year}) ${item.url}${item.license ? ` · ${item.license}` : ""}\n${item.kind === "case_report" ? "Ca bệnh công khai để thích nghi tình huống, không phải quy tắc phổ quát" : item.kind === "curated_guideline_note" ? `Ghi chú đối chiếu ngày ${item.reviewedAt}, không phải truy xuất mới` : "Tóm lược nghiên cứu truy xuất trong lượt này"}: ${item.abstract}`).join("\n")}`;
 }

@@ -7,7 +7,7 @@ vi.mock("./google", () => ({ createAppData: vi.fn(), findAppData: vi.fn(), readA
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
 it("binds private inference checkpoints to account, operation/source scope, step and signature", async () => {
   vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 5).toString("base64"));
-  const alice = driveCheckpointStore({ sub: "alice", accessToken: "alice-token" }, "source-md5-operation-rule-input", "pdf1", "checksum");
+  const alice = driveCheckpointStore({ sub: "alice", accessToken: "alice-token" }, "source-md5-operation-rule-input", "pdf1", "checksum", "operation-1");
   await alice.write("draft", { content: "private draft", model: "primary" });
   const args = vi.mocked(createAppData).mock.calls[0];
   expect(args[0]).toBe("alice-token");
@@ -16,9 +16,9 @@ it("binds private inference checkpoints to account, operation/source scope, step
   vi.mocked(readAppData).mockResolvedValue(saved);
   expect(await alice.read("draft")).toEqual({ content: "private draft", model: "primary" });
   await expect(alice.read("review")).rejects.toThrow("toàn vẹn");
-  const bob = driveCheckpointStore({ sub: "bob", accessToken: "bob-token" }, "source-md5-operation-rule-input", "pdf1", "checksum");
+  const bob = driveCheckpointStore({ sub: "bob", accessToken: "bob-token" }, "source-md5-operation-rule-input", "pdf1", "checksum", "operation-1");
   await expect(bob.read("draft")).rejects.toThrow("toàn vẹn");
-  const otherOperation = driveCheckpointStore({ sub: "alice", accessToken: "alice-token" }, "other-operation", "pdf1", "checksum");
+  const otherOperation = driveCheckpointStore({ sub: "alice", accessToken: "alice-token" }, "other-operation", "pdf1", "checksum", "operation-2");
   await expect(otherOperation.read("draft")).rejects.toThrow("toàn vẹn");
   saved.record.value.content = "tampered";
   await expect(alice.read("draft")).rejects.toThrow("toàn vẹn");

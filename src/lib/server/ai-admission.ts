@@ -5,6 +5,7 @@ import { AppError } from "./errors";
 type Principal = { sub: string; accessToken: string };
 const activeBySubject = new Map<string, number>();
 const countedBySubject = new Map<string, { day: string; count: number }>();
+const quotaQueueBySubject = new Map<string, Promise<void>>();
 let activeTotal = 0;
 
 function positiveLimit(name: string, fallback: number, maximum: number): number {
@@ -18,7 +19,21 @@ function positiveLimit(name: string, fallback: number, maximum: number): number 
 }
 
 export function aiDailyCallLimit(): number { return positiveLimit("AI_DAILY_CALL_LIMIT", 200, 1000); }
-function aiProcessConcurrency(): number { return positiveLimit("AI_PROCESS_CONCURRENCY", 4, 16); }
+function aiProcessConcurrency(): number { return positiveLimit("AI_PROCESS_CONCURRENCY", 12, 16); }
+export function aiAccountConcurrency(): number { return positiveLimit("AI_ACCOUNT_CONCURRENCY", 3, 6); }
+
+async function serializeQuota<T>(subject: string, work: () => Promise<T>): Promise<T> {
+  const previous = quotaQueueBySubject.get(subject) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  quotaQueueBySubject.set(subject, current);
+  await previous;
+  try { return await work(); }
+  finally {
+    release();
+    if (quotaQueueBySubject.get(subject) === current) quotaQueueBySubject.delete(subject);
+  }
+}
 
 async function reserveDailyCall(principal: Principal): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
@@ -47,26 +62,27 @@ async function reserveDailyCall(principal: Principal): Promise<void> {
 
 export async function withAiAdmission<T>(principal: Principal,
   operation: (reserveCall: () => Promise<void>) => Promise<T>,
-  context?: { operationId?: string; phase?: string }): Promise<T> {
+  context?: { operationId?: string; phase?: string; part?: number; pages?: string;
+    sourceCharacters?: number; suggestedQuestions?: number }): Promise<T> {
   const maximum = aiProcessConcurrency();
   const account = createHash("sha256").update(principal.sub).digest("hex").slice(0, 12);
-  if ((activeBySubject.get(principal.sub) || 0) >= 1) {
-    console.info("ai_admission", { category: "account_active", account, operationId: context?.operationId, phase: context?.phase });
+  if ((activeBySubject.get(principal.sub) || 0) >= aiAccountConcurrency()) {
+    console.info("ai_admission", { category: "account_active", account, ...context });
     throw new AppError(409, "Another AI request for this account is still running. Wait a moment, then retry.");
   }
   if (activeTotal >= maximum) {
-    console.info("ai_admission", { category: "process_saturated", account, operationId: context?.operationId, phase: context?.phase });
+    console.info("ai_admission", { category: "process_saturated", account, ...context });
     throw new AppError(503, "AI capacity is temporarily full. Your account is ready; retry shortly.");
   }
   const started = Date.now();
   activeTotal += 1;
   activeBySubject.set(principal.sub, (activeBySubject.get(principal.sub) || 0) + 1);
   try {
-    return await operation(() => reserveDailyCall(principal));
+    return await operation(() => serializeQuota(principal.sub, () => reserveDailyCall(principal)));
   } catch (error) {
     if (!(error instanceof AppError) || error.status !== 202) {
       console.warn("ai_admission", { category: error instanceof AppError ? `app_${error.status}` : "unexpected",
-        account, operationId: context?.operationId, phase: context?.phase, elapsedMs: Date.now() - started });
+        account, ...context, elapsedMs: Date.now() - started });
     }
     throw error;
   } finally {
@@ -74,7 +90,6 @@ export async function withAiAdmission<T>(principal: Principal,
     const remaining = (activeBySubject.get(principal.sub) || 1) - 1;
     if (remaining) activeBySubject.set(principal.sub, remaining);
     else activeBySubject.delete(principal.sub);
-    console.info("ai_admission", { category: "released", account, operationId: context?.operationId,
-      phase: context?.phase, elapsedMs: Date.now() - started });
+    console.info("ai_admission", { category: "released", account, ...context, elapsedMs: Date.now() - started });
   }
 }

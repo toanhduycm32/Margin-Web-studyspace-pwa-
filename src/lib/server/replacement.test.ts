@@ -47,13 +47,13 @@ describe("Drive artifact replacement", () => {
     await expect(save("A", "summary", 2)).rejects.toThrow("Write failed");
     expect((await listArtifacts("A", old.documentId))[0].id).toBe(old.id);
   });
-  it("replaces only the matching account, PDF and resource type", async () => {
+  it("shows the newest resource first while preserving earlier account-scoped versions", async () => {
     const old = await save("A", "summary", 1);
     const quiz = await save("A", "quiz", 2);
     const otherPdf = await save("A", "summary", 3, "otherpdf12345678");
     const otherUser = await save("B", "summary", 1);
     const newer = await save("A", "summary", 4);
-    expect((await listArtifacts("A", old.documentId)).map((item) => item.id).sort()).toEqual([quiz.id, newer.id].sort());
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id).sort()).toEqual([old.id, quiz.id, newer.id].sort());
     expect((await listArtifacts("B", otherUser.documentId))[0].id).toBe(otherUser.id);
     expect((await listArtifacts("A", otherPdf.documentId))[0].id).toBe(otherPdf.id);
   });
@@ -63,15 +63,15 @@ describe("Drive artifact replacement", () => {
     await expect(save("A", "summary", 2)).rejects.toMatchObject({ status: 409 });
     expect((await listArtifacts("A", newer.documentId))[0].id).toBe(newer.id);
   });
-  it("treats cleanup failure as deferred, keeps one visible winner and retries idempotently", async () => {
-    await save("A", "summary", 1);
+  it("keeps durable history even if deletion is unavailable and replays idempotently", async () => {
+    const old = await save("A", "summary", 1);
     drive.failDelete = true;
     const newer = await save("A", "summary", 2);
-    expect(await listArtifacts("A", newer.documentId)).toHaveLength(1);
+    expect((await listArtifacts("A", newer.documentId)).map((item) => item.id)).toEqual([newer.id, old.id]);
     expect(drive.files.get("A")).toHaveLength(2);
     drive.failDelete = false;
     expect((await save("A", "summary", 2)).id).toBe(newer.id);
-    expect(drive.files.get("A")).toHaveLength(1);
+    expect(drive.files.get("A")).toHaveLength(2);
   });
   it("refuses to replay an operation with changed content even when its size is unchanged", async () => {
     const summary = artifact("summary", 1);
@@ -110,7 +110,7 @@ describe("Drive artifact replacement", () => {
       `${next.operationId}:partial:1`);
     expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([old.id, partial.id]);
     const complete = await saveArtifact("A", next.data, next.operationId);
-    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([complete.id]);
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([complete.id, old.id, partial.id]);
   });
   it("allows a saved partial quiz to keep its own progress until a complete replacement arrives", async () => {
     const old = await save("A", "quiz", 1);
@@ -121,18 +121,19 @@ describe("Drive artifact replacement", () => {
     await saveAttempt("A", attempt);
     expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([old.id, partial.id]);
     await save("A", "quiz", 3);
-    await expect(saveAttempt("A", attempt)).rejects.toMatchObject({ status: 409 });
+    await expect(saveAttempt("A", attempt)).resolves.toMatchObject({ artifactId: partial.id });
   });
-  it("removes attempts only for the replaced quiz and refuses a stale attempt submission", async () => {
+  it("preserves attempts for previous quiz banks and unrelated documents", async () => {
     const old = await save("A", "quiz", 1);
     const oldAttempt = { schema: 2 as const, artifactId: old.id, documentId: old.documentId, answers: [], score: 0, questionCount: 0 };
     await saveAttempt("A", oldAttempt);
     const other = await save("A", "quiz", 2, "otherpdf12345678");
     const retained = await saveAttempt("A", { ...oldAttempt, artifactId: other.id, documentId: other.documentId });
     await save("A", "quiz", 3);
-    await expect(saveAttempt("A", oldAttempt)).rejects.toMatchObject({ status: 409 });
+    const laterOldAttempt = await saveAttempt("A", oldAttempt);
     const attempts = drive.files.get("A")!.filter((file) => file.meta.appProperties?.kind === "attempt");
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0].value).toMatchObject({ id: retained.id });
+    expect(attempts).toHaveLength(3);
+    expect(attempts.map((item) => (item.value as { id: string }).id)).toContain(retained.id);
+    expect(attempts.map((item) => (item.value as { id: string }).id)).toContain(laterOldAttempt.id);
   });
 });

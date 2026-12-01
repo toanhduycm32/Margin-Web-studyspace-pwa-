@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { publicEvidenceQuery, retrieveEvidence, clearPublicEvidenceCache } from "./evidence";
+import { publicEvidenceQuery, retrieveEvidence, retrieveAssessmentEvidence, clearPublicEvidenceCache } from "./evidence";
 
 afterEach(() => { vi.unstubAllGlobals(); clearPublicEvidenceCache(); });
 
@@ -49,5 +49,38 @@ describe("public research lookup", () => {
     expect(url).not.toContain("PRIVATE-LESSON-ID");
     expect(publicEvidenceQuery("Men, ngà và tủy răng", "dental")).toBeNull();
     expect(publicEvidenceQuery(source, "dental", "Bệnh lý tủy răng")).toBe("irreversible pulpitis");
+    expect(publicEvidenceQuery("Viêm mô tế bào", "dental", "BÀI 10: VIÊM NHIỄM RĂNG MIỆNG HÀM MẶT"))
+      .toBe("odontogenic infection");
+    expect(publicEvidenceQuery("Gãy xương hàm", "dental", "BÀI 9: CHẤN THƯƠNG HÀM MẶT"))
+      .toBe("maxillofacial trauma");
+  });
+  it("retrieves only reusable public case abstracts and never sends private PDF text", async () => {
+    const valid = { source: "MED", id: "12345678", pmcid: "PMC11226218", title: "A pulp case",
+      pubYear: "2024", isOpenAccess: "Y", license: "cc by", abstractText: "A".repeat(250) };
+    const fetchMock = vi.fn().mockImplementation(async (url: URL) => Response.json({ resultList: { result:
+      String(url).includes("case+report") ? [valid, { ...valid, id: "2", pmcid: "PMC2", license: "cc by-nc-nd" },
+        { ...valid, id: "3", pmcid: "PMC3", isOpenAccess: "N" }] : [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const source = "Private patient Jane Smith ID-991, viêm tủy không hồi phục";
+    const first = await retrieveAssessmentEvidence(source, "dental");
+    expect(first.filter((item) => item.kind === "case_report")).toMatchObject([{
+      url: "https://europepmc.org/articles/PMC11226218", license: "cc by" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of fetchMock.mock.calls) {
+      expect(String(call[0])).not.toContain("Jane");
+      expect(String(call[0])).not.toContain("ID-991");
+    }
+    expect(String(fetchMock.mock.calls[1][0])).toContain("LICENSE");
+    await retrieveAssessmentEvidence("Another patient's viêm tủy", "dental");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it("offers the reviewed CC BY pulp case only where the PDF teaches reversible pulpitis", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } })));
+    const result = await retrieveAssessmentEvidence("Viêm tủy có hồi phục cần chẩn đoán phân biệt.",
+      "dental", "BÀI 7: BỆNH LÝ TỦY RĂNG");
+    expect(result.filter((item) => item.kind === "case_report")).toMatchObject([{
+      pmcid: "PMC11226218", license: "cc by" }]);
+    expect((await retrieveAssessmentEvidence("Men và ngà; viêm tủy chỉ là ví dụ.",
+      "dental", "BÀI 1: RĂNG VÀ BỘ RĂNG")).filter((item) => item.kind === "case_report")).toEqual([]);
   });
 });

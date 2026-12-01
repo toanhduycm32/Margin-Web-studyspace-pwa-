@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChunkResult, DocumentSection, EvidenceMode, LearningObjective, MapRecord, ResponseType, SignedMap } from "@/lib/shared/types";
+import type { DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
 import { selectUsefulQuestions } from "@/lib/shared/quiz";
 import { QUESTION_FAMILIES, STUDY_RULE_VERSION, summaryProfile, type SummaryProfile } from "@/lib/shared/study-rules";
 import { signMap, verifyMap } from "./crypto";
@@ -15,7 +16,7 @@ import { mergeSummarySelections } from "../shared/summary-provenance";
 import { generateModelQuestions, generateModelSummary } from "./model-centric-generation";
 import { conflictingAgeLines, locatedSummaryLines } from "./source-conflicts";
 import { classifyStudyDomain } from "@/lib/shared/study-rules";
-import { retrieveEvidence } from "./evidence";
+import { retrieveAssessmentEvidence } from "./evidence";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -33,6 +34,7 @@ export type ChunkInput = {
   emptyPages: number[];
   text: string;
   boundaryContext?: BoundaryContext;
+  understanding?: DocumentUnderstandingChunk;
   section: DocumentSection;
   summaryProfile?: SummaryProfile;
   wordTarget?: number;
@@ -75,7 +77,7 @@ function validChunk(input: ChunkInput) {
         (input.wordTarget || 0) < 20 || (input.wordTarget || 0) > 1800)) ||
       (input.kind === "quiz" && (!validQuizCount(input.requestedCount) ||
         !Array.isArray(input.plannedFormats) || !Array.isArray(input.plannedFamilies) ||
-        input.plannedFormats.length > 4 || input.plannedFamilies.length > 0 ||
+        input.plannedFormats.length > 6 || input.plannedFamilies.length > 0 ||
         input.plannedFormats.some((type) => !["single_best", "select_all", "select_n"].includes(type)) ||
         input.plannedFamilies.some((family) => !QUESTION_FAMILIES.includes(family as typeof QUESTION_FAMILIES[number]))))) {
     throw new AppError(400, "Invalid whole-PDF processing segment.");
@@ -86,6 +88,12 @@ function validChunk(input: ChunkInput) {
   if (input.repair !== undefined && (input.kind !== "quiz" || !Number.isInteger(input.repair?.round) ||
       input.repair.round < 1 || input.repair.round > 3 || !input.repair.base?.map ||
       typeof input.repair.base.signature !== "string")) throw new AppError(400, "Invalid quiz repair request.");
+  if (input.understanding && (input.understanding.schema !== 1 || !Array.isArray(input.understanding.cues) ||
+      input.understanding.cues.length > 12 || typeof input.understanding.clinicalOpportunity !== "boolean" ||
+      input.understanding.cues.some((cue) => !Number.isInteger(cue.page) || cue.page < input.startPage ||
+        cue.page > input.endPage || !["definition", "classification", "relation", "condition", "clinical"].includes(cue.kind) ||
+        typeof cue.excerpt !== "string" || cue.excerpt.length < 8 || cue.excerpt.length > 550 ||
+        !input.text.includes(cue.excerpt)))) throw new AppError(400, "Invalid document understanding context.");
   try { return sourceWindow(input.text, input.startPage, input.endPage, input.boundaryContext, input.section); }
   catch (error) { throw new AppError(400, error instanceof Error ? error.message : "Invalid neighboring source context."); }
 }
@@ -94,6 +102,10 @@ export function boundaryContextHash(context?: BoundaryContext): string | undefin
   return context ? createHash("sha256").update(JSON.stringify({ version: 1,
     before: context.before && { page: context.before.page, text: context.before.text },
     after: context.after && { page: context.after.page, text: context.after.text } })).digest("hex") : undefined;
+}
+
+function understandingHash(understanding?: DocumentUnderstandingChunk): string | undefined {
+  return understanding ? createHash("sha256").update(JSON.stringify(understanding)).digest("hex") : undefined;
 }
 
 function mapIdentity(input: ChunkInput, textHash: string): string {
@@ -106,7 +118,8 @@ function mapIdentity(input: ChunkInput, textHash: string): string {
     plannedFormats: input.plannedFormats, plannedFamilies: input.plannedFamilies,
     chunkCount: input.chunkCount, pageCount: input.pageCount, startPage: input.startPage, endPage: input.endPage,
     objectives: input.objectives, excluded: input.excluded, planSignature: input.learningPlan?.signature,
-    boundaryContextHash: boundaryContextHash(input.boundaryContext) })).digest("hex").slice(0, 20);
+    boundaryContextHash: boundaryContextHash(input.boundaryContext),
+    understandingHash: understandingHash(input.understanding) })).digest("hex").slice(0, 20);
 }
 
 function chunkMapName(input: ChunkInput, textHash = createHash("sha256").update(input.text).digest("hex")) {
@@ -117,7 +130,7 @@ function chunkMapName(input: ChunkInput, textHash = createHash("sha256").update(
 export async function processChunk(principal: AiPrincipal, input: ChunkInput, signal?: AbortSignal): Promise<ChunkResult> {
   const window = validChunk(input);
   if (input.kind === "quiz" && (input.objectives || input.learningPlan || JSON.stringify(input.plannedFormats) !==
-      JSON.stringify(sectionQuestionFormats(input.text, input.excluded || input.section.role === "front_matter")))) {
+      JSON.stringify(sectionQuestionFormats(input.text, input.excluded || input.section.role === "front_matter", input.understanding)))) {
     throw new AppError(400, "Phân bổ câu hỏi không khớp nội dung phần nguồn. Mở lại tài liệu để tiếp tục.");
   }
   const { accessToken, sub } = principal;
@@ -128,11 +141,13 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
   const textHash = createHash("sha256").update(input.text).digest("hex");
   const contextHash = boundaryContextHash(input.boundaryContext);
+  const knowledgeHash = understandingHash(input.understanding);
   const name = chunkMapName(input, textHash);
   const checkSaved = (previous: SignedMap): SignedMap => {
     const map = previous.map;
     if (!verifyMap(map, previous.signature) || map.schema !== 3 || map.subject !== sub || map.operationId !== input.operationId ||
-        map.textHash !== textHash || map.boundaryContextHash !== contextHash || map.ruleVersion !== STUDY_RULE_VERSION ||
+        map.textHash !== textHash || map.boundaryContextHash !== contextHash ||
+        map.understandingHash !== knowledgeHash || map.ruleVersion !== STUDY_RULE_VERSION ||
         map.kind !== input.kind || map.documentId !== input.documentId || map.sourceMd5 !== input.sourceMd5 ||
         map.chunkIndex !== input.chunkIndex || map.chunkCount !== input.chunkCount ||
         map.startPage !== input.startPage || map.endPage !== input.endPage || map.pageCount !== input.pageCount ||
@@ -148,7 +163,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   };
   const previous = await getMap(accessToken, name);
   if (previous) return checkSaved(previous);
-  return withGenerationCheckpoints(driveCheckpointStore(principal, name, input.documentId, input.sourceMd5), async () => {
+  return withGenerationCheckpoints(driveCheckpointStore(principal, name, input.documentId, input.sourceMd5,
+    input.operationId), async () => {
     const disputedAges = conflictingAgeLines(input.text);
     const sourcePages = locatedSummaryLines(input.text, input.startPage);
     const disputedPages = [...new Set(disputedAges.map((number) => sourcePages[number - 1]?.page).filter((page): page is number => !!page))];
@@ -156,6 +172,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       sourceMd5: input.sourceMd5, chunkIndex: input.chunkIndex, chunkCount: input.chunkCount,
       startPage: input.startPage, endPage: input.endPage, pageCount: input.pageCount,
       requestedCount: input.requestedCount, textHash, boundaryContextHash: contextHash,
+      understandingHash: knowledgeHash,
       emptyPages: [...new Set(input.emptyPages)].sort((a, b) => a - b),
       ruleVersion: STUDY_RULE_VERSION, summaryProfile: input.summaryProfile, section: input.section,
       wordTarget: input.wordTarget, plannedFormats: input.plannedFormats, plannedFamilies: input.plannedFamilies,
@@ -166,10 +183,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     const modelsUsed = new Set<string>();
     const sourceText = input.text.replace(/^Page \d+\n/gm, "").replace(/\[No extractable text\]/gu, "").trim();
     const evidence = input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
-      ? await checkpointEvidence(() => retrieveEvidence(sourceText,
+      ? await checkpointEvidence(() => retrieveAssessmentEvidence(sourceText,
         classifyStudyDomain(`${input.section.title}\n${sourceText}`), input.section.title)) : [];
-    if (evidence.length) map.evidenceReferences = evidence.map(({ title, year, url, kind, reviewedAt }) =>
-      ({ title, year, url, kind, reviewedAt }));
+    if (evidence.length) map.evidenceReferences = evidence.map(({ title, year, url, kind, reviewedAt, license, pmcid }) =>
+      ({ title, year, url, kind, reviewedAt, license, pmcid }));
     if (input.excluded || input.section.role === "front_matter") {
       if (input.kind === "summary") map.digest = "[Nội dung ngoài phần học tập]";
       else map.questions = [];
@@ -185,7 +202,9 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       try {
         map.digest = await withAiAdmission(principal, (reserve) => generateModelSummary(window.text,
           input.section.title, input.wordTarget!, reserve, signal, (model) => modelsUsed.add(model),
-          window.hasContext ? window : undefined, evidence), { operationId: input.operationId, phase: "summary_segment" });
+          window.hasContext ? window : undefined, evidence, input.understanding),
+          { operationId: input.operationId, phase: "summary_segment", part: input.chunkIndex + 1,
+            pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length });
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== "SUMMARY_OUTPUT_UNUSABLE") throw error;
         map.digest = "Phần trang này chưa tạo được tóm tắt có thể lưu; hãy đối chiếu PDF.";
@@ -196,10 +215,14 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       try {
         const result = await withAiAdmission(principal, (reserve) => generateModelQuestions(window.text,
           input.section.title, input.plannedFormats!.length, input.startPage, input.endPage, reserve, signal,
-          (model) => modelsUsed.add(model), window.hasContext ? window : undefined, evidence),
-          { operationId: input.operationId, phase: "quiz_section" });
+          (model) => modelsUsed.add(model), window.hasContext ? window : undefined, evidence, input.understanding),
+          { operationId: input.operationId, phase: "quiz_section", part: input.chunkIndex + 1,
+            pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length,
+            suggestedQuestions: input.plannedFormats!.length });
         map.questions = result.questions.map((question) => ({ ...question, sectionId: input.section.id }));
         if (!result.questions.length) map.segmentStatus = "partial";
+        if (result.recoveredStructure) map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage +
+          " giữ các câu có JSON hoàn chỉnh từ một phản hồi bị cắt hoặc sai cấu trúc.");
         if (result.omitted || result.questions.length < input.plannedFormats!.length) {
           map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage +
             " giữ " + result.questions.length + "/" + input.plannedFormats!.length + " câu hỏi hữu dụng.");

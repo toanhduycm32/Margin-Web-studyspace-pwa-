@@ -53,9 +53,39 @@ it("keeps distinct structurally valid questions beyond the approximate prompt ta
   expect(normalizeModelQuestions(raw, source, 1, 1).questions).toHaveLength(3);
 });
 
+it("recovers complete cited questions from a truncated JSON list", () => {
+  const raw = `{"questions":[${JSON.stringify(item("E2", "Men phủ phần nào của răng?"))},{"question":"câu bị cắt`;
+  const parsed = normalizeModelQuestions(raw, source, 1, 1);
+  expect(parsed.questions).toHaveLength(1);
+  expect(parsed.recoveredStructure).toBe(true);
+});
+
+it("retries once with a compact prompt only when no question JSON can be read", async () => {
+  vi.mocked(callNvidia).mockReset();
+  vi.mocked(callNvidia).mockResolvedValueOnce("Lời giải không có JSON")
+    .mockResolvedValueOnce(JSON.stringify({ questions: [item("E2", "Men phủ phần nào của răng?")] }));
+  const result = await generateModelQuestions(source, "Giải phẫu răng", 6, 1, 1, async () => {});
+  expect(result.questions).toHaveLength(1);
+  expect(callNvidia).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(callNvidia).mock.calls[1][0]).toContain("Lượt trước không có câu hỏi đọc được");
+});
+
 it("retains every valid cited source line for a question with separate claims", () => {
   const raw = JSON.stringify({ questions: [item("E1;E3", "Men phủ thân răng và tủy chứa những gì?")] });
   const question = normalizeModelQuestions(raw, source, 1, 1).questions[0];
   expect(question.sourceLocations?.[0]?.excerpt).toContain("Men phủ ngoài thân răng");
   expect(question.sourceLocations?.[0]?.excerpt).toContain("Tủy chứa mạch máu và thần kinh");
+});
+
+it("attributes a clinical case only when a valid public case source was actually cited", () => {
+  const caseSource = { title: "Public dental case", year: "2024", url: "https://europepmc.org/articles/PMC11226218",
+    abstract: "A public case abstract", kind: "case_report" as const, license: "cc by", pmcid: "PMC11226218" };
+  const raw = JSON.stringify({ questions: [{ ...item("E2", "Trong tình huống giả định, mô nào phủ ngoài thân răng?"),
+    case: "Một ca nha khoa dùng để hỏi cấu tạo thân răng.", research_evidence: "R1" }] });
+  const cited = normalizeModelQuestions(raw, source, 1, 1, undefined, [caseSource]).questions[0];
+  expect(cited).toMatchObject({ grounding: "clinical_research", externalSources: [{
+    url: caseSource.url, license: "cc by" }] });
+  const uncited = normalizeModelQuestions(raw, source, 1, 1).questions[0];
+  expect(uncited.grounding).toBe("pdf");
+  expect(uncited.externalSources).toBeUndefined();
 });

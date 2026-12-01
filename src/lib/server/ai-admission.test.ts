@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withAiAdmission } from "./ai-admission";
+import { aiAccountConcurrency, withAiAdmission } from "./ai-admission";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
@@ -22,30 +22,34 @@ function mockDriveUsage() {
 }
 
 describe("shared NVIDIA admission", () => {
-  it("allows two users at once while blocking a second simultaneous call for one user", async () => {
+  it("defaults to three account slots after the observed provider throttling", () => {
+    expect(aiAccountConcurrency()).toBe(3);
+  });
+  it("can allow five configured slots for one user and a second user while bounding the account pool", async () => {
+    vi.stubEnv("AI_ACCOUNT_CONCURRENCY", "5");
     const { usage, calls } = mockDriveUsage();
-    let releaseAlice!: () => void;
+    const releaseAlice: Array<() => void> = [];
     let releaseBob!: () => void;
-    let aliceStarted!: () => void;
     let bobStarted!: () => void;
-    const aliceReady = new Promise<void>((resolve) => { aliceStarted = resolve; });
     const bobReady = new Promise<void>((resolve) => { bobStarted = resolve; });
-    const alice = withAiAdmission({ sub: "sub-alice-concurrent", accessToken: "token-alice" }, async (reserve) => {
-      await reserve();
-      aliceStarted(); return new Promise<string>((resolve) => { releaseAlice = () => resolve("A"); });
-    });
+    const alice = Array.from({ length: 5 }, (_, index) => withAiAdmission(
+      { sub: "sub-alice-concurrent", accessToken: "token-alice" }, async (reserve) => {
+        await reserve();
+        return new Promise<string>((resolve) => { releaseAlice[index] = () => resolve(`A${index}`); });
+      }));
     const bob = withAiAdmission({ sub: "sub-bob-concurrent", accessToken: "token-bob" }, async (reserve) => {
       await reserve();
       bobStarted(); return new Promise<string>((resolve) => { releaseBob = () => resolve("B"); });
     });
-    await Promise.all([aliceReady, bobReady]);
+    await bobReady;
+    while (releaseAlice.length < 5) await new Promise((resolve) => setTimeout(resolve, 0));
     await expect(withAiAdmission({ sub: "sub-alice-concurrent", accessToken: "token-alice" }, async () => "again"))
       .rejects.toMatchObject({ status: 409 });
-    expect(usage.get("token-alice")).toBe(1);
+    expect(usage.get("token-alice")).toBe(5);
     expect(usage.get("token-bob")).toBe(1);
     expect(new Set(calls)).toEqual(new Set(["token-alice", "token-bob"]));
-    releaseAlice(); releaseBob();
-    expect(await Promise.all([alice, bob])).toEqual(["A", "B"]);
+    releaseAlice.forEach((release) => release()); releaseBob();
+    expect(await Promise.all([...alice, bob])).toEqual(["A0", "A1", "A2", "A3", "A4", "B"]);
   });
 
   it("enforces a separate daily Drive quota for each account", async () => {

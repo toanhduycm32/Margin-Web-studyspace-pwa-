@@ -8,7 +8,7 @@ type Record = { schema: 1; kind: "generation-checkpoint"; subject: string; scope
   key: string; value: CheckpointValue };
 
 export function driveCheckpointStore(principal: { sub: string; accessToken: string }, scope: string,
-  documentId: string, sourceMd5: string): CheckpointStore {
+  documentId: string, sourceMd5: string, operationId: string): CheckpointStore {
   const scopeHash = createHash("sha256").update(scope).digest("hex");
   const name = (key: string) => `checkpoint-${scopeHash}-${createHash("sha256").update(key).digest("hex")}.json`;
   return {
@@ -31,7 +31,7 @@ export function driveCheckpointStore(principal: { sub: string; accessToken: stri
       const record: Record = { schema: 1, kind: "generation-checkpoint", subject: principal.sub,
         scope: scopeHash, key, value };
       await createAppData(principal.accessToken, name(key), { record, signature: signMap(record) },
-        { kind: "generation-checkpoint", documentId, sourceMd5 });
+        { kind: "generation-checkpoint", documentId, sourceMd5, operationId });
     },
   };
 }
