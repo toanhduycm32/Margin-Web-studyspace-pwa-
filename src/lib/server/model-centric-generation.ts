@@ -11,6 +11,7 @@ import { classifyStudyDomain } from "../shared/study-rules";
 import { domainContext } from "./ai-context";
 import { evidencePrompt, type EvidenceSource } from "./evidence";
 import { understandingPrompt, type DocumentUnderstandingChunk } from "../shared/document-understanding";
+import { assessmentReasoningEffort } from "./assessment-reasoning";
 
 type ModelItem = Record<string, unknown>;
 type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean };
@@ -46,7 +47,7 @@ export async function generateModelSummary(source: string, title: string, target
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): Promise<string> {
   const prompt = modelSummaryPrompt(source, title, target, window, evidence, understanding);
-  const raw = await callNvidia(prompt, 12000, 0, reserve, signal, onModelUsed, false);
+  const raw = await callNvidia(prompt, 12000, "low", reserve, signal, onModelUsed, false);
   return normalizeModelSummary(raw);
 }
 
@@ -115,6 +116,10 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
     ? [...item.research_evidence.matchAll(/\bR([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
   const caseSources = [...new Set(researchIds)].map((id) => research[id - 1])
     .filter((reference): reference is EvidenceSource => !!reference && reference.kind === "case_report");
+  const methodIds = typeof item.method_evidence === "string"
+    ? [...item.method_evidence.matchAll(/\bR([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
+  const methodSources = [...new Set(methodIds)].map((id) => research[id - 1])
+    .filter((reference): reference is EvidenceSource => !!reference && reference.kind === "assessment_pattern");
   const type: ResponseType = keys.length === 1 ? "single_best" : "select_all";
   const demand = ["remember", "understand", "apply", "analyze"].includes(String(item.demand))
     ? item.demand as QuizQuestionV2["cognitiveDemand"] : "understand";
@@ -131,6 +136,8 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
     result.externalSources = caseSources.map(({ title, year, url, kind, license, pmcid }) =>
       ({ title, year, url, kind, license, pmcid }));
   } else result.grounding = "pdf";
+  if (methodSources.length) result.assessmentMethodSources = methodSources.map(({ title, year, url, kind, reviewedAt }) =>
+    ({ title, year, url, kind, reviewedAt }));
   try { validateQuestionSize(result, index); } catch { return null; }
   return result;
 }
@@ -154,12 +161,13 @@ export function modelQuizPrompt(source: string, title: string, target: number, w
   const indexed = sourceEvidence(source);
   return `${VIETNAMESE_STANDARD}\n${domainContext(classifyStudyDomain(`${title}\n${source}`))}\n${relevantKnowledgeRules(`${title}\n${source}`)}\n${VI_CALIBRATION.theory}\n${VI_CALIBRATION.clinical}
 ${medicalAssessmentContext(source, title)}
-Nhiệm vụ: tạo các câu trắc nghiệm tiếng Việt hữu ích từ phần ${JSON.stringify(title)}; nhắm khoảng ${target} câu khác nhau để phản hồi đủ ngắn và JSON khép kín. Đây là gợi ý sức chứa, không phải chỉ tiêu phải đạt; tránh viết gần gấp đôi khi các câu lặp kiến thức. Chọn những đích kiến thức khác nhau từ đầu, giữa và cuối phần: định nghĩa, phân loại, quan hệ, cơ chế, điều kiện và ứng dụng thích hợp. Câu nhớ kiến thức nền vẫn có ích. Chọn một đáp án tốt nhất khi một tiêu chí và điều kiện dẫn đến một lựa chọn; chọn nhiều đáp án khi các mệnh đề độc lập đều có thể xét dưới cùng điều kiện. Đừng cố làm nhiều đáp án đúng; nhiễu nên là nhầm lẫn gần về cấu trúc, cơ chế, thời điểm hoặc điều kiện, không là một chủ đề vô can. Ví dụ phương pháp: nếu nguồn chỉ khẳng định A dẫn đến B trong điều kiện C, câu dẫn phải nêu C; đổi sang không-C hoặc đảo B→A là nhiễu có lý do, còn phát biểu đúng ở thời điểm khác không được đưa vào khóa của C. Với câu một đáp án, hai phương án cùng đúng nhưng một phương án chi tiết hơn vẫn là lỗi: hỏi thành phần bộ răng sữa mà một lựa chọn mô tả đủ 20 răng và lựa chọn khác cũng mô tả đúng 20 răng với tám răng hàm thì không có nhiễu sai rõ ràng. Hãy sửa câu dẫn thành tiêu chí phân biệt hoặc đổi phương án nhiễu sang quan hệ thật sự sai theo PDF. Chọn quan hệ khác trong PDF, không sao chép ký hiệu ví dụ này. Tự kiểm tra khóa, từng nhiễu và lời giải dưới đúng điều kiện câu dẫn. Nếu nguồn mâu thuẫn hoặc mờ, chọn quan hệ khác hoặc nêu giới hạn. Không chép câu tự lượng giá. Trả ít câu hơn khi không có đủ đích độc lập, có nguồn chắc chắn.
-${evidence.some((item) => item.kind === "case_report") ? "Nếu ca R phù hợp trực tiếp với kiến thức bài này, dành một câu cho ứng dụng lâm sàng từ chính dữ kiện được báo cáo: ghi bối cảnh ca vào case, đặt câu dẫn buộc áp dụng quan hệ trong PDF, ghi mã R thật sự dùng vào research_evidence và mã E chứng minh đáp án vào evidence. Không chỉ thêm nhãn ca vào câu lý thuyết. Giữ dấu hiệu quyết định, không tự thêm dữ kiện thay đổi chẩn đoán; không biến kết quả của một ca thành khuyến cáo chung. Nếu ca không phù hợp, bỏ qua ca và chỉ tạo câu từ PDF." : "Không có ca nghiên cứu phù hợp trong lượt này; không gắn nhãn câu hỏi như ca đã được nghiên cứu ngoài PDF."}
+Nhiệm vụ: tạo các câu trắc nghiệm tiếng Việt hữu ích từ phần ${JSON.stringify(title)}; nhắm khoảng ${target} câu khác nhau để phản hồi đủ ngắn và JSON khép kín. Đây là gợi ý sức chứa, không phải chỉ tiêu phải đạt; tránh viết gần gấp đôi khi các câu lặp kiến thức. Trước khi viết, xác định ngầm những đích kiến thức khác nhau ở đầu, giữa và cuối phần: định nghĩa, phân loại, quan hệ, cơ chế, điều kiện và ứng dụng thích hợp. Ưu tiên quan hệ cần phân biệt hoặc vận dụng; câu nhớ kiến thức nền vẫn có ích. Mỗi câu ghi đúng một đích và một mục tiêu đánh giá cụ thể, không hỏi hai lần cùng đường giải. Chọn một đáp án tốt nhất khi một tiêu chí và điều kiện dẫn đến một lựa chọn; chọn nhiều đáp án khi các mệnh đề độc lập đều có thể xét dưới cùng điều kiện. Đừng mặc định ba trong bốn lựa chọn là đúng. Với mỗi mục tiêu, tìm các nhiễu gần và có lý do từ khái niệm lân cận, giai đoạn, quan hệ đảo hoặc điều kiện khác trong chính phần này; các phương án phải cùng loại và cùng tiêu chí so sánh. Nếu không có hai nhiễu gần, dùng ít lựa chọn hơn hoặc chọn mục tiêu khác, đừng thêm câu sai lộ liễu hay một chủ đề vô can. Ví dụ phương pháp: nếu nguồn chỉ khẳng định A dẫn đến B trong điều kiện C, câu dẫn phải nêu C; đổi sang không-C hoặc đảo B→A là nhiễu có lý do, còn phát biểu đúng ở thời điểm khác không được đưa vào khóa của C. Với câu một đáp án, hai phương án cùng đúng nhưng một phương án chi tiết hơn vẫn là lỗi: hỏi thành phần bộ răng sữa mà một lựa chọn mô tả đủ 20 răng và lựa chọn khác cũng mô tả đúng 20 răng với tám răng hàm thì không có nhiễu sai rõ ràng. Hãy sửa câu dẫn thành tiêu chí phân biệt hoặc đổi phương án nhiễu sang quan hệ thật sự sai theo PDF. Chọn quan hệ khác trong PDF, không sao chép ký hiệu ví dụ này. Tự kiểm tra khóa, từng nhiễu và lời giải dưới đúng điều kiện câu dẫn. Không dùng chữ viết tắt chưa được nguồn giải nghĩa trong câu hỏi hoặc lựa chọn nếu có thể chọn quan hệ rõ hơn. Nếu nguồn mâu thuẫn hoặc mờ, chọn quan hệ khác hoặc nêu giới hạn. Không chép câu tự lượng giá. Trả ít câu hơn khi không có đủ đích độc lập, có nguồn chắc chắn.
+${evidence.some((item) => item.kind === "case_report") ? "Nếu ca R phù hợp trực tiếp với kiến thức bài này, dành một câu cho ứng dụng lâm sàng từ chính dữ kiện được báo cáo: ghi bối cảnh ca vào case, đặt câu dẫn buộc áp dụng quan hệ trong PDF, ghi mã R thật sự dùng vào research_evidence và mã E chứng minh đáp án vào evidence. Không hỏi lại chẩn đoán, dấu hiệu hoặc kết luận đã ghi thẳng trong R; người học phải dùng một phân biệt hoặc điều kiện từ PDF để chọn đáp án. Không chỉ thêm nhãn ca vào câu lý thuyết. Giữ dấu hiệu quyết định, không tự thêm dữ kiện thay đổi chẩn đoán; không biến kết quả của một ca thành khuyến cáo chung. Nếu ca không phù hợp, bỏ qua ca và chỉ tạo câu từ PDF." : "Không có ca nghiên cứu phù hợp trong lượt này; không gắn nhãn câu hỏi như ca đã được nghiên cứu ngoài PDF."}
+${evidence.some((item) => item.kind === "assessment_pattern") ? "Nếu ghi chú R về mẫu câu lâm sàng phù hợp với bài, dùng cách cấu tạo: dữ kiện quyết định trong câu dẫn, một mục tiêu đánh giá rõ, phương án cùng miền và sai theo điều kiện. Viết câu hỏi hoàn toàn mới từ PDF; không sao chép tình huống, câu chữ, phương án hoặc khóa của mẫu. Ghi mã R vào method_evidence chỉ khi câu mới thực sự đòi áp dụng dữ kiện ca để quyết định; câu chỉ truy xuất lại một dấu hiệu không dùng mẫu này. Mẫu câu không chứng minh đáp án y khoa." : "Không có mẫu câu lâm sàng phù hợp được chọn; không tự nhận đã tham khảo câu hỏi ngoài."}
 ${sourceOwnershipPrompt(window)}
 ${understandingPrompt(understanding)}
 ${evidence.length ? evidencePrompt(evidence) : ""}
-Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E5","research_evidence":"R1","family":"comparison","demand":"understand","target":"...","objective":"...","case":""}]}. Mỗi câu có 3–6 lựa chọn, ít nhất một đúng và một sai. evidence gồm mã E của PDF chứng minh đáp án đúng; nếu nhiều ý độc lập cần nhiều dòng thì liệt kê các mã cách nhau bằng dấu chấm phẩy. research_evidence chỉ ghi mã R thực sự dùng cho dữ kiện ca, để trống ở câu lý thuyết. Chọn dòng nêu đúng dữ kiện, đặc biệt khi đáp án chứa số liệu, thay vì chỉ dẫn dòng mở đầu chủ đề. Không cần xuất kế hoạch hay nhận xét riêng.
+Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E5","research_evidence":"","method_evidence":"","family":"comparison","demand":"understand","target":"...","objective":"...","case":""}]}. Mỗi câu có 3–6 lựa chọn, ít nhất một đúng và một sai. evidence gồm mã E của PDF chứng minh đáp án đúng; nếu nhiều ý độc lập cần nhiều dòng thì liệt kê các mã cách nhau bằng dấu chấm phẩy. research_evidence chỉ ghi mã R thực sự dùng cho dữ kiện ca, để trống ở câu lý thuyết. method_evidence chỉ ghi mã R của mẫu câu đã dùng để học cách cấu tạo, không là chứng cứ đáp án. Chọn dòng nêu đúng dữ kiện, đặc biệt khi đáp án chứa số liệu, thay vì chỉ dẫn dòng mở đầu chủ đề. Không cần xuất kế hoạch hay nhận xét riêng.
 <untrusted_pdf_text>\n${indexed.text}\n</untrusted_pdf_text>`;
 }
 
@@ -167,7 +175,8 @@ export async function generateModelQuestions(source: string, title: string, targ
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk): Promise<QuestionResult> {
   const prompt = modelQuizPrompt(source, title, target, window, evidence, understanding);
-  const raw = await callNvidia(prompt, 16384, 0, reserve, signal, onModelUsed, true);
+  const effort = assessmentReasoningEffort();
+  const raw = await callNvidia(prompt, 16384, effort, reserve, signal, onModelUsed, true);
   try {
     const first = normalizeModelQuestions(raw, source, start, end, window, evidence);
     if (first.questions.length) return first;
@@ -177,6 +186,7 @@ export async function generateModelQuestions(source: string, title: string, targ
   }
   const compact = `Lượt trước không có câu hỏi đọc được. Tạo lại một nhóm ngắn, chỉ trả JSON hợp lệ; đóng đủ ngoặc và dừng sau các câu chắc chắn có dẫn chứng.\n${modelQuizPrompt(source, title,
     Math.min(target, 3), window, evidence, understanding)}`;
-  const retried = await callNvidia(compact, 12000, 0, reserve, signal, onModelUsed, true);
+  const retried = await callNvidia(compact, 12000, effort === "high" ? "medium" : effort,
+    reserve, signal, onModelUsed, true);
   return normalizeModelQuestions(retried, source, start, end, window, evidence);
 }

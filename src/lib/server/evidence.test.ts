@@ -17,14 +17,13 @@ describe("public research lookup", () => {
     const source = "Patient Jane Smith, 555-0123, has irreversible pulpitis. PRIVATE-SOURCE-ID";
     expect(publicEvidenceQuery(source, "dental")).toBe("irreversible pulpitis");
     const result = await retrieveEvidence(source, "dental");
-    expect(result).toHaveLength(3);
+    expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ kind: "curated_guideline_note", year: "2015" });
     const url = String(fetchMock.mock.calls[0][0]);
     expect(url).toContain("irreversible+pulpitis");
     expect(url).not.toContain("Jane");
     expect(url).not.toContain("PRIVATE-SOURCE-ID");
-    expect(result[1]).toMatchObject({ year: "2026", kind: "curated_guideline_note" });
-    expect(result[2].url).toBe("https://europepmc.org/article/MED/12345678");
+    expect(result[1].url).toBe("https://europepmc.org/article/MED/12345678");
     await retrieveEvidence("A different private document about pulpitis", "dental");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -61,7 +60,7 @@ describe("public research lookup", () => {
       String(url).includes("case+report") ? [valid, { ...valid, id: "2", pmcid: "PMC2", license: "cc by-nc-nd" },
         { ...valid, id: "3", pmcid: "PMC3", isOpenAccess: "N" }] : [] } }));
     vi.stubGlobal("fetch", fetchMock);
-    const source = "Private patient Jane Smith ID-991, viêm tủy không hồi phục";
+    const source = "Private patient Jane Smith ID-991, viêm tủy không hồi phục; triệu chứng đau và thử lạnh rất đau.";
     const first = await retrieveAssessmentEvidence(source, "dental");
     expect(first.filter((item) => item.kind === "case_report")).toMatchObject([{
       url: "https://europepmc.org/articles/PMC11226218", license: "cc by" }]);
@@ -71,16 +70,36 @@ describe("public research lookup", () => {
       expect(String(call[0])).not.toContain("ID-991");
     }
     expect(String(fetchMock.mock.calls[1][0])).toContain("LICENSE");
-    await retrieveAssessmentEvidence("Another patient's viêm tủy", "dental");
+    await retrieveAssessmentEvidence("Another patient's viêm tủy; triệu chứng đau và thử lạnh rất đau.", "dental");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
   it("offers the reviewed CC BY pulp case only where the PDF teaches reversible pulpitis", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } })));
-    const result = await retrieveAssessmentEvidence("Viêm tủy có hồi phục cần chẩn đoán phân biệt.",
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await retrieveAssessmentEvidence("Viêm tủy có hồi phục cần chẩn đoán phân biệt theo triệu chứng đau.",
       "dental", "BÀI 7: BỆNH LÝ TỦY RĂNG");
     expect(result.filter((item) => item.kind === "case_report")).toMatchObject([{
       pmcid: "PMC11226218", license: "cc by" }]);
     expect((await retrieveAssessmentEvidence("Men và ngà; viêm tủy chỉ là ví dụ.",
       "dental", "BÀI 1: RĂNG VÀ BỘ RĂNG")).filter((item) => item.kind === "case_report")).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("selects an inspected question-construction pattern by the actual dental topic without copying items", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } })));
+    const trauma = await retrieveAssessmentEvidence("Chấn thương hàm mặt: bệnh nhân sưng vùng mặt. Chẩn đoán phân biệt gãy xương hàm dựa trên dấu hiệu lâm sàng.",
+      "dental", "BÀI 9: CHẤN THƯƠNG HÀM MẶT");
+    expect(trauma.filter((item) => item.kind === "assessment_pattern")).toMatchObject([{
+      title: expect.stringContaining("INBDE"), url: expect.stringContaining("#page=15") }]);
+    expect(trauma.find((item) => item.kind === "assessment_pattern")?.abstract).toContain("không mượn dữ kiện bệnh nhân");
+    const pulp = await retrieveAssessmentEvidence("Viêm tủy có hồi phục. Triệu chứng đau theo kích thích; thử lạnh và gõ ngang giúp phân biệt bệnh lý tủy.",
+      "dental", "BÀI 7: BỆNH LÝ TỦY RĂNG");
+    expect(pulp.filter((item) => item.kind === "assessment_pattern")).toMatchObject([{
+      title: expect.stringContaining("sample 34"), url: expect.stringContaining("#page=35") }]);
+    const pulpAnatomy = await retrieveAssessmentEvidence("Tủy răng gồm tủy buồng và ống tủy, có thần kinh và mạch máu.",
+      "dental", "BÀI 7: BỆNH LÝ TỦY RĂNG");
+    expect(pulpAnatomy).toEqual([]);
+    const foundational = await retrieveAssessmentEvidence("Men và ngà; chấn thương chỉ là ví dụ.",
+      "dental", "BÀI 1: RĂNG VÀ BỘ RĂNG");
+    expect(foundational.some((item) => item.kind === "assessment_pattern")).toBe(false);
   });
 });

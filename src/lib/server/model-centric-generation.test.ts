@@ -34,6 +34,7 @@ it("keeps valid cited siblings when one generated question has unusable evidence
   const generated = await generateModelQuestions(source, "Giải phẫu răng", 4, 1, 1, async () => {});
   expect(generated.questions).toHaveLength(2);
   expect(callNvidia).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(callNvidia).mock.calls[0][2]).toBe("low");
 });
 
 it("keeps distinct structurally valid questions beyond the approximate prompt target", () => {
@@ -88,4 +89,15 @@ it("attributes a clinical case only when a valid public case source was actually
   const uncited = normalizeModelQuestions(raw, source, 1, 1).questions[0];
   expect(uncited.grounding).toBe("pdf");
   expect(uncited.externalSources).toBeUndefined();
+});
+
+it("keeps clinical item-writing references separate from answer evidence and case grounding", () => {
+  const method = { title: "JCNDE question construction", year: "2025", url: "https://jcnde.ada.org/sample#page=15",
+    abstract: "A method note only", kind: "assessment_pattern" as const };
+  const raw = JSON.stringify({ questions: [{ ...item("E2", "Mô nào phủ ngoài thân răng?"),
+    method_evidence: "R1", research_evidence: "R1" }] });
+  const question = normalizeModelQuestions(raw, source, 1, 1, undefined, [method]).questions[0];
+  expect(question.grounding).toBe("pdf");
+  expect(question.externalSources).toBeUndefined();
+  expect(question.assessmentMethodSources).toMatchObject([{ url: method.url }]);
 });

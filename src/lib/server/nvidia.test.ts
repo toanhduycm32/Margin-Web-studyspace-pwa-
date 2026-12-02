@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { callNvidia, modelName } from "./nvidia";
+import { callNvidia, modelName, nvidiaRequestIdentity } from "./nvidia";
 import { GENERATION_RECOVERY_REVISION, withGenerationCheckpoints } from "./generation-checkpoints";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -8,6 +8,13 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers();
 it("keeps MiniMax as the only active model even with a stale deployment override", () => {
   vi.stubEnv("NVIDIA_MODEL", "mistralai/mistral-large-4-1t-a52b");
   expect(modelName()).toBe("minimaxai/minimax-m3.1-flash");
+});
+it("puts explicit reasoning effort in the effective request and checkpoint identity", () => {
+  const low = nvidiaRequestIdentity("same source", 16384, "low");
+  const high = nvidiaRequestIdentity("same source", 16384, "high");
+  expect(low.request.reasoning_effort).toBe("low");
+  expect(high.request.reasoning_effort).toBe("high");
+  expect(JSON.stringify(low.request)).not.toBe(JSON.stringify(high.request));
 });
 describe("local long inference", () => {
   function configure() {
@@ -36,7 +43,7 @@ describe("local long inference", () => {
         }, 400_000);
       } }));
     }));
-    const result = callNvidia("Source", 8500, 1024, async () => {});
+    const result = callNvidia("Source", 8500, "low", async () => {});
     await vi.advanceTimersByTimeAsync(400_001);
     expect(await result).toBe('{"digest":"Tủy răng"}');
     expect(JSON.stringify(info.mock.calls)).not.toContain("PRIVATE_REASONING_SENTINEL");
@@ -52,7 +59,7 @@ describe("local long inference", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
     const write = vi.fn();
     await expect(withGenerationCheckpoints({ read: async () => null, write },
-      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow(message);
+      () => callNvidia("Source", 8500, "low", async () => {}))).rejects.toThrow(message);
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -66,7 +73,7 @@ describe("local long inference", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(body + "data: [DONE]\n\n")));
     const write = vi.fn();
     await expect(withGenerationCheckpoints({ read: async () => null, write },
-      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow("after a terminal response");
+      () => callNvidia("Source", 8500, "low", async () => {}))).rejects.toThrow("after a terminal response");
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -76,7 +83,7 @@ describe("local long inference", () => {
     const usage = { prompt_tokens: 123, completion_tokens: 45, total_tokens: 168 };
     vi.stubGlobal("fetch", vi.fn(async () => new Response(event({ content: "Complete answer" }, "stop") +
       `data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`)));
-    expect(await callNvidia("Source", 8500, 1024, async () => {})).toBe("Complete answer");
+    expect(await callNvidia("Source", 8500, "low", async () => {})).toBe("Complete answer");
     expect(info.mock.calls[0][1]).toMatchObject({ outcome: "completed", usage: { input: 123, output: 45, total: 168 } });
   });
 
@@ -85,7 +92,7 @@ describe("local long inference", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ choices: [{ finish_reason: finish, message: { content: "Plausible answer" } }] })));
     const write = vi.fn();
     await expect(withGenerationCheckpoints({ read: async () => null, write },
-      () => callNvidia("Source", 8500, 1024, async () => {}))).rejects.toThrow("did not complete");
+      () => callNvidia("Source", 8500, "low", async () => {}))).rejects.toThrow("did not complete");
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -94,10 +101,10 @@ describe("local long inference", () => {
     vi.stubGlobal("fetch", vi.fn(async (_url, options: RequestInit) => new Response(new ReadableStream({
       start(controller) { options.signal!.addEventListener("abort", () => controller.error(options.signal!.reason)); },
     }))));
-    const idleResult = expect(callNvidia("Source", 8500, 1024, async () => {})).rejects.toThrow("stopped sending progress");
+    const idleResult = expect(callNvidia("Source", 8500, "low", async () => {})).rejects.toThrow("stopped sending progress");
     await vi.advanceTimersByTimeAsync(900_001); await idleResult;
     const user = new AbortController();
-    const cancelled = expect(callNvidia("Source", 8500, 1024, async () => {}, user.signal)).rejects.toMatchObject({ status: 499 });
+    const cancelled = expect(callNvidia("Source", 8500, "low", async () => {}, user.signal)).rejects.toMatchObject({ status: 499 });
     await vi.advanceTimersByTimeAsync(1); user.abort(); await cancelled;
   });
 
@@ -107,7 +114,7 @@ describe("local long inference", () => {
     const fetchMock = vi.fn(async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: "accepted" } }] }));
     vi.stubGlobal("fetch", fetchMock);
     const write = vi.fn();
-    await withGenerationCheckpoints({ read: async () => null, write }, () => callNvidia("Source", 1234, 512, async () => {}));
+    await withGenerationCheckpoints({ read: async () => null, write }, () => callNvidia("Source", 1234, "low", async () => {}));
     const [endpoint, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const request = JSON.parse(String(init.body));
     const key = createHash("sha256").update(JSON.stringify({ endpoint, request })).digest("hex");

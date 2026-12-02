@@ -1,7 +1,7 @@
 import type { StudyDomain } from "@/lib/shared/study-rules";
 
 export type EvidenceSource = { title: string; year: string; url: string; abstract: string;
-  kind?: "curated_guideline_note" | "research_abstract" | "case_report";
+  kind?: "curated_guideline_note" | "research_abstract" | "case_report" | "assessment_pattern";
   reviewedAt?: string; license?: string; pmcid?: string };
 
 const mohPdf = "https://storage-vnportal.vnpt.vn/cbg-ubnd/sitefolders/syt/uploads/tai-lieu-chuyen-mon/2016_09/huong-dan-chan-doan-dieu-tri-mot-so-benh-ve-rang-ham-mat.pdf";
@@ -19,7 +19,7 @@ export function curatedEvidence(source: string, domain: StudyDomain, title = "")
     "Ghi chú đối chiếu mục 6, trang in 27–28: phạm vi là viêm lợi liên quan mảng bám. Tổn thương ở mô lợi; các đặc điểm được nêu gồm không mất bám dính quanh răng và không có hình ảnh tiêu xương ổ răng. Không áp dụng ghi chú này cho mọi dạng bệnh lợi hoặc thay thế toàn bộ tiêu chuẩn chẩn đoán.");
   if (/viêm tủy|pulpitis/.test(text)) note("Viêm tủy răng", 48,
     "Ghi chú đối chiếu mục 11, trang in 47–49: chẩn đoán phân biệt viêm tủy có hồi phục, viêm tủy không hồi phục và các bệnh liên quan dựa trên dấu hiệu lâm sàng cùng cận lâm sàng. Viêm tủy có hồi phục có thể không có triệu chứng. Không suy chẩn đoán xác định chỉ từ một biểu hiện đau.");
-  if (/viêm tủy|bệnh lý tủy|điều trị tủy|pulpitis|pulp therapy|răng vĩnh viễn non|chưa đóng kín chóp/.test(`${title.normalize("NFC").toLocaleLowerCase("vi")} ${text}`)) result.push({
+  if (/răng sữa|răng vĩnh viễn non|chưa đóng kín chóp|primary teeth|immature permanent teeth/iu.test(text)) result.push({
     title: "AAPD — Pulp Therapy for Primary and Immature Permanent Teeth", year: "2026",
     url: "https://www.aapd.org/globalassets/media/policies_guidelines/bp_pulptherapy-26.pdf#page=2",
     abstract: "Ghi chú mục chẩn đoán, trang PDF 1–2: phối hợp bệnh sử, khám và thử nghiệm phù hợp. Thử cảm giác tủy không tự xác định đầy đủ mức viêm hay khả năng lành; cần giữ loại răng, tình trạng tủy và sự phát triển chân răng. Nếu giáo trình dùng mô tả khác, ghi rõ đang học theo giáo trình và giới hạn đối chiếu; không đổi ngầm khóa thành khuyến cáo hiện hành. Ghi chú này không đủ để quyết định điều trị hay suy liều thuốc.",
@@ -96,6 +96,37 @@ export function publicEvidenceQuery(source: string, domain: StudyDomain, title =
 // document identifiers, authentication or patient information enters this cache.
 const publicResearch = new Map<string, { expires: number; result: Promise<EvidenceSource[]> }>();
 const publicCases = new Map<string, { expires: number; result: Promise<EvidenceSource[]> }>();
+
+// These are original notes about the construction of inspected, copyrighted
+// sample items. Never transmit or reproduce the sample question text itself.
+const assessmentPatterns: Record<string, EvidenceSource> = {
+  "irreversible pulpitis": {
+    title: "JCNDE — INBDE Practice Questions, sample 34", year: "2025",
+    url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=35",
+    kind: "assessment_pattern", reviewedAt: "2026-12-02",
+    abstract: "Mẫu đánh giá nội nha đưa bệnh sử, kiểu đau, phát hiện quanh chóp và dấu hiệu sưng vào cùng một tình huống rồi hỏi một quyết định xử trí theo tiêu chí rõ. Các phương án là những hành động gần nhau, khác ở thành phần can thiệp. Chỉ mượn cách phối hợp dữ kiện và phân biệt phương án; không mượn bệnh nhân, dấu hiệu cụ thể, lựa chọn điều trị hoặc khóa đáp án. Câu mới phải được đoạn giáo trình hiện tại hỗ trợ.",
+  },
+  "maxillofacial trauma": {
+    title: "JCNDE — INBDE Practice Questions, samples 13–15", year: "2025",
+    url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=15",
+    kind: "assessment_pattern", reviewedAt: "2026-12-02",
+    abstract: "Mẫu đánh giá dùng cùng một bối cảnh chấn thương răng cho các quyết định học tập khác nhau. Mỗi câu chọn một mục tiêu riêng như ưu tiên ban đầu, thông tin còn thiếu hoặc ý nghĩa của phát hiện; các phương án nằm cùng miền quyết định. Chỉ mượn cách đặt vấn đề, không mượn dữ kiện bệnh nhân, câu chữ, phương án hoặc khóa đáp án.",
+  },
+  "dental caries": {
+    title: "JCNDE — INBDE Practice Questions, sample 22", year: "2025",
+    url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=24",
+    kind: "assessment_pattern", reviewedAt: "2026-12-02",
+    abstract: "Mẫu đánh giá chọn một quyết định từ dấu hiệu tổn thương được mô tả rõ và phân biệt các hành động gần nhau. Khi thích nghi, điều kiện quyết định và đáp án phải được giáo trình hiện tại hỗ trợ; không mượn dữ kiện tổn thương, lựa chọn điều trị hoặc khóa từ câu mẫu.",
+  },
+};
+function clinicalSignalCount(source: string): number {
+  return [
+    /chẩn đoán phân biệt|differential diagnos/iu,
+    /thử lạnh|thử điện|gõ ngang|x-quang|radiograph|percussion/iu,
+    /(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:lâm sàng|điều trị|chẩn đoán|clinical|treatment|diagnosis)\b/imu,
+    /triệu chứng|bệnh nhân|dấu hiệu lâm sàng|sưng|áp xe|symptom|patient|clinical sign|abscess/iu,
+  ].filter((expression) => expression.test(source)).length;
+}
 export function clearPublicEvidenceCache(): void { publicResearch.clear(); publicCases.clear(); }
 async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
   const started = Date.now();
@@ -161,9 +192,19 @@ async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
 }
 
 export async function retrieveAssessmentEvidence(source: string, domain: StudyDomain, title = ""): Promise<EvidenceSource[]> {
-  const standard = retrieveEvidence(source, domain, title);
+  // A disease named only in the lesson title/objectives is insufficient to
+  // justify research in a foundational transport part of that lesson.
+  if (clinicalSignalCount(source) < 2) return [];
   const topic = publicEvidenceQuery(source, domain, title);
-  if (!topic) return standard;
+  const curated = curatedEvidence(source, domain, title);
+  if (!topic) return curated;
+  const pattern = domain === "dental" ? assessmentPatterns[topic] : undefined;
+  // A reviewed, directly matching case already supplies an authentic clinical
+  // circumstance. A broad topic search can add tangential case series and
+  // guidelines, increasing prompt cost without improving this source part.
+  if (curated.some((item) => item.kind === "case_report"))
+    return [...curated, ...(pattern ? [pattern] : [])];
+  const standard = retrieveEvidence(source, domain, title);
   let cached = publicCases.get(topic);
   if (!cached || cached.expires < Date.now()) {
     if (publicCases.size >= 48) publicCases.delete(publicCases.keys().next().value!);
@@ -171,11 +212,11 @@ export async function retrieveAssessmentEvidence(source: string, domain: StudyDo
     publicCases.set(topic, cached);
   }
   const [evidence, cases] = await Promise.all([standard, cached.result]);
-  return [...evidence, ...cases];
+  return [...evidence, ...cases, ...(pattern ? [pattern] : [])];
 }
 
 export function evidencePrompt(sources: EvidenceSource[]): string {
   if (!sources.length) return "No external research was retrieved. Do not imply that an external check occurred.";
-  return `Nguồn ngoài để đối chiếu và cấu tạo ca học tập; PDF bên dưới vẫn là nguồn cho đáp án lý thuyết. R là mã nguồn ngoài, khác E là mã trích PDF. Ca bệnh chỉ chứng minh một tình huống quan sát được, không tự chứng minh quy tắc điều trị chung. Ghi chú hướng dẫn có phạm vi và năm cụ thể; tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Không sửa ngầm khóa theo PDF, không tạo liều thuốc hoặc dữ kiện ca chưa có.\n${sources.map((item, index) =>
-    `R${index + 1}. ${item.title} (${item.year}) ${item.url}${item.license ? ` · ${item.license}` : ""}\n${item.kind === "case_report" ? "Ca bệnh công khai để thích nghi tình huống, không phải quy tắc phổ quát" : item.kind === "curated_guideline_note" ? `Ghi chú đối chiếu ngày ${item.reviewedAt}, không phải truy xuất mới` : "Tóm lược nghiên cứu truy xuất trong lượt này"}: ${item.abstract}`).join("\n")}`;
+  return `Nguồn ngoài có các vai trò khác nhau; PDF bên dưới vẫn là nguồn cho đáp án lý thuyết. R là mã nguồn ngoài, khác E là mã trích PDF. Mẫu câu hỏi chỉ chỉ dẫn phương pháp và KHÔNG là chứng cứ y khoa hay văn bản được phép sao chép. Ca bệnh chỉ chứng minh một tình huống quan sát được, không tự chứng minh quy tắc điều trị chung. Ghi chú hướng dẫn có phạm vi và năm cụ thể; tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Không sửa ngầm khóa theo PDF, không tạo liều thuốc hoặc dữ kiện ca chưa có.\n${sources.map((item, index) =>
+    `R${index + 1}. ${item.title} (${item.year}) ${item.url}${item.license ? ` · ${item.license}` : ""}\n${item.kind === "assessment_pattern" ? "Ghi chú phương pháp từ câu mẫu đã kiểm tra; chỉ dùng cách cấu tạo, không sao chép nội dung" : item.kind === "case_report" ? "Ca bệnh công khai để thích nghi tình huống, không phải quy tắc phổ quát" : item.kind === "curated_guideline_note" ? `Ghi chú đối chiếu ngày ${item.reviewedAt}, không phải truy xuất mới` : "Tóm lược nghiên cứu truy xuất trong lượt này"}: ${item.abstract}`).join("\n")}`;
 }

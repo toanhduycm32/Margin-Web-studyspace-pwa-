@@ -28,7 +28,7 @@ export type ResponseType = "single_best" | "select_all" | "select_n";
 export type EvidenceMode = "pdf" | "research";
 export type { DocumentUnderstandingChunk } from "./document-understanding";
 export type EvidenceReference = { title: string; year: string; url: string;
-  kind?: "curated_guideline_note" | "research_abstract" | "case_report";
+  kind?: "curated_guideline_note" | "research_abstract" | "case_report" | "assessment_pattern";
   reviewedAt?: string; license?: string; pmcid?: string };
 export type QuizQuestionV2 = {
   id: string;
@@ -54,6 +54,7 @@ export type QuizQuestionV2 = {
   sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean }>;
   grounding?: "pdf" | "clinical_research";
   externalSources?: EvidenceReference[];
+  assessmentMethodSources?: EvidenceReference[];
   shuffleOptions?: boolean;
 };
 export type QuizQuestion = LegacyQuizQuestion | QuizQuestionV2;
