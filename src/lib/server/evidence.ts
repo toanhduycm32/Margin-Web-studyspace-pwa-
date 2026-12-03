@@ -29,7 +29,7 @@ export function curatedEvidence(source: string, domain: StudyDomain, title = "")
     title: "Preserving Vitality: A Case Report of Partial Pulpotomy in Dental Practice", year: "2024",
     url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC11226218/", pmcid: "PMC11226218",
     license: "cc by", kind: "case_report", reviewedAt: "2026-12-02",
-    abstract: "Ca báo cáo một răng hàm nhỏ thứ nhất hàm trên sâu lớn, có dấu hiệu gợi ý viêm tủy có hồi phục; phim quanh chóp không cho thấy tổn thương quanh chóp, không có đau về đêm hoặc đau khi gõ. Sau lấy sâu và cắt tủy một phần, chảy máu được kiểm soát trong bốn phút. Tác giả ghi nhận người bệnh không triệu chứng ở lần theo dõi sáu tháng và một năm, có cầu ngà trên phim. Đây là dữ kiện của một ca riêng lẻ, không phải chỉ định điều trị phổ quát; đối chiếu đáp án với phạm vi giáo trình."
+    abstract: "Dữ kiện trước can thiệp của ca báo cáo: răng hàm nhỏ thứ nhất hàm trên sâu lớn; phim quanh chóp không cho thấy tổn thương quanh chóp; không có đau về đêm hoặc đau khi gõ. Diễn biến sau đó: tác giả lấy sâu và cắt tủy một phần, kiểm soát chảy máu trong bốn phút; người bệnh không triệu chứng ở hai lần theo dõi và có cầu ngà trên phim. Khi đặt câu hỏi chẩn đoán, chỉ đưa dữ kiện trước can thiệp vào câu dẫn; không nêu sẵn chẩn đoán, hành động hoặc kết quả cần suy luận. Đây là một ca riêng lẻ, không phải chỉ định điều trị phổ quát; đối chiếu đáp án với phạm vi giáo trình."
   });
   if (/kháng sinh|antibiotic/.test(text)) result.push({
     title: "American Dental Association — Antibiotic Stewardship", year: "2026",
@@ -100,6 +100,18 @@ const publicCases = new Map<string, { expires: number; result: Promise<EvidenceS
 // These are original notes about the construction of inspected, copyrighted
 // sample items. Never transmit or reproduce the sample question text itself.
 const assessmentPatterns: Record<string, EvidenceSource> = {
+  "odontogenic infection": {
+    title: "JCNDE — INBDE Practice Questions, samples 3–4", year: "2025",
+    url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=4",
+    kind: "assessment_pattern", reviewedAt: "2026-12-03",
+    abstract: "Hai câu mẫu dùng chung một bảng bối cảnh người bệnh, nhưng kiểm tra hai quyết định khác nhau: định vị quá trình nhiễm trùng từ dữ kiện khám và cân nhắc một can thiệp theo yếu tố người bệnh. Khi học cách cấu tạo, tách rõ đích kiến thức của từng câu, giữ dữ kiện quyết định trước câu hỏi và đặt phương án trong cùng một miền. Không mượn bệnh nhân, dấu hiệu, thuốc, lựa chọn hay khóa mẫu; chỉ hỏi quyết định mà chính đoạn PDF hiện tại hỗ trợ.",
+  },
+  "periodontal disease": {
+    title: "JCNDE — INBDE Practice Questions, samples 11–12", year: "2025",
+    url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=12",
+    kind: "assessment_pattern", reviewedAt: "2026-12-03",
+    abstract: "Hai câu mẫu dùng chung hiện tượng chảy máu lợi nhưng tách mục tiêu đánh giá: quan hệ với thuốc đang dùng và thông tin xét nghiệm có thể phân biệt căn nguyên. Chỉ áp dụng phương pháp này nếu đoạn PDF thực sự dạy yếu tố thuốc hoặc điều kiện toàn thân tương ứng. Không mượn chi tiết bệnh nhân, tên thuốc, xét nghiệm, phương án hay khóa; không biến chảy máu lợi đơn độc thành một chẩn đoán chắc chắn.",
+  },
   "irreversible pulpitis": {
     title: "JCNDE — INBDE Practice Questions, sample 34", year: "2025",
     url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=35",
@@ -113,18 +125,18 @@ const assessmentPatterns: Record<string, EvidenceSource> = {
     abstract: "Mẫu đánh giá dùng cùng một bối cảnh chấn thương răng cho các quyết định học tập khác nhau. Mỗi câu chọn một mục tiêu riêng như ưu tiên ban đầu, thông tin còn thiếu hoặc ý nghĩa của phát hiện; các phương án nằm cùng miền quyết định. Chỉ mượn cách đặt vấn đề, không mượn dữ kiện bệnh nhân, câu chữ, phương án hoặc khóa đáp án.",
   },
   "dental caries": {
-    title: "JCNDE — INBDE Practice Questions, sample 22", year: "2025",
+    title: "JCNDE — INBDE Practice Questions, sample 23", year: "2025",
     url: "https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_practice_questions.pdf#page=24",
     kind: "assessment_pattern", reviewedAt: "2026-12-02",
     abstract: "Mẫu đánh giá chọn một quyết định từ dấu hiệu tổn thương được mô tả rõ và phân biệt các hành động gần nhau. Khi thích nghi, điều kiện quyết định và đáp án phải được giáo trình hiện tại hỗ trợ; không mượn dữ kiện tổn thương, lựa chọn điều trị hoặc khóa từ câu mẫu.",
   },
 };
-function clinicalSignalCount(source: string): number {
+export function clinicalSignalCount(source: string): number {
   return [
     /chẩn đoán phân biệt|differential diagnos/iu,
     /thử lạnh|thử điện|gõ ngang|x-quang|radiograph|percussion/iu,
     /(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:lâm sàng|điều trị|chẩn đoán|clinical|treatment|diagnosis)\b/imu,
-    /triệu chứng|bệnh nhân|dấu hiệu lâm sàng|sưng|áp xe|symptom|patient|clinical sign|abscess/iu,
+    /triệu chứng|bệnh nhân|người bệnh|dấu hiệu lâm sàng|sưng|chảy máu|đau|sốt|áp xe|symptom|patient|clinical sign|abscess/iu,
   ].filter((expression) => expression.test(source)).length;
 }
 export function clearPublicEvidenceCache(): void { publicResearch.clear(); publicCases.clear(); }
@@ -180,7 +192,13 @@ async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
     const cases = (data.resultList?.result || []).filter((item) => item.source === "MED" &&
       typeof item.pmcid === "string" && /^PMC\d+$/.test(item.pmcid) &&
       item.isOpenAccess === "Y" && /^(?:cc by|cc0)$/iu.test(String(item.license || "")) &&
-      typeof item.title === "string" && typeof item.abstractText === "string" && item.abstractText.length > 200)
+      typeof item.title === "string" && typeof item.abstractText === "string" && item.abstractText.length > 200 &&
+      // A search hit can describe a different final disease that merely
+      // mimicked the topic. Its patient must not become a routine treatment
+      // vignette for the queried condition (observed with a jaw sarcoma).
+      !/\b(?:mimick?ing|masquerading|misdiagnosed|mistaken for|resembling)\b/iu.test(item.title) &&
+      !(topic === "odontogenic infection" &&
+        /\b(?:sarcoma|carcinoma|malignan\w*|neoplasm|tumou?r)\b/iu.test(item.title)))
       .slice(0, 2).map((item) => ({ title: String(item.title).slice(0, 250),
         year: String(item.pubYear || "").slice(0, 4),
         url: `https://europepmc.org/articles/${item.pmcid}`,
@@ -198,7 +216,9 @@ export async function retrieveAssessmentEvidence(source: string, domain: StudyDo
   const topic = publicEvidenceQuery(source, domain, title);
   const curated = curatedEvidence(source, domain, title);
   if (!topic) return curated;
-  const pattern = domain === "dental" ? assessmentPatterns[topic] : undefined;
+  const pattern = domain === "dental" && (topic !== "periodontal disease" ||
+    /thuốc|chống đông|warfarin|kháng đông|medication|anticoagulant|toàn thân/iu.test(source))
+    ? assessmentPatterns[topic] : undefined;
   // A reviewed, directly matching case already supplies an authentic clinical
   // circumstance. A broad topic search can add tangential case series and
   // guidelines, increasing prompt cost without improving this source part.

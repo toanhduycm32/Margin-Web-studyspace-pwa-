@@ -1,7 +1,7 @@
 import { canonicalSummaryTarget, VIETNAMESE_STANDARD } from "./education";
 import type { ResponseType } from "./types";
 
-export const STUDY_RULE_VERSION = "2026-12-02-assessment-intelligence-3";
+export const STUDY_RULE_VERSION = "2026-12-03-integrated-semantic-1";
 // A reviewer revision rechecks accepted quiz maps without invalidating their
 // source/generation identities or regenerating already valid questions.
 export const QUESTION_REVIEW_REVISION = "2026-11-29-task-key-answer-leak-veto-2";

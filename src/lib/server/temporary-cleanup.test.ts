@@ -32,15 +32,17 @@ it("scopes cleanup to matching operation and leaves artifacts, attempts and othe
     documentId: input.documentId, sourceMd5: input.sourceMd5 };
   vi.mocked(listAppData).mockResolvedValue({ files: [
     { id: "temporary_map_1", name: "map", appProperties: { ...props, kind: "map" } },
+    { id: "semantic_1", name: "semantic", appProperties: { ...props, kind: "semantic-understanding" } },
     { id: "artifact_record_1", name: "artifact", appProperties: { ...props, kind: "artifact" } },
     { id: "other_operation_1", name: "map", appProperties: { ...props, kind: "map", operationId: "other" } },
   ] });
   const result = await cleanupCompletedOperation("alice-token", input);
-  expect(result).toEqual({ deleted: 1, failed: 0 });
+  expect(result).toEqual({ deleted: 2, failed: 0 });
   expect(listAppData).toHaveBeenCalledWith("alice-token", expect.objectContaining({
     documentId: input.documentId, operationId: input.operationId }));
-  expect(deleteTemporaryAppData).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(deleteTemporaryAppData).mock.calls[0][1].id).toBe("temporary_map_1");
+  expect(deleteTemporaryAppData).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(deleteTemporaryAppData).mock.calls.map((call) => call[1].id))
+    .toEqual(["temporary_map_1", "semantic_1"]);
 });
 
 it("expires only idle, account-scoped temporary operations and preserves recent work", async () => {
@@ -61,14 +63,16 @@ it("expires only idle, account-scoped temporary operations and preserves recent 
     return { files: [
       { id: "stale_generation", name: "stale", modifiedTime: old, appProperties: props(staleId, "generation") },
       { id: "stale_map", name: "map", modifiedTime: old, appProperties: props(staleId, "map") },
+      { id: "stale_semantic", name: "semantic", modifiedTime: old,
+        appProperties: props(staleId, "semantic-understanding") },
       { id: "old_artifact", name: "artifact", modifiedTime: old, appProperties: props(staleId, "artifact") },
       { id: "unrelated_map", name: "other", modifiedTime: old, appProperties: props(activeId, "map") },
     ] };
   });
   expect(await cleanupAbandonedOperations("alice-token", input.documentId, activeId, now))
-    .toEqual({ deleted: 2, failed: 0 });
+    .toEqual({ deleted: 3, failed: 0 });
   expect(vi.mocked(deleteTemporaryAppData).mock.calls.map((call) => call[1].id))
-    .toEqual(["stale_generation", "stale_map"]);
+    .toEqual(["stale_generation", "stale_map", "stale_semantic"]);
 });
 
 it("keeps an old operation when any checkpoint was updated recently", async () => {

@@ -4,10 +4,14 @@ export type WorkPoolResult<T> = { results: Array<T | undefined>; error?: unknown
 // even when provider responses arrive in a different order.
 export async function runWorkPool<T>(total: number, concurrency: number | (() => number),
   run: (index: number) => Promise<T>, onComplete: (index: number, completed: number) => void,
-  signal?: AbortSignal): Promise<WorkPoolResult<T>> {
+  signal?: AbortSignal, order?: number[]): Promise<WorkPoolResult<T>> {
   const initial = typeof concurrency === "function" ? concurrency() : concurrency;
   if (!Number.isInteger(total) || total < 0 || !Number.isInteger(initial) || initial < 1 || initial > 6) {
     throw new Error("Invalid learning-work pool size.");
+  }
+  if (order && (order.length !== total || new Set(order).size !== total ||
+      order.some((index) => !Number.isInteger(index) || index < 0 || index >= total))) {
+    throw new Error("Invalid learning-work order.");
   }
   const results: Array<T | undefined> = Array(total).fill(undefined);
   let cursor = 0, completed = 0, active = 0, error: unknown;
@@ -21,7 +25,7 @@ export async function runWorkPool<T>(total: number, concurrency: number | (() =>
         await new Promise<void>((resolve) => { waiters.add(resolve); });
         continue;
       }
-      const index = cursor++;
+      const index = order ? order[cursor++] : cursor++;
       active++;
       try {
         results[index] = await run(index);

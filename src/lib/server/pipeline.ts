@@ -17,6 +17,7 @@ import { generateModelQuestions, generateModelSummary } from "./model-centric-ge
 import { conflictingAgeLines, locatedSummaryLines } from "./source-conflicts";
 import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence } from "./evidence";
+import { loadSemantic } from "./semantic-understanding";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -35,6 +36,7 @@ export type ChunkInput = {
   text: string;
   boundaryContext?: BoundaryContext;
   understanding?: DocumentUnderstandingChunk;
+  semanticRef?: string;
   section: DocumentSection;
   summaryProfile?: SummaryProfile;
   wordTarget?: number;
@@ -72,6 +74,8 @@ function validChunk(input: ChunkInput) {
       input.endPage < input.startPage || input.endPage > input.pageCount ||
       !validSection(input.section, input.pageCount, input.startPage, input.endPage) ||
       (input.evidenceMode !== undefined && !["pdf", "research"].includes(input.evidenceMode)) ||
+      (input.semanticRef !== undefined && (input.kind !== "quiz" ||
+        !/^semantic-[0-9a-f-]{36}-\d{1,3}\.json$/i.test(input.semanticRef))) ||
       !Array.isArray(input.emptyPages) || input.emptyPages.some((page) => !Number.isInteger(page) || page < input.startPage || page > input.endPage) ||
       (input.kind === "summary" && (input.requestedCount !== 0 || !Number.isInteger(input.wordTarget) ||
         (input.wordTarget || 0) < 20 || (input.wordTarget || 0) > 1800)) ||
@@ -119,7 +123,7 @@ function mapIdentity(input: ChunkInput, textHash: string): string {
     chunkCount: input.chunkCount, pageCount: input.pageCount, startPage: input.startPage, endPage: input.endPage,
     objectives: input.objectives, excluded: input.excluded, planSignature: input.learningPlan?.signature,
     boundaryContextHash: boundaryContextHash(input.boundaryContext),
-    understandingHash: understandingHash(input.understanding) })).digest("hex").slice(0, 20);
+    understandingHash: understandingHash(input.understanding), semanticRef: input.semanticRef })).digest("hex").slice(0, 20);
 }
 
 function chunkMapName(input: ChunkInput, textHash = createHash("sha256").update(input.text).digest("hex")) {
@@ -139,9 +143,15 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
+  const semantic = input.semanticRef ? await loadSemantic(principal, input.semanticRef, {
+    operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5,
+    section: input.section, startPage: input.startPage, endPage: input.endPage }) : undefined;
   const textHash = createHash("sha256").update(input.text).digest("hex");
   const contextHash = boundaryContextHash(input.boundaryContext);
-  const knowledgeHash = understandingHash(input.understanding);
+  const knowledgeHash = input.semanticRef
+    ? createHash("sha256").update(JSON.stringify({ lexical: input.understanding,
+      semanticRef: input.semanticRef, semantic })).digest("hex")
+    : understandingHash(input.understanding);
   const name = chunkMapName(input, textHash);
   const checkSaved = (previous: SignedMap): SignedMap => {
     const map = previous.map;
@@ -215,7 +225,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       try {
         const result = await withAiAdmission(principal, (reserve) => generateModelQuestions(window.text,
           input.section.title, input.plannedFormats!.length, input.startPage, input.endPage, reserve, signal,
-          (model) => modelsUsed.add(model), window.hasContext ? window : undefined, evidence, input.understanding),
+          (model) => modelsUsed.add(model), window.hasContext ? window : undefined, evidence, input.understanding, semantic),
           { operationId: input.operationId, phase: "quiz_section", part: input.chunkIndex + 1,
             pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length,
             suggestedQuestions: input.plannedFormats!.length });

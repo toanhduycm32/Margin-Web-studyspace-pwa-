@@ -73,6 +73,21 @@ describe("public research lookup", () => {
     await retrieveAssessmentEvidence("Another patient's viêm tủy; triệu chứng đau và thử lạnh rất đau.", "dental");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+  it("does not adapt a malignancy masquerading as dental infection into routine treatment", async () => {
+    const common = { source: "MED", isOpenAccess: "Y", license: "cc by",
+      pubYear: "2026", abstractText: "Clinical findings and follow-up. ".repeat(12) };
+    const mimic = { ...common, id: "1", pmcid: "PMC13676296",
+      title: "Mandibular Chondrosarcoma Mimicking an Odontogenic Infection: A Case Report" };
+    const infection = { ...common, id: "2", pmcid: "PMC13653235",
+      title: "Clinical Management of an Odontogenic Infection With an Extraoral Sinus Tract" };
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ resultList: {
+      result: [mimic, infection] } })));
+    const found = await retrieveAssessmentEvidence(
+      "Người bệnh có viêm nhiễm răng hàm mặt, sưng và sốt; cần chẩn đoán phân biệt bằng x-quang.",
+      "dental", "BÀI 10: VIÊM NHIỄM RĂNG MIỆNG HÀM MẶT");
+    expect(found.filter((item) => item.kind === "case_report").map((item) => item.pmcid))
+      .toEqual(["PMC13653235"]);
+  });
   it("offers the reviewed CC BY pulp case only where the PDF teaches reversible pulpitis", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } }));
     vi.stubGlobal("fetch", fetchMock);
@@ -98,6 +113,15 @@ describe("public research lookup", () => {
     const pulpAnatomy = await retrieveAssessmentEvidence("Tủy răng gồm tủy buồng và ống tủy, có thần kinh và mạch máu.",
       "dental", "BÀI 7: BỆNH LÝ TỦY RĂNG");
     expect(pulpAnatomy).toEqual([]);
+    const infection = await retrieveAssessmentEvidence("Viêm mô tế bào vùng hàm mặt: người bệnh sưng, sốt; khám lâm sàng và chẩn đoán phân biệt vị trí nhiễm trùng.",
+      "dental", "BÀI 10: VIÊM NHIỄM RĂNG MIỆNG HÀM MẶT");
+    expect(infection.find((item) => item.kind === "assessment_pattern")?.title).toContain("samples 3–4");
+    const gingivitisOnly = await retrieveAssessmentEvidence("Viêm lợi: bệnh nhân chảy máu khi thăm khám; chẩn đoán dựa vào mảng bám và tình trạng mô lợi.",
+      "dental", "BÀI 3: VIÊM LỢI");
+    expect(gingivitisOnly.some((item) => item.kind === "assessment_pattern")).toBe(false);
+    const gingivitisWithMedication = await retrieveAssessmentEvidence("Viêm lợi: người bệnh chảy máu khi khám; thuốc chống đông và bệnh toàn thân cần được xét khi chẩn đoán phân biệt.",
+      "dental", "BÀI 3: VIÊM LỢI");
+    expect(gingivitisWithMedication.find((item) => item.kind === "assessment_pattern")?.title).toContain("samples 11–12");
     const foundational = await retrieveAssessmentEvidence("Men và ngà; chấn thương chỉ là ví dụ.",
       "dental", "BÀI 1: RĂNG VÀ BỘ RĂNG");
     expect(foundational.some((item) => item.kind === "assessment_pattern")).toBe(false);

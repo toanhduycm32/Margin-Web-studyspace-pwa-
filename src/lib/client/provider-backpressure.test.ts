@@ -1,0 +1,23 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { ProviderBackpressure } from "./provider-backpressure";
+
+afterEach(() => vi.useRealTimers());
+
+it("releases waiting requests gradually after provider throttling and restores capacity", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const pressure = new ProviderBackpressure(5);
+  pressure.throttle(1000, 0);
+  expect(pressure.limit).toBe(4);
+  const signal = new AbortController().signal;
+  let secondReady = false;
+  const first = pressure.wait(signal);
+  const second = pressure.wait(signal).then(() => { secondReady = true; });
+  await vi.advanceTimersByTimeAsync(20_000);
+  await first;
+  expect(secondReady).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  await second;
+  for (let i = 0; i < 6; i++) pressure.success();
+  expect(pressure.limit).toBe(5);
+});

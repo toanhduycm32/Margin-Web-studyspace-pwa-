@@ -19,8 +19,8 @@ function positiveLimit(name: string, fallback: number, maximum: number): number 
 }
 
 export function aiDailyCallLimit(): number { return positiveLimit("AI_DAILY_CALL_LIMIT", 200, 1000); }
-function aiProcessConcurrency(): number { return positiveLimit("AI_PROCESS_CONCURRENCY", 12, 16); }
-export function aiAccountConcurrency(): number { return positiveLimit("AI_ACCOUNT_CONCURRENCY", 3, 6); }
+function aiProcessConcurrency(): number { return positiveLimit("AI_PROCESS_CONCURRENCY", 5, 16); }
+export function aiAccountConcurrency(): number { return positiveLimit("AI_ACCOUNT_CONCURRENCY", 5, 6); }
 
 async function serializeQuota<T>(subject: string, work: () => Promise<T>): Promise<T> {
   const previous = quotaQueueBySubject.get(subject) || Promise.resolve();
@@ -46,7 +46,7 @@ async function reserveDailyCall(principal: Principal): Promise<void> {
     count += prior.files?.length || 0;
     const known = countedBySubject.get(principal.sub);
     if (Math.max(count, known?.day === day ? known.count : 0) >= limit) {
-      throw new AppError(429, `Your daily AI limit of ${limit} calls is reached. Try again tomorrow (UTC).`);
+      throw new AppError(429, `Your daily AI limit of ${limit} calls is reached. Try again tomorrow (UTC).`, "DAILY_AI_LIMIT");
     }
     pageToken = prior.nextPageToken;
     if (!pageToken) break;
@@ -82,6 +82,7 @@ export async function withAiAdmission<T>(principal: Principal,
   } catch (error) {
     if (!(error instanceof AppError) || error.status !== 202) {
       console.warn("ai_admission", { category: error instanceof AppError ? `app_${error.status}` : "unexpected",
+        ...(error instanceof AppError && error.code ? { code: error.code } : {}),
         account, ...context, elapsedMs: Date.now() - started });
     }
     throw error;

@@ -1,8 +1,17 @@
 import { expect, it, vi } from "vitest";
-import { generateModelQuestions, generateModelSummary, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
+import { alignQuestionStem, generateModelQuestions, generateModelSummary, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
 import { callNvidia } from "./nvidia";
 
 vi.mock("./nvidia", () => ({ callNvidia: vi.fn() }));
+
+it("aligns a multiple-answer stem with its answer control without changing the propositions", () => {
+  expect(alignQuestionStem("Điều nào mô tả đúng điều kiện hình thành?", 3))
+    .toBe("Những điều nào mô tả đúng điều kiện hình thành?");
+  expect(alignQuestionStem("Cách phối hợp nào phù hợp nhất?", 3))
+    .toBe("Những cách phối hợp nào phù hợp?");
+  expect(alignQuestionStem("Lựa chọn nào phù hợp nhất?", 1))
+    .toBe("Lựa chọn nào phù hợp nhất?");
+});
 
 const source = "Page 1\nMen phủ ngoài thân răng.\nNgà nằm dưới men và bao quanh khoang tủy.\nTủy chứa mạch máu và thần kinh.";
 const item = (evidence: string, question: string) => ({ question, evidence, explanation: "Men phủ ngoài thân răng; ngà nằm sâu hơn và bao quanh khoang tủy.",

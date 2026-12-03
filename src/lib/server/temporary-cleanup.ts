@@ -25,7 +25,7 @@ export async function cleanupCompletedOperation(accessToken: string, input: {
     pageToken = page.nextPageToken;
     if (files.length > 1000) throw new AppError(409, "Quá nhiều bản ghi tạm trong một phiên.");
   } while (pageToken);
-  const owned = files.filter((meta) => ["map", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
+  const owned = files.filter((meta) => ["map", "semantic-understanding", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
     meta.appProperties?.sourceMd5 === input.sourceMd5 && meta.appProperties?.operationId === input.operationId);
   let deleted = 0;
   let failed = 0;
@@ -63,10 +63,10 @@ export async function cleanupAbandonedOperations(accessToken: string, documentId
       pageToken = page.nextPageToken;
     } while (pageToken && files.length <= 1000);
     if (pageToken || files.length > 1000 || files.some((meta) =>
-      ["map", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
+      ["map", "semantic-understanding", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
       meta.appProperties?.operationId === operationId && !olderThan(meta.modifiedTime || meta.createdTime, now))) continue;
     const scope = { operationId, documentId, sourceMd5: sourceMd5! };
-    const owned = files.filter((meta) => ["map", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
+    const owned = files.filter((meta) => ["map", "semantic-understanding", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "") &&
       meta.appProperties?.operationId === operationId && meta.appProperties?.documentId === documentId &&
       meta.appProperties?.sourceMd5 === sourceMd5);
     for (let offset = 0; offset < owned.length; offset += 5) {

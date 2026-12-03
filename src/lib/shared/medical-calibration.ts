@@ -64,8 +64,8 @@ export const MEDICAL_CALIBRATION: Calibration[] = [
 export function medicalCalibration(subjects: string[]): string {
   const selected = subjects.map((subject) => MEDICAL_CALIBRATION.find((c) => c.subjects.includes(subject))).find(Boolean);
   if (!selected) return "Không có ví dụ chuyên khoa khớp trực tiếp; xây câu từ chính nguồn, không mượn tình huống xa chủ đề.";
-  // Keep provenance for developer review, outside the runtime example. A prior
-  // draft copied this example's book/page label onto unrelated questions.
-  const { source: _source, subjects: _subjects, ...example } = selected;
-  return `Hiệu chuẩn cách dựng câu, ví dụ gốc, KHÔNG sao chép nội dung hoặc nguồn dẫn vào bài đang học:\n${JSON.stringify(example)}`;
+  // Full worked examples remain inspectable for development. Several use this
+  // exact textbook; sending their facts and options into runtime requests made
+  // the model reproduce their questions even when told not to copy them.
+  return `Kỹ năng cần áp dụng: ${selected.objective}. Lỗi chuyên khoa cần tránh: ${selected.defect} Dùng một quan hệ khác trong chính phần PDF đang xét; ghi chứng cứ của phần đó.`;
 }

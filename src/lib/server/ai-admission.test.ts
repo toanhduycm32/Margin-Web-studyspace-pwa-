@@ -22,11 +22,12 @@ function mockDriveUsage() {
 }
 
 describe("shared NVIDIA admission", () => {
-  it("defaults to three account slots after the observed provider throttling", () => {
-    expect(aiAccountConcurrency()).toBe(3);
+  it("starts with five account slots for the integrated candidate", () => {
+    expect(aiAccountConcurrency()).toBe(5);
   });
   it("can allow five configured slots for one user and a second user while bounding the account pool", async () => {
     vi.stubEnv("AI_ACCOUNT_CONCURRENCY", "5");
+    vi.stubEnv("AI_PROCESS_CONCURRENCY", "6");
     const { usage, calls } = mockDriveUsage();
     const releaseAlice: Array<() => void> = [];
     let releaseBob!: () => void;

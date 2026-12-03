@@ -34,14 +34,15 @@ Bản yếu: "Răng gồm men, ngà, tủy." Thiếu vị trí và liên quan. S
 Nguồn mẫu: Một chỉ định chỉ áp dụng khi có đồng thời điều kiện A và B; C là ngoại lệ. Bản sai: "Phương pháp này được chỉ định cho bệnh đó." Sửa phải giữ A, B và ngoại lệ C; không cắt chúng để đạt độ dài.
 Diễn đạt yếu: "Bệnh nhân trình bày với đau." Sửa theo ý nguồn: "Người bệnh có triệu chứng đau." Giữ nguyên mức độ, thời điểm và tác nhân kích thích nếu có.
 Đoạn ngắn chỉ có hai quan hệ không cần đủ 200 từ. Một bài nhiều cơ chế phải giải thích từng cơ chế dưới đề mục tương ứng, không nén thành cùng một đoạn.`,
-  theory: `Hiệu chuẩn lý thuyết (ví dụ gốc): Nguồn mẫu xác định men phủ thân răng, ngà bao quanh khoang tủy, tủy chứa mạch và thần kinh. Mục tiêu: phân biệt vị trí các mô.
-Chọn tất cả đáp án đúng: (a) Men phủ ngoài thân răng; (b) Ngà nằm quanh khoang tủy; (c) Tủy là lớp phủ ngoài thân răng; (d) Ngà chỉ nằm ngoài men. Khóa a,b. Giải thích a/b bằng quan hệ vị trí; c/d đảo vị trí nên sai. Không dùng một sự thật ngoài câu hỏi làm đáp án sai chỉ vì ít liên quan.
-Biến thể yếu: hỏi tên mô bằng ba câu gần như giống nhau. Sửa: chỉ giữ một mục tiêu; chuyển câu tiếp sang quan hệ chức năng hoặc phân biệt có chứng cứ khác. Không đổi tên bệnh nhân để tạo "câu mới".
-Nguồn có trình tự A→B→C: các lựa chọn phải là các trình tự hoàn chỉnh, không viết "A và C đúng" vì ứng dụng đổi thứ tự hiển thị.`,
+  theory: `Hai ví dụ phương pháp tượng trưng, KHÔNG phải kiến thức để đưa vào câu hỏi của người học.
+Ví dụ một đáp án: nguồn nói cấu trúc A phủ vùng X, cấu trúc B phủ vùng Y. Hỏi "Ở vùng X, cấu trúc phủ là gì?"; chọn A, còn B là nhiễu gần vì đúng ở Y nhưng sai trong điều kiện X. Câu dẫn nêu vùng quyết định; hai lựa chọn đều cùng loại. Nếu cả A và B cùng đúng ở X thì không thể giữ khóa một đáp án chỉ vì A được mô tả chi tiết hơn.
+Ví dụ nhiều đáp án: nguồn nói khi có điều kiện C, quá trình P làm tăng M và giảm N. Hỏi "Khi C có mặt, những hệ quả nào được nguồn hỗ trợ?"; chọn "M tăng" và "N giảm"; không chọn "M giảm" hoặc "N tăng". Hai nhiễu gần vì đảo chiều cùng hai biến, không phải kiến thức xa chủ đề. Nếu nguồn chỉ hỗ trợ một hệ quả, hãy dùng câu một đáp án hoặc đổi mục tiêu; không cố tạo thêm đáp án đúng.
+Biến thể yếu: hỏi cùng quan hệ bằng nhiều câu đổi chữ. Chuyển câu tiếp sang cơ chế, điều kiện hoặc giới hạn khác có chứng cứ. Với trình tự A→B→C, mỗi phương án phải là một trình tự hoàn chỉnh; ứng dụng sẽ đổi vị trí hiển thị lựa chọn.`,
   clinical: `Hiệu chuẩn lâm sàng (ví dụ phương pháp, không phải khuyến cáo): Nguồn mẫu nói dấu hiệu P có thể gợi ý bệnh Q, nhưng cần R để phân biệt với S. Mục tiêu: nhận ra giới hạn chẩn đoán.
 Ca sai: chỉ nêu P rồi yêu cầu chẩn đoán xác định Q. Sửa: cung cấp R nếu nguồn hỗ trợ, hoặc hỏi vì sao P chưa đủ phân biệt. Không thêm xét nghiệm âm tính để hợp thức hóa đáp án.
 Nguồn mẫu: hành động H được chỉ định ở nhóm G với điều kiện A; không áp dụng khi B. Câu chọn nhiều đúng phải giữ G/A; lựa chọn áp dụng H khi B là nhiễu đảo điều kiện. Khóa sai nếu đánh dấu cả H khi B. Giải thích phải chỉ ra điều kiện bị vi phạm, không nói chung "không chính xác".
 Một lựa chọn điều trị có thể đúng ở tình huống khác: chỉ được làm nhiễu khi câu dẫn đã giới hạn rõ tình huống hiện tại. Với quyết định tối ưu duy nhất, dùng single_best; không ép thêm đáp án đúng.
+Thử xóa toàn bộ dữ kiện của ca: nếu cùng câu hỏi và cùng khóa vẫn trả lời được, đó là câu lý thuyết có trang trí bệnh nhân, không phải vận dụng lâm sàng. Hãy bỏ nhãn ca hoặc đổi mục tiêu sang phân biệt mà một dấu hiệu của ca thật sự quyết định.
 Không sao chép câu tự lượng giá của giáo trình. Không đưa các con số, thuốc hoặc điều kiện của ví dụ này vào tài liệu đang học.`,
 } as const;
 

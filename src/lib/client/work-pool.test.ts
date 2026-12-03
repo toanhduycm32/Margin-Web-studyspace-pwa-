@@ -34,6 +34,16 @@ describe("bounded learning work pool", () => {
     expect(completedPrefix(outcome.results)).toEqual([0]);
   });
 
+  it("dispatches semantic units across sections while preserving source positions", async () => {
+    const started: number[] = [];
+    const outcome = await runWorkPool(4, 2, async (index) => {
+      started.push(index);
+      return `source-${index}`;
+    }, () => {}, undefined, [0, 3, 1, 2]);
+    expect(started.slice(0, 2)).toEqual([0, 3]);
+    expect(outcome.results).toEqual(["source-0", "source-1", "source-2", "source-3"]);
+  });
+
   it("reduces new work after provider throttling while preserving completed work", async () => {
     let capacity = 3;
     const active: number[] = [];

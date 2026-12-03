@@ -15,6 +15,8 @@ import { prepareDocumentUnderstanding, type DocumentUnderstandingChunk } from "@
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runWorkPool } from "@/lib/client/work-pool";
+import { semanticGroups, semanticWorkOrder } from "@/lib/client/semantic-groups";
+import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
@@ -321,6 +323,7 @@ export default function ReaderClient({ id }: { id: string }) {
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
       const blueprint = chunks.map((chunk) => sectionQuestionFormats(chunk.text,
         chunk.excluded || chunk.section?.role === "front_matter", chunk.understanding));
+      const semanticPlan = kind === "quiz" ? semanticGroups(chunks) : null;
       requestedCount = kind === "quiz" ? blueprint.reduce((total, formats) => total + formats.length, 0) : 0;
       if (kind === "quiz" && !requestedCount) throw new Error("Chưa tìm thấy đủ nội dung có chứng cứ để tạo trắc nghiệm.");
       if (requestedCount > 800) throw new Error("Ma trận vượt sức chứa của một lượt xử lý. Chưa lưu bộ câu hỏi thiếu nội dung; bản cũ vẫn được giữ.");
@@ -328,40 +331,80 @@ export default function ReaderClient({ id }: { id: string }) {
       const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
         const wordTarget = profile ? Math.min(1800, Math.max(20, Math.round(sectionWordTarget(profile, sectionSize) * chunk.text.length / sectionSize))) : undefined;
-        return JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
+        return { kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
           pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text, boundaryContext: chunk.boundaryContext,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
           understanding: chunk.understanding,
           plannedFormats: kind === "quiz" ? blueprint[index] : undefined,
-          plannedFamilies: kind === "quiz" ? [] : undefined });
+          plannedFamilies: kind === "quiz" ? [] : undefined };
       });
-      const stage = kind === "summary" ? "Đang viết tóm tắt theo từng bài" : "Đang tạo câu hỏi theo các phần chính";
-      setRunning({ stage, done: 0, total: chunks.length });
-      let providerWorkers = Math.min(6, Math.max(1, config.aiWorkers || 5));
-      const pool = await runWorkPool(chunks.length, () => providerWorkers, async (index) => {
+      const stage = kind === "summary" ? "Đang viết tóm tắt theo từng bài" : "Đang hiểu tài liệu và tạo câu hỏi";
+      const totalSteps = chunks.length + (semanticPlan?.groups.length || 0);
+      let semanticDone = 0, chunkDone = 0;
+      const updateProgress = () => setRunning((old) => old && ({ ...old, stage,
+        done: semanticDone + chunkDone, total: totalSteps }));
+      setRunning({ stage, done: 0, total: totalSteps });
+      const backpressure = new ProviderBackpressure(Math.min(6, Math.max(1, config.aiWorkers || 5)));
+      const semanticRequests = new Map<number, Promise<string>>();
+      const ensureSemantic = (groupIndex: number): Promise<string> => {
+        const previous = semanticRequests.get(groupIndex);
+        if (previous) return previous;
+        const group = semanticPlan!.groups[groupIndex];
+        const request = (async () => {
+          for (let retry = 0; retry < 5; retry++) {
+            await waitUntilReady();
+            await backpressure.wait(controller.signal);
+            try {
+              const result = await api<{ ref: string }>("/api/ai/understand", { method: "POST",
+                signal: controller.signal, body: JSON.stringify({ operationId, documentId: id,
+                  sourceMd5: file.md5Checksum, groupIndex, section: chunks[group.chunkIndices[0]].section,
+                  startPage: group.startPage, endPage: group.endPage, text: group.text }) });
+              backpressure.success();
+              semanticDone++; updateProgress();
+              return result.ref;
+            } catch (caught) {
+              if (!(caught instanceof ApiError) || ![429, 502, 503, 504].includes(caught.status) ||
+                  caught.code === "DAILY_AI_LIMIT" || retry === 4 || controller.signal.aborted) throw caught;
+              if (caught.code === "PROVIDER_THROTTLED") backpressure.throttle(caught.retryAfterMs);
+              if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
+              await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** retry + Math.random() * 500));
+            }
+          }
+          throw new Error("Chưa tạo được bản hiểu tài liệu. Tiếp tục để dùng lại phần đã lưu.");
+        })();
+        semanticRequests.set(groupIndex, request);
+        return request;
+      };
+      const order = semanticPlan ? semanticWorkOrder(semanticPlan.groups, semanticPlan.byChunk) : undefined;
+      const pool = await runWorkPool(chunks.length, () => backpressure.limit, async (index) => {
         const chunk = chunks[index];
-        const body = chunkBodies[index];
+        const groupIndex = semanticPlan?.byChunk[index];
+        const semanticRef = groupIndex === null || groupIndex === undefined ? undefined : await ensureSemantic(groupIndex);
+        const body = JSON.stringify({ ...chunkBodies[index], semanticRef });
         let result: SignedMap | null = null;
         const maxSteps = 2;
         for (let step = 0; !result && step < maxSteps; step++) {
           for (let retry = 0; retry < 5; retry++) {
             await waitUntilReady();
+            await backpressure.wait(controller.signal);
             try {
               const response = await api<ChunkResult>("/api/ai/chunk", { method: "POST", signal: controller.signal, body });
               if ("pending" in response) {
                 setRunning((old) => old && ({ ...old, stage: response.stage || stage, detail: chunk.section?.title }));
-              } else result = response;
+              } else { result = response; backpressure.success(); }
               break;
             }
             catch (caught) {
-              if (!(caught instanceof ApiError) || ![429, 502, 503].includes(caught.status) || retry === 4 || controller.signal.aborted) throw caught;
-              if (caught.status === 429) {
-                providerWorkers = Math.max(1, providerWorkers - 1);
+              if (!(caught instanceof ApiError) || ![429, 502, 503, 504].includes(caught.status) ||
+                  caught.code === "DAILY_AI_LIMIT" || retry === 4 || controller.signal.aborted) throw caught;
+              if (caught.code === "PROVIDER_THROTTLED") {
+                backpressure.throttle(caught.retryAfterMs);
                 setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi; hệ thống tự giảm số phần chạy đồng thời và thử lại." }));
               }
+              if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
               await new Promise<void>((resolve, reject) => {
-                const delay = caught.status === 429 ? 20_000 * (retry + 1) + Math.random() * 5_000
+                const delay = caught.code === "PROVIDER_THROTTLED" ? 20_000 * (retry + 1) + Math.random() * 5_000
                   : 800 * 2 ** retry + Math.random() * 350;
                 const timer = setTimeout(resolve, delay);
                 controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("Đã dừng xử lý.")); }, { once: true });
@@ -371,11 +414,12 @@ export default function ReaderClient({ id }: { id: string }) {
         }
         if (!result) throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
         return result;
-      }, (_index, done) => setRunning((old) => old && ({ ...old, stage, done, total: chunks.length })), controller.signal);
+      }, (_index, done) => { chunkDone = done; updateProgress(); }, controller.signal, order);
       signed.push(...completedPrefix(pool.results));
       if (pool.error) throw pool.error;
       await waitUntilReady();
-      setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm", done: chunks.length, total: chunks.length, committing: true });
+      setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm",
+        done: totalSteps, total: totalSteps, committing: true });
       const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
           summaryProfile: profile, evidenceMode, maps: signed }) });

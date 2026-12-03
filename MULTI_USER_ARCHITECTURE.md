@@ -1,5 +1,11 @@
 # Multi-user authorization decision — 2026-11-25
 
+## Integrated AI execution update — 3 December 2026
+
+The current default is **five** admitted AI requests per account and **five** per Node process across all accounts. The browser starts five tasks for one user's quiz and applies cooldown, bounded retry and gradual recovery after a provider 429. Tasks include semantic preparation, research, Drive I/O and generation; an admitted task is not necessarily an in-flight NVIDIA request. NVIDIA requests share the same server-side key. Provider observations from the new whole-book trials, rather than an assumed fixed concurrency entitlement, determine whether five is sustainable. The process counters and browser scheduler are local to their runtime; the existing Drive usage ledger is still a best-effort daily quota, not a distributed atomic cap. The 2026-11-25 values below are historical where they conflict with this update.
+
+Temporary semantic maps are signed, stored only in the current user's Drive appData and bound to Google subject, operation, document ID, PDF MD5, section, text hash and page range. A quiz part rejects a foreign or mismatched map. Successful artifact persistence precedes temporary-map cleanup; recent progress protects an interrupted operation from the stale-operation sweep. Finished artifacts, attempts, original PDFs and credentials remain outside that cleanup. The actual two-account, two-device AI concurrency boundary still requires live sessions from both authorized users; it is not established by a single-account trial.
+
 ## Outcome and authority
 
 Margin serves multiple explicitly authorized Google accounts at one deployed origin. Each device has an independent encrypted cookie. A successful OAuth callback verifies the Google email, checks it against `AUTHORIZED_GOOGLE_EMAILS`, and records Google's stable `sub`. Every protected request checks the current allowlist; removing an email denies existing sessions on their next request. `OWNER_EMAIL` is a migration fallback only when the new variable is absent. The current user request supersedes the earlier single-owner passages in `PROJECT_HANDOFF.md`.
