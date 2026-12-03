@@ -14,6 +14,12 @@ export function retryAfterMilliseconds(value: string | null, now = Date.now()): 
 }
 export type ReasoningEffort = "low" | "medium" | "high";
 class ProviderError extends AppError {}
+export class ModelOutputExhausted extends AppError {
+  constructor(public readonly partialContent: string) {
+    super(422, "NVIDIA đã dùng hết dung lượng trả lời cho bước này. Cần điều chỉnh nội dung yêu cầu trước khi thử lại.",
+      "MODEL_OUTPUT_EXHAUSTED");
+  }
+}
 
 function checkCancellation(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
@@ -113,7 +119,7 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
   reserveCall: () => Promise<void>, signal?: AbortSignal): Promise<string> {
   const model = body.model;
   const key = process.env.NVIDIA_API_KEY;
-  if (!key) throw new AppError(503, "NVIDIA_API_KEY is not configured.");
+  if (!key) throw new AppError(503, "NVIDIA_API_KEY is not configured.", "PROVIDER_CONFIG");
   checkCancellation(signal);
   if (Date.now() < providerCooldownUntil) throw new ProviderError(429,
     "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
@@ -159,16 +165,19 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
       if (Object.keys(found).length) rateLimitHeaders = found;
     }
     progress.connectedMs = Date.now() - started;
-    if (response.status === 401 || response.status === 403) throw new ProviderError(503, "NVIDIA rejected the API key or model access.");
+    if (response.status === 401 || response.status === 403) throw new ProviderError(503,
+      "NVIDIA rejected the API key or model access.", "PROVIDER_ACCESS");
     if (response.status === 429) {
       const delay = retryAfterMilliseconds(retryAfter) ?? 20_000;
       providerCooldownUntil = Math.max(providerCooldownUntil, Date.now() + delay);
       throw new ProviderError(429, "NVIDIA rate limit reached. Retry later.",
         "PROVIDER_THROTTLED", delay);
     }
-    if (response.status === 402) throw new AppError(503, "NVIDIA API credits are insufficient.");
-    if (response.status === 202) throw new ProviderError(502, "NVIDIA accepted the request without a completed result. Retry later.");
-    if (!response.ok) throw new ProviderError(502, `NVIDIA request failed (${response.status}).`);
+    if (response.status === 402) throw new AppError(503, "NVIDIA API credits are insufficient.", "PROVIDER_CREDITS");
+    if (response.status === 202) throw new ProviderError(502, "NVIDIA accepted the request without a completed result. Retry later.", "PROVIDER_PENDING");
+    if (!response.ok) throw response.status >= 500 ?
+      new ProviderError(502, `NVIDIA request failed (${response.status}).`, "PROVIDER_UPSTREAM") :
+      new ProviderError(503, `NVIDIA rejected the request (${response.status}).`, "PROVIDER_REJECTED");
     const data = body.stream
       ? await readModelStream(response, started, body.max_tokens, resetIdle, progress)
       : await response.json() as ModelResponse;
@@ -178,8 +187,11 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
         ? { reasoning: data.usage.completion_tokens_details!.reasoning_tokens } : {}) };
     const choice = data.choices?.[0];
     if (!body.stream) progress.reasoningCharacters = choice?.message?.reasoning_content?.length || 0;
-    if (choice?.finish_reason === "length") throw new ProviderError(502, "NVIDIA output was incomplete. Retry or use a shorter PDF.");
-    if (choice?.finish_reason !== "stop") throw new ProviderError(502, "NVIDIA did not complete the response.");
+    // This is a completed provider response that consumed its requested output
+    // allowance, not a transient gateway failure. Retrying the same wire
+    // request wastes quota and can strand a long document at the same page.
+    if (choice?.finish_reason === "length") throw new ModelOutputExhausted(choice.message?.content || "");
+    if (choice?.finish_reason !== "stop") throw new ProviderError(502, "NVIDIA did not complete the response.", "PROVIDER_PROTOCOL");
     const content = choice?.message?.content?.trim();
     if (!content) throw new ProviderError(502, "NVIDIA returned no final answer.");
     outcome = "completed";
@@ -191,9 +203,9 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
     if (idle.signal.aborted) throw providerIdleError();
     if (error instanceof AppError) throw error;
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new ProviderError(504, "NVIDIA took too long. Retry to reuse completed sections.");
+      throw new ProviderError(504, "NVIDIA took too long. Retry to reuse completed sections.", "PROVIDER_TIMEOUT");
     }
-    throw new ProviderError(502, "NVIDIA returned an unreadable response or could not be reached. Retry shortly.");
+    throw new ProviderError(502, "NVIDIA returned an unreadable response or could not be reached. Retry shortly.", "PROVIDER_NETWORK");
   } finally {
     clearTimeout(idleTimer);
     inFlightModelRequests--;

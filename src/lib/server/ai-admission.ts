@@ -72,7 +72,7 @@ export async function withAiAdmission<T>(principal: Principal,
   }
   if (activeTotal >= maximum) {
     console.info("ai_admission", { category: "process_saturated", account, ...context });
-    throw new AppError(503, "AI capacity is temporarily full. Your account is ready; retry shortly.");
+    throw new AppError(503, "AI capacity is temporarily full. Your account is ready; retry shortly.", "AI_PROCESS_SATURATED");
   }
   const started = Date.now();
   activeTotal += 1;

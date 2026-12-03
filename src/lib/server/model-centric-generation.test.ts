@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { alignQuestionStem, generateModelQuestions, generateModelSummary, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
-import { callNvidia } from "./nvidia";
+import { alignQuestionStem, generateModelQuestions, generateModelSummary, modelQuizPrompt, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
+import { callNvidia, ModelOutputExhausted } from "./nvidia";
 
-vi.mock("./nvidia", () => ({ callNvidia: vi.fn() }));
+vi.mock("./nvidia", async (importOriginal) => ({ ...await importOriginal<typeof import("./nvidia")>(), callNvidia: vi.fn() }));
 
 it("aligns a multiple-answer stem with its answer control without changing the propositions", () => {
   expect(alignQuestionStem("Điều nào mô tả đúng điều kiện hình thành?", 3))
@@ -19,6 +19,19 @@ const item = (evidence: string, question: string) => ({ question, evidence, expl
     { text: "Tủy phủ ngoài thân răng", correct: false, why: "Tủy nằm sâu trong răng." },
     { text: "Ngà nằm ngoài men", correct: false, why: "Ngà nằm dưới men." },
     { text: "Men bao quanh khoang tủy", correct: false, why: "Ngà bao quanh khoang tủy." }] });
+
+it("uses the interpreted semantic map in place of duplicate lexical excerpts", () => {
+  const lexical = { schema: 1 as const, clinicalOpportunity: false, cues: [{
+    page: 1, kind: "relation" as const, excerpt: "Men phủ ngoài thân răng." }] };
+  const semantic = { schema: 1 as const, sectionTitle: "Giải phẫu răng", startPage: 1, endPage: 1,
+    targets: [{ page: 1, concept: "Men phủ thân răng", relation: "", condition: "",
+      assess: "Phân biệt men với ngà" }], limitations: [] };
+  const prompt = modelQuizPrompt(source, "Giải phẫu răng", 2, undefined, [], lexical, semantic);
+  expect(prompt).toContain("Phân biệt men với ngà");
+  expect(prompt).not.toContain("Chỉ mục hiểu tài liệu tạm thời");
+  expect(modelQuizPrompt(source, "Giải phẫu răng", 2, undefined, [], lexical))
+    .toContain("Chỉ mục hiểu tài liệu tạm thời");
+});
 
 it("keeps useful Vietnamese prose without a word or heading quota and makes one summary call", async () => {
   const useful = "Men tạo lớp phủ ngoài thân răng; ngà nằm dưới men và bao quanh khoang tủy. ".repeat(20);
@@ -46,6 +59,16 @@ it("keeps valid cited siblings when one generated question has unusable evidence
   expect(vi.mocked(callNvidia).mock.calls[0][2]).toBe("low");
 });
 
+it("drops visibly corrupted questions while retaining other cited questions", () => {
+  const raw = JSON.stringify({ questions: [item("E2", "Men phủ phần nào của răng?"),
+    { ...item("E2", "Lớp nào phủ răng?"), explanation: "Men phủ xương buồm 介绍." },
+    { ...item("E2", "Việcrepositories nào phù hợp?"), explanation: "Men phủ thân răng." },
+    item("E2", "fill_trám là gì?"), item("E2", "NC cầu răng là gì?")] });
+  const parsed = normalizeModelQuestions(raw, source, 1, 1);
+  expect(parsed.questions).toHaveLength(1);
+  expect(parsed.omitted).toBe(4);
+});
+
 it("keeps distinct structurally valid questions beyond the approximate prompt target", () => {
   const raw = JSON.stringify({ questions: [
     item("E1", "Men phủ vùng nào của răng?"),
@@ -68,6 +91,16 @@ it("recovers complete cited questions from a truncated JSON list", () => {
   const parsed = normalizeModelQuestions(raw, source, 1, 1);
   expect(parsed.questions).toHaveLength(1);
   expect(parsed.recoveredStructure).toBe(true);
+});
+
+it("retains source-checked complete questions from an exhausted provider output and marks the segment partial", async () => {
+  vi.mocked(callNvidia).mockReset();
+  vi.mocked(callNvidia).mockRejectedValueOnce(new ModelOutputExhausted(
+    `{"questions":[${JSON.stringify(item("E2", "Men phủ phần nào của răng?"))},{"question":"bị cắt`));
+  const result = await generateModelQuestions(source, "Giải phẫu răng", 4, 1, 1, async () => {});
+  expect(result).toMatchObject({ outputExhausted: true, recoveredStructure: true });
+  expect(result.questions).toHaveLength(1);
+  expect(callNvidia).toHaveBeenCalledTimes(1);
 });
 
 it("retries once with a compact prompt only when no question JSON can be read", async () => {

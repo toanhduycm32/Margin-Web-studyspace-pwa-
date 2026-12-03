@@ -3,7 +3,9 @@ export class ProviderBackpressure {
   private cooledUntil = 0;
   private successes = 0;
   private nextDispatchAt = 0;
-  private paced = false;
+  // Every model-dependent task shares a dispatch cadence from the first
+  // request; a cooldown must not release a burst of waiting workers.
+  private paced = true;
   constructor(private readonly target: number) { this.capacity = target; }
   get limit() { return this.capacity; }
   get readyAt() { return this.cooledUntil; }
@@ -21,10 +23,9 @@ export class ProviderBackpressure {
   }
   success(at = Date.now()): void {
     if (at < this.cooledUntil) return;
-    if (this.capacity >= this.target) { this.paced = false; this.nextDispatchAt = 0; return; }
+    if (this.capacity >= this.target) return;
     if (++this.successes >= 6) {
       this.capacity++; this.successes = 0;
-      if (this.capacity >= this.target) { this.paced = false; this.nextDispatchAt = 0; }
     }
   }
   async wait(signal: AbortSignal): Promise<void> {
@@ -33,7 +34,7 @@ export class ProviderBackpressure {
       const now = Date.now();
       const readyAt = Math.max(this.cooledUntil, this.paced ? this.nextDispatchAt : 0);
       if (now >= readyAt) {
-        if (this.paced) this.nextDispatchAt = now + 1500;
+        if (this.paced) this.nextDispatchAt = now + 2000;
         return;
       }
       await new Promise<void>((resolve, reject) => {

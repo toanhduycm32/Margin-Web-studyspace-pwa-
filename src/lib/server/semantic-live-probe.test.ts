@@ -34,7 +34,7 @@ live("prepares inspectable semantic targets from the 222-page PDF", async () => 
     sourceMd5: "0".repeat(32), groupIndex: group.index, section: chunks[group.chunkIndices[0]].section!,
     startPage: group.startPage, endPage: group.endPage, text: group.text };
   const started = Date.now();
-  const raw = await callNvidia(semanticPrompt(input), 9000, effort, async () => {});
+  const raw = await callNvidia(semanticPrompt(input), 16000, effort, async () => {});
   const parsed = parseSemantic(raw, input);
   writeFileSync(`.git/review-fixtures/semantic-probe-${page}-${effort}.json`, JSON.stringify({
     elapsedMs: Date.now() - started, pages: `${group.startPage}-${group.endPage}`,

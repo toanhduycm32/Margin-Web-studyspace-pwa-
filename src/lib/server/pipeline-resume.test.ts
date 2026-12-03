@@ -4,6 +4,7 @@ import { signMap, verifyMap } from "./crypto";
 import { processChunk, type ChunkInput } from "./pipeline";
 import { getMap, saveMap } from "./store";
 import { generateModelQuestions } from "./model-centric-generation";
+import { loadSemantic } from "./semantic-understanding";
 
 const saved = vi.hoisted(() => new Map<string, SignedMap>());
 vi.mock("./store", () => ({
@@ -16,6 +17,10 @@ vi.mock("./store", () => ({
 vi.mock("./ai-admission", () => ({ withAiAdmission: async (_principal: unknown, fn: (reserve: () => Promise<void>) => unknown) => fn(async () => {}) }));
 vi.mock("./model-centric-generation", () => ({ generateModelQuestions: vi.fn(), generateModelSummary: vi.fn() }));
 vi.mock("./nvidia", () => ({ modelName: () => "minimaxai/minimax-m3.1-flash" }));
+vi.mock("./semantic-understanding", () => ({ loadSemantic: vi.fn(async () => ({
+  schema: 1, sectionTitle: "Foundations", startPage: 1, endPage: 1,
+  targets: [], limitations: [],
+})) }));
 vi.mock("./checkpoint-store", () => ({ driveCheckpointStore: () => ({ read: async () => null, write: async () => {} }) }));
 
 const question: QuizQuestionV2 = { id: "1-1-1", responseType: "single_best", selectionCount: null,
@@ -34,6 +39,17 @@ const input: ChunkInput = { kind: "quiz", operationId: "12345678-1234-1234-1234-
 afterEach(() => { saved.clear(); vi.clearAllMocks(); vi.unstubAllEnvs(); });
 
 describe("model-centric signed section recovery", () => {
+  it("accepts the hashed semantic reference produced by the preparation step", async () => {
+    vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 4).toString("base64"));
+    vi.mocked(generateModelQuestions).mockResolvedValue({ questions: [question], omitted: 0 });
+    const ref = `semantic-${input.operationId}-0-${"b".repeat(20)}.json`;
+    const result = await processChunk({ sub: "alice", accessToken: "alice-token" },
+      { ...input, semanticRef: ref });
+    if ("pending" in result) throw Error("Expected saved map");
+    expect(loadSemantic).toHaveBeenCalledWith(expect.anything(), ref, expect.objectContaining({
+      operationId: input.operationId, documentId: input.documentId }));
+    expect(result.map.questions).toHaveLength(1);
+  });
   it("keeps an accepted one-question group without another model call and rejects a different account", async () => {
     vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 4).toString("base64"));
     vi.mocked(generateModelQuestions).mockResolvedValue({ questions: [question], omitted: 0 });
@@ -41,7 +57,8 @@ describe("model-centric signed section recovery", () => {
     const first = await processChunk(principal, input);
     if ("pending" in first) throw Error("Expected saved map");
     expect(first.map.questions).toHaveLength(1);
-    expect(first.map.planningLimitations).toContain("Phần trang 1–1 giữ 1/2 câu hỏi hữu dụng.");
+    expect(first.map.planningLimitations).toEqual([]);
+    expect(first.map.segmentStatus).not.toBe("partial");
     expect(verifyMap(first.map, first.signature)).toBe(true);
     expect(await processChunk(principal, input)).toEqual(first);
     expect(generateModelQuestions).toHaveBeenCalledTimes(1);

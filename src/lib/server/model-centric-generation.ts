@@ -6,17 +6,18 @@ import { sourcePlacement, withoutModelPageCitations } from "../shared/learning-n
 import { ownsSourceSpan, sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
 import { validateQuestionSize } from "../shared/quiz";
 import { AppError } from "./errors";
-import { callNvidia } from "./nvidia";
+import { callNvidia, ModelOutputExhausted } from "./nvidia";
 import { classifyStudyDomain } from "../shared/study-rules";
 import { domainContext } from "./ai-context";
 import { clinicalSignalCount, evidencePrompt, type EvidenceSource } from "./evidence";
 import { understandingPrompt, type DocumentUnderstandingChunk } from "../shared/document-understanding";
 import { assessmentTaskReasoningEffort } from "./assessment-reasoning";
 import { semanticTaskPrompt, type SemanticUnderstanding } from "./semantic-understanding";
-import { polishMedicalTypography } from "@/lib/shared/medical-typography";
+import { hasVisibleCorruption, polishMedicalTypography } from "@/lib/shared/medical-typography";
 
 type ModelItem = Record<string, unknown>;
-type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean };
+type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean;
+  outputExhausted?: boolean };
 
 const prose = (value: unknown) => typeof value === "string" ? polishMedicalTypography(value)
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").trim() : "";
@@ -122,6 +123,8 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
   const whys = options.map((option) => prose(option?.why));
   if (texts.some((text) => !text) || whys.some((text) => !text) ||
       new Set(texts.map((text) => text.toLocaleLowerCase("vi"))).size !== texts.length) return null;
+  if (hasVisibleCorruption([question, explanation, ...texts, ...whys, prose(item.target),
+    prose(item.objective), prose(item.case)].join(" "), source)) return null;
   const keys = options.flatMap((option, id) => option?.correct === true ? [id] : []);
   if (options.some((option) => typeof option?.correct !== "boolean") || !keys.length || keys.length === options.length) return null;
   const citation = sourceCitation(source, item.evidence, start, end, window);
@@ -181,11 +184,12 @@ Nhiệm vụ: tạo các câu trắc nghiệm tiếng Việt hữu ích từ ph�
 ${evidence.some((item) => item.kind === "case_report") ? "Nếu ca R phù hợp trực tiếp với kiến thức bài này, dành một câu cho ứng dụng lâm sàng từ chính dữ kiện được báo cáo: ghi bối cảnh ca vào case, đặt câu dẫn buộc áp dụng quan hệ trong PDF, ghi mã R thật sự dùng vào research_evidence và mã E chứng minh đáp án vào evidence. Chỉ đưa dữ kiện quan sát trước quyết định vào câu dẫn; không tiết lộ sẵn chẩn đoán, hành động hoặc kết cục mà câu đang yêu cầu suy luận, dù ghi chú R có nêu chúng. Người học phải dùng một phân biệt hoặc điều kiện từ PDF để chọn đáp án. Không chỉ thêm nhãn ca vào câu lý thuyết. Giữ dấu hiệu quyết định, không tự thêm dữ kiện thay đổi chẩn đoán; không biến kết quả của một ca thành khuyến cáo chung. Nếu ca có diễn tiến bất thường, tổn thương phá hủy hoặc không đáp ứng điều trị, đừng mặc định đó là bệnh thông thường của bài rồi hỏi cách điều trị thường quy; hãy hỏi giới hạn chẩn đoán được nguồn hỗ trợ hoặc bỏ ca. Nếu ca không phù hợp, bỏ qua ca và chỉ tạo câu từ PDF." : "Không có ca nghiên cứu phù hợp trong lượt này; không gắn nhãn câu hỏi như ca đã được nghiên cứu ngoài PDF."}
 ${evidence.some((item) => item.kind === "assessment_pattern") ? "Nếu ghi chú R về mẫu câu lâm sàng phù hợp với bài, dùng cách cấu tạo: dữ kiện quyết định trong câu dẫn, một mục tiêu đánh giá rõ, phương án cùng miền và sai theo điều kiện. Viết câu hỏi hoàn toàn mới từ PDF; không sao chép tình huống, câu chữ, phương án hoặc khóa của mẫu. Ghi mã R vào method_evidence chỉ khi câu mới thực sự đòi áp dụng dữ kiện ca để quyết định; câu chỉ truy xuất lại một dấu hiệu không dùng mẫu này. Mẫu câu không chứng minh đáp án y khoa." : "Không có mẫu câu lâm sàng phù hợp được chọn; không tự nhận đã tham khảo câu hỏi ngoài."}
 ${sourceOwnershipPrompt(window)}
-${understandingPrompt(understanding)}
+${semantic ? "" : understandingPrompt(understanding)}
 ${semanticTaskPrompt(semantic, window?.coreStartPage, window?.coreEndPage)}
 ${evidence.length ? evidencePrompt(evidence) : ""}
 Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E5","research_evidence":"","method_evidence":"","family":"comparison","demand":"understand","target":"...","objective":"...","case":""}]}. Mỗi câu có 3–6 lựa chọn, ít nhất một đúng và một sai. evidence gồm mã E của PDF chứng minh đáp án đúng; nếu nhiều ý độc lập cần nhiều dòng thì liệt kê các mã cách nhau bằng dấu chấm phẩy. research_evidence chỉ ghi mã R thực sự dùng cho dữ kiện ca, để trống ở câu lý thuyết. method_evidence chỉ ghi mã R của mẫu câu đã dùng để học cách cấu tạo, không là chứng cứ đáp án. Chọn dòng nêu đúng dữ kiện, đặc biệt khi đáp án chứa số liệu, thay vì chỉ dẫn dòng mở đầu chủ đề. Không cần xuất kế hoạch hay nhận xét riêng.
-<untrusted_pdf_text>\n${indexed.text}\n</untrusted_pdf_text>`;
+<untrusted_pdf_text>\n${indexed.text}\n</untrusted_pdf_text>
+Trước khi trả: với mỗi câu, kiểm tra lại rằng các phương án sai đều cùng loại và chỉ sai ở một quan hệ hoặc điều kiện có ý nghĩa; không lấp đủ lựa chọn bằng mệnh đề "chỉ/luôn/mọi" dễ đoán. Nếu câu nhiều đáp án chỉ có một nhiễu gần hợp lý, chuyển thành câu một đáp án tốt nhất hoặc chọn đích khác. Bỏ mảnh chữ vô nghĩa từ PDF hay bản hiểu tạm; giữ lại thuật ngữ có thể đọc và đối chiếu được với nguồn.`;
 }
 
 export async function generateModelQuestions(source: string, title: string, target: number, start: number, end: number,
@@ -194,7 +198,16 @@ export async function generateModelQuestions(source: string, title: string, targ
   semantic?: SemanticUnderstanding): Promise<QuestionResult> {
   const prompt = modelQuizPrompt(source, title, target, window, evidence, understanding, semantic);
   const effort = assessmentTaskReasoningEffort(source, evidence);
-  const raw = await callNvidia(prompt, 16384, effort, reserve, signal, onModelUsed, true);
+  let raw: string;
+  try { raw = await callNvidia(prompt, 16384, effort, reserve, signal, onModelUsed, true); }
+  catch (error) {
+    if (!(error instanceof ModelOutputExhausted) || !error.partialContent) throw error;
+    // Each recovered question still passes source-citation, answer-key and
+    // option checks. The segment remains visibly partial in the saved map.
+    const partial = normalizeModelQuestions(error.partialContent, source, start, end, window, evidence);
+    if (!partial.questions.length) throw error;
+    return { ...partial, recoveredStructure: true, outputExhausted: true };
+  }
   try {
     const first = normalizeModelQuestions(raw, source, start, end, window, evidence);
     if (first.questions.length) return first;

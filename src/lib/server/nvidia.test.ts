@@ -51,7 +51,7 @@ describe("local long inference", () => {
   });
 
   it.each([
-    [event({ content: "Partial answer" }, "length") + "data: [DONE]\n\n", "incomplete"],
+    [event({ content: "Partial answer" }, "length") + "data: [DONE]\n\n", "dùng hết dung lượng"],
     [event({ content: "Apparently finished" }, "stop"), "before a completed answer"],
     [event({ reasoning_content: "No final answer" }, "stop") + "data: [DONE]\n\n", "no final answer"],
   ])("does not checkpoint an incomplete stream %#", async (body, message) => {
@@ -61,6 +61,23 @@ describe("local long inference", () => {
     await expect(withGenerationCheckpoints({ read: async () => null, write },
       () => callNvidia("Source", 8500, "low", async () => {}))).rejects.toThrow(message);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("classifies output exhaustion separately from a retryable gateway failure", async () => {
+    configure();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(event({ content: '{"targets":[' }, "length") + "data: [DONE]\n\n")));
+    await expect(callNvidia("Source", 8500, "medium", async () => {})).rejects.toMatchObject({
+      status: 422, code: "MODEL_OUTPUT_EXHAUSTED",
+    });
+  });
+
+  it.each([
+    [400, "PROVIDER_REJECTED"], [401, "PROVIDER_ACCESS"],
+    [402, "PROVIDER_CREDITS"], [503, "PROVIDER_UPSTREAM"],
+  ])("separates permanent provider rejection from transient HTTP %i", async (status, code) => {
+    configure();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status })));
+    await expect(callNvidia("Source", 8500, "low", async () => {})).rejects.toMatchObject({ code });
   });
 
   it.each([

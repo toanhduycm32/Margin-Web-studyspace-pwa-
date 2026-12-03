@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { publicEvidenceQuery, retrieveEvidence, retrieveAssessmentEvidence, clearPublicEvidenceCache } from "./evidence";
+import { publicEvidenceQuery, retrieveEvidence, retrieveAssessmentEvidence, clearPublicEvidenceCache, caseTitleMatchesTopic } from "./evidence";
 
 afterEach(() => { vi.unstubAllGlobals(); clearPublicEvidenceCache(); });
 
@@ -54,7 +54,7 @@ describe("public research lookup", () => {
       .toBe("maxillofacial trauma");
   });
   it("retrieves only reusable public case abstracts and never sends private PDF text", async () => {
-    const valid = { source: "MED", id: "12345678", pmcid: "PMC11226218", title: "A pulp case",
+    const valid = { source: "MED", id: "12345678", pmcid: "PMC11226218", title: "Irreversible Pulpitis: A Case Report",
       pubYear: "2024", isOpenAccess: "Y", license: "cc by", abstractText: "A".repeat(250) };
     const fetchMock = vi.fn().mockImplementation(async (url: URL) => Response.json({ resultList: { result:
       String(url).includes("case+report") ? [valid, { ...valid, id: "2", pmcid: "PMC2", license: "cc by-nc-nd" },
@@ -87,6 +87,12 @@ describe("public research lookup", () => {
       "dental", "BÀI 10: VIÊM NHIỄM RĂNG MIỆNG HÀM MẶT");
     expect(found.filter((item) => item.kind === "case_report").map((item) => item.pmcid))
       .toEqual(["PMC13653235"]);
+  });
+  it("rejects historical broad-topic case mismatches before they enter a quiz prompt", () => {
+    expect(caseTitleMatchesTopic("periodontal disease", "Resolution of Chronic Diarrhoea Following Treatment of Periodontal Disease in a Cat.")).toBe(false);
+    expect(caseTitleMatchesTopic("dental caries", "A Case of Pituitary Abscess and Multiple Cerebral Aneurysms Related to Dental Caries.")).toBe(false);
+    expect(caseTitleMatchesTopic("maxillofacial trauma", "Non-perforated Traumatic Pneumoperitoneum in Maxillofacial Trauma: A Compelling Case Report.")).toBe(false);
+    expect(caseTitleMatchesTopic("odontogenic infection", "Clinical Management of an Odontogenic Infection With an Extraoral Sinus Tract: A Case Report.")).toBe(true);
   });
   it("offers the reviewed CC BY pulp case only where the PDF teaches reversible pulpitis", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ resultList: { result: [] } }));

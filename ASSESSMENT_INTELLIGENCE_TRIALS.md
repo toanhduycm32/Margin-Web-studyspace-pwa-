@@ -1,5 +1,39 @@
 # Margin — assessment-intelligence qualification, 2 December 2026
 
+## Local refinement and two fresh 222-page quiz trials — 3 December 2026
+
+The new local-first assignment supersedes the hosted Trial 3 described below. Both trials used fresh identities, new MiniMax M3.1 Flash semantic maps and new quiz responses from the same saved 222-page extraction. The direct harness exercised the production section partitioner, semantic and quiz prompts, selected professional context, public research selection, provider client, normalizer and shared scheduling. It did **not** exercise browser extraction, authenticated routes or Drive finalization. The source has selectable text on all 222 original pages; 33 front-matter/self-test/reference pages were deliberately excluded from learning input. Embedded figure content has not been OCR-verified. Private source, questions, provider logs and receipts stay in ignored `.git/review-fixtures/`.
+
+| Measurement | Fresh Trial 1 | Fresh Trial 2 |
+| --- | ---: | ---: |
+| Complete wall time | 72.7 min | 118.2 min |
+| Semantic groups / substantive source parts | 34/34 · 64/64 | 34/34 · 64/64 |
+| Page-located semantic targets | 648 | 667 |
+| Questions / distinct pages cited by questions | 242 / 163 | 340 / 176 |
+| Single-best / multiple-answer | 201 / 41 | 290 / 50 |
+| Explicit clinical situations / case-linked items | 31 / 5 | 39 / 5 |
+| Provider attempts / completed / HTTP 429 | 109 / 98 / 10 | 110 / 98 / 11 |
+| Calls over hosted 260 s / output exhaustion | 7 / 0 | 12 / 0 |
+| Successful median / completed mean / successful p95 | 125.8 / 142.6 / 282.6 s | 138.9 / 160.7 / 280.3 s |
+| Maximum provider duration | 474.7 s | 456.8 s |
+| Aggregate provider slot time / mean observed occupancy / peak | 233.0 min / 3.21 / 5 | 262.6 min / 2.22 / 5 |
+| Measured input + output tokens | 1,634,343 | 1,772,644 |
+| Attempts without usage metadata | 11 | 12 |
+| Semantic / quiz aggregate task time | 103.9 / 134.7 slot-min | 88.5 / 178.7 slot-min |
+| Public retrieval requests / summed retrieval time | 12 / 60.5 s | 18 / 77.1 s |
+
+Trial 2 increased the quiz capacity hint to six per substantive part and shortened the semantic representation while retaining source text and condition guidance. It yielded 98 more questions and cited 13 more distinct pages, but took 45.5 minutes longer. It did not meet the under-20-minute objective. The larger output increased quiz slot time; ten to eleven actual NVIDIA 429s across the two runs also reduced effective occupancy. The 2-second shared dispatch cadence did not prevent Trial 2's 11 throttles. The available responses had no useful Retry-After/rate headers, so concurrency, rolling request rate, token pressure and shared provider load cannot be separated confidently. Six simultaneous calls are not supported by these observations. Recorded tokens exclude failed attempts without usage; characters were not presented as tokens. Aggregate slot time is not wall time.
+
+Both runs produced at least one structurally usable question from every substantive part, including the historically troublesome ranges. This is stronger operational evidence than the prior partial bank, but it is weaker than confirming every important knowledge target. Page overlap between a semantic map and question citations does not prove that relationship was assessed. Trial 2 has 20 items with nearly all choices keyed, and 217 of 940 wrong options contain conspicuous absolute cues such as “chỉ/luôn/mọi” (23.1%, versus Trial 1's 163/659 or 24.7%). The distractor prompt change therefore did not establish a material quality improvement.
+
+Manual reading found a specific source-to-output failure: Trial 2's page-31 semantic target introduced `mà_fill_trám` although the PDF says `trám răng`, and the malformed phrase propagated into questions. Other generated items included `tram kiểm soát`, `NC cầu răng`, `cấn sâu`, `địịnh`, `phát triện` and `kích thạch`; the original source is readable at those locations. The earlier script and normalizer caught CJK and fused-word contamination but missed these forms. An expanded private audit identifies at least nine visibly defective Trial 2 questions and one semantic target. Conservative corrections now repair only unambiguous observed spellings, and the semantic/quiz parsers reject clear unsupported fragments while retaining readable sibling records. Focused tests and build cover the repair; **no third full-book run** has qualified its effect. The Trial 2 receipt remains unchanged as audit evidence.
+
+Five Trial 2 questions cite a reported case, but three adapt the same recurrent odontogenic sinus-tract case in nearby sections. One uses the case to ask a classification that its reported findings do not decisively establish; several still use plainly false alternatives. The case selector's title relevance and prompt role separation reduce known mismatch paths but do not prove clinical accuracy. A qualified medical/dental review of the full bank has not occurred, and neither 242 nor 340 generated items should be published as clinically approved learning material. These receipts are diagnostic, not learner artifacts in Drive.
+
+The local Google OAuth origin and callback were added to the existing client with the user's action-time confirmation, preserving the production entries. The owner completed Google consent. The signed-in local reader reopened the 222-page Drive PDF and an **older** 139-question artifact after reload; that proves read/reload of existing resources, not a new generation save.
+
+**Separate authenticated browser-to-Drive check:** The 3-page `Margin-final-verification.pdf` first produced three signed semantic maps, then all chunk requests failed immediately with HTTP 400. Investigation found an exact application-contract mismatch: semantic preparation now issued a prompt-hashed Drive filename, while the chunk admission regex still allowed only the old filename. The regex now accepts both current hashed and legacy same-operation names; `loadSemantic` still checks account, operation, document, checksum, section and signed record. A focused regression test submits a hashed reference through `processChunk`. The owner-authorized browser resumed the same operation, reused its three Drive semantic maps, generated a **6-question** quiz across all three pages and received `POST /api/ai/finalize` 200. The reader showed “Trắc nghiệm đã lưu vào Google Drive.” After a full page reload, the newly dated quiz was listed and opened with the same six questions and three lessons. `POST /api/ai/cleanup` returned 200 and logged **16 temporary records deleted, zero failed**. One NVIDIA 429 occurred during this small run and the UI reduced concurrent work before completion. The visible Vietnamese text rendered legibly, though one distractor contained awkward phrasing. This confirms the small local browser save/reload/cleanup path, not 222-page Drive finalization, hosted operation, or clinical quality.
+
 ## New integrated 222-page evaluation — 3 December 2026 (in progress)
 
 These are new trials of the integrated semantic-and-quiz candidate, separate from the historical trials below. The saved original extraction contains 222 readable text pages; 33 front-matter/self-test/reference pages were deliberately excluded from learning input, including page 182. This is not evidence that those 33 original PDF pages require OCR. Image-only details embedded within otherwise readable pages remain unverified. Private source, questions and provider receipts stay ignored under `.git/review-fixtures/`; they must never be committed.

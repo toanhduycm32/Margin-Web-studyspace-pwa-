@@ -25,6 +25,12 @@ import SummaryContent from "./summary-content";
 type ArtifactItem = { id: string; kind: string; sourceMd5: string; createdAt: string; completion?: "complete" | "partial" };
 type Running = { stage: string; done: number; total: number; detail?: string; committing?: boolean; paused?: boolean };
 
+function retryableAiRequest(error: unknown): error is ApiError {
+  return error instanceof ApiError && (["PROVIDER_THROTTLED", "PROVIDER_COOLDOWN",
+    "PROVIDER_PENDING", "PROVIDER_UPSTREAM", "PROVIDER_NETWORK", "PROVIDER_TIMEOUT",
+    "AI_PROCESS_SATURATED"].includes(error.code || "") || error.status === 504);
+}
+
 function ProcessingElapsed({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -364,8 +370,7 @@ export default function ReaderClient({ id }: { id: string }) {
               semanticDone++; updateProgress();
               return result.ref;
             } catch (caught) {
-              if (!(caught instanceof ApiError) || ![429, 502, 503, 504].includes(caught.status) ||
-                  caught.code === "DAILY_AI_LIMIT" || retry === 4 || controller.signal.aborted) throw caught;
+              if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
               if (caught.code === "PROVIDER_THROTTLED") backpressure.throttle(caught.retryAfterMs);
               if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
               await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** retry + Math.random() * 500));
@@ -396,8 +401,7 @@ export default function ReaderClient({ id }: { id: string }) {
               break;
             }
             catch (caught) {
-              if (!(caught instanceof ApiError) || ![429, 502, 503, 504].includes(caught.status) ||
-                  caught.code === "DAILY_AI_LIMIT" || retry === 4 || controller.signal.aborted) throw caught;
+              if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
               if (caught.code === "PROVIDER_THROTTLED") {
                 backpressure.throttle(caught.retryAfterMs);
                 setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi; hệ thống tự giảm số phần chạy đồng thời và thử lại." }));

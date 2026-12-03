@@ -75,7 +75,7 @@ function validChunk(input: ChunkInput) {
       !validSection(input.section, input.pageCount, input.startPage, input.endPage) ||
       (input.evidenceMode !== undefined && !["pdf", "research"].includes(input.evidenceMode)) ||
       (input.semanticRef !== undefined && (input.kind !== "quiz" ||
-        !/^semantic-[0-9a-f-]{36}-\d{1,3}\.json$/i.test(input.semanticRef))) ||
+        !/^semantic-[0-9a-f-]{36}-\d{1,3}(?:-[a-f0-9]{20})?\.json$/i.test(input.semanticRef))) ||
       !Array.isArray(input.emptyPages) || input.emptyPages.some((page) => !Number.isInteger(page) || page < input.startPage || page > input.endPage) ||
       (input.kind === "summary" && (input.requestedCount !== 0 || !Number.isInteger(input.wordTarget) ||
         (input.wordTarget || 0) < 20 || (input.wordTarget || 0) > 1800)) ||
@@ -230,12 +230,16 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
             pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length,
             suggestedQuestions: input.plannedFormats!.length });
         map.questions = result.questions.map((question) => ({ ...question, sectionId: input.section.id }));
-        if (!result.questions.length) map.segmentStatus = "partial";
+        if (!result.questions.length || result.outputExhausted || result.recoveredStructure)
+          map.segmentStatus = "partial";
+        if (result.outputExhausted) map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage +
+          " chỉ giữ câu hỏi hoàn chỉnh trước khi AI hết dung lượng trả lời; phần này cần bổ sung.");
         if (result.recoveredStructure) map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage +
           " giữ các câu có JSON hoàn chỉnh từ một phản hồi bị cắt hoặc sai cấu trúc.");
-        if (result.omitted || result.questions.length < input.plannedFormats!.length) {
+        if (result.omitted) {
           map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage +
-            " giữ " + result.questions.length + "/" + input.plannedFormats!.length + " câu hỏi hữu dụng.");
+            " giữ " + result.questions.length + " câu hỏi; loại " + result.omitted +
+            " câu không đủ cấu trúc hoặc chứng cứ.");
         }
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== "QUIZ_OUTPUT_UNUSABLE") throw error;

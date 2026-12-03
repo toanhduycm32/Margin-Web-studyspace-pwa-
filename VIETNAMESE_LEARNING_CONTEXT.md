@@ -1,5 +1,11 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Current local-first refinement — 3 December 2026
+
+The latest owner handoff replaces the older hosted three-trial plan below. MiniMax M3.1 Flash remains the sole educational model; no model-selection campaign, Vercel deployment or third full-book trial belongs to this assignment. The work repaired provider output-exhaustion classification, transient retry, temporary semantic-map identity, narrower case retrieval, and visible Vietnamese corruption handling. The browser-to-Drive path is being checked separately from the direct harness.
+
+Two new, fresh-identity local runs on the entire 222-page dental PDF completed. They yielded 242 questions in 72.7 minutes and 340 questions in 118.2 minutes, with all 34 semantic groups and 64 substantive parts complete in each run. The second bank was broader but slower and still contained visibly defective Vietnamese and weak distractors. The post-run parser correction has focused regression coverage but no third whole-book qualification. Treat both banks as private diagnostic evidence; clinical correctness needs qualified review. Exact measurements, quality findings and the local integration result are recorded in `ASSESSMENT_INTELLIGENCE_TRIALS.md`; `STATUS.md` is the current checkpoint.
+
 ## Integrated semantic and assessment candidate — 3 December 2026
 
 **Clinical provenance correction after Trial 2.** A mandibular malignancy initially resembling dental infection was incorrectly adapted into a routine cyst-treatment question. The published case requires re-evaluation of that presentation. The research selector now excludes reports whose primary disease merely mimics the search topic and malignant-tumor titles from ordinary odontogenic-infection packets. This blocks the observed selection path; it is not a general medical answer validator. The unsafe item remains only in the private Trial 2 receipt as audit evidence.

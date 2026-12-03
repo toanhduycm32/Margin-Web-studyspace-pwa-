@@ -186,7 +186,7 @@ export async function deleteTemporaryAppData(accessToken: string, meta: AppDataM
   scope: { operationId: string; documentId: string; sourceMd5: string }): Promise<void> {
   const props = meta.appProperties;
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(meta.id) || props?.app !== "margin-v1" ||
-      !["map", "generation-checkpoint", "generation"].includes(props.kind || "") ||
+      !["map", "semantic-understanding", "generation-checkpoint", "generation"].includes(props.kind || "") ||
       props.operationId !== scope.operationId || props.documentId !== scope.documentId ||
       props.sourceMd5 !== scope.sourceMd5) throw new AppError(400, "Bản ghi tạm không khớp phiên tạo học liệu.");
   try { await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, { method: "DELETE" }); }

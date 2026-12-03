@@ -16,7 +16,7 @@ it("releases waiting requests gradually after provider throttling and restores c
   await vi.advanceTimersByTimeAsync(20_000);
   await first;
   expect(secondReady).toBe(false);
-  await vi.advanceTimersByTimeAsync(1500);
+  await vi.advanceTimersByTimeAsync(2000);
   await second;
   for (let i = 0; i < 6; i++) pressure.success();
   expect(pressure.limit).toBe(5);

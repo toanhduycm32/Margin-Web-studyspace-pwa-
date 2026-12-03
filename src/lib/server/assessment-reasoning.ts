@@ -1,6 +1,7 @@
 import { AppError } from "./errors";
 import type { ReasoningEffort } from "./nvidia";
 import { clinicalSignalCount, type EvidenceSource } from "./evidence";
+import { aiExecutionPolicy } from "./execution-policy";
 
 // Matched local passages did not establish a quality gain from medium/high;
 // high + research reached 252 s against the hosted 260 s provider deadline.
@@ -20,9 +21,10 @@ export function assessmentTaskReasoningEffort(source: string, evidence: Evidence
     item.kind === "case_report" || item.kind === "assessment_pattern") ? "medium" : "low";
 }
 
-// Full-book trials found that medium reasoning on dense semantic groups can
-// exceed a hosted request deadline. Keep medium for compact source passages;
-// larger passages still receive a model-written map with low reasoning.
+// The local path has no hosted wall deadline. Semantic interpretation has the
+// highest reuse: several quiz parts consume one map. Source character count
+// alone is not a measure of intellectual difficulty.
 export function semanticTaskReasoningEffort(source: string): ReasoningEffort {
-  return source.length <= 7_000 ? "medium" : "low";
+  return aiExecutionPolicy().localLongRunning ? "medium" :
+    source.length <= 7_000 ? "medium" : "low";
 }

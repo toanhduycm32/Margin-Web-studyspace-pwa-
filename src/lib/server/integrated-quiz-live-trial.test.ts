@@ -22,12 +22,12 @@ import { parseSemantic, semanticPrompt, type SemanticUnderstanding } from "./sem
 
 const identity = process.env.MARGIN_INTEGRATED_TRIAL;
 const resumeTrialTwo = identity === "2" && process.env.MARGIN_INTEGRATED_RECOVERY === "1";
-const live = /^[123]$/.test(identity || "") ? it : it.skip;
+const live = /^(?:[123]|refined-[12])$/.test(identity || "") ? it : it.skip;
 const path = `.git/review-fixtures/integrated-trial-${identity}.json`;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 type SemanticReceipt = { group: number; promptHash: string; promptCharacters?: number;
   reasoningEffort?: string; beganAt?: string; completedAt?: string; elapsedMs: number;
-  understanding: SemanticUnderstanding; attempts: number };
+  understanding: SemanticUnderstanding; attempts: number; repairPromptHash?: string };
 type PartReceipt = { index: number; pages: string; sectionId: string; promptHash: string;
   promptCharacters?: number; reasoningEffort?: string; beganAt?: string; completedAt?: string;
   elapsedMs: number; researchElapsedMs?: number;
@@ -48,7 +48,6 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
   process.env.NVIDIA_API_KEY = line.slice(line.indexOf("=") + 1).trim().replace(/^['"]|['"]$/g, "");
   process.env.APP_ORIGIN = "http://localhost:3000";
   process.env.MARGIN_LOCAL_LONG_RUNNING = "1";
-  process.env.MARGIN_ASSESSMENT_REASONING = "low";
   delete process.env.VERCEL;
   const fixture = JSON.parse(readFileSync(".git/review-fixtures/current-222-extraction.json", "utf8")) as {
     pages: Array<{ page: number; text: string }>;
@@ -83,13 +82,15 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
   };
   const pressure = new ProviderBackpressure(5);
   const requested = new Map<number, Promise<SemanticUnderstanding>>();
-  const retryable = (error: unknown) => error instanceof AppError && [429, 502, 503, 504].includes(error.status);
+  const retryable = (error: unknown) => error instanceof AppError && (
+    ["PROVIDER_THROTTLED", "PROVIDER_COOLDOWN", "PROVIDER_PENDING", "PROVIDER_UPSTREAM",
+      "PROVIDER_NETWORK", "PROVIDER_TIMEOUT"].includes(error.code || "") || error.status === 504);
   const understand = (groupIndex: number): Promise<SemanticUnderstanding> => {
     const existing = requested.get(groupIndex);
     if (existing) return existing;
     const promise = (async () => {
       const group = plan.groups[groupIndex];
-      const input = { operationId: `00000000-0000-4000-8000-00000000000${identity}`,
+      const input = { operationId: `00000000-0000-4000-8000-00000000000${identity === "refined-1" ? "4" : identity === "refined-2" ? "5" : identity}`,
         documentId: "local-trial", sourceMd5: "0".repeat(32), groupIndex,
         section: chunks[group.chunkIndices[0]].section!, startPage: group.startPage,
         endPage: group.endPage, text: group.text };
@@ -100,18 +101,20 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
           item.understanding.endPage === group.endPage));
       if (prior) return prior.understanding;
       const callStarted = Date.now();
-      let attempts = 0;
-      for (let retry = 0; retry < 5; retry++) {
+      let attempts = 0, repairedStructure = false;
+      let requestPrompt = prompt;
+      for (let retry = 0; retry < 6; retry++) {
         await pressure.wait(new AbortController().signal);
         try {
           attempts++;
-          const raw = await callNvidia(prompt, 9000, semanticEffort, async () => {});
-          const understanding = parseSemantic(raw, input);
+          const raw = await callNvidia(requestPrompt, 16000, semanticEffort, async () => {});
           pressure.success();
+          const understanding = parseSemantic(raw, input);
           saved.semantics.push({ group: groupIndex, promptHash, promptCharacters: prompt.length,
             reasoningEffort: semanticEffort,
             beganAt: new Date(callStarted).toISOString(), completedAt: new Date().toISOString(),
             elapsedMs: Date.now() - callStarted,
+            ...(repairedStructure ? { repairPromptHash: hash(requestPrompt) } : {}),
             understanding, attempts });
           saved.semantics.sort((a, b) => a.group - b.group); persist();
           console.info("integrated_semantic", { trial: identity, group: groupIndex + 1,
@@ -119,7 +122,14 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
             elapsedMs: Date.now() - callStarted, attempts });
           return understanding;
         } catch (error) {
-          if (!retryable(error) || retry === 4) throw error;
+          if (error instanceof AppError && error.status === 422 && !repairedStructure && retry < 5) {
+            // A readable sibling is kept by parseSemantic. Only a wholly
+            // unusable map gets one shorter, explicitly different request.
+            repairedStructure = true;
+            requestPrompt = `${prompt}\nLượt trước không có đích đọc được. Chỉ viết những quan hệ chắc chắn từ chữ PDF; đóng đủ JSON rồi dừng.`;
+            continue;
+          }
+          if (!retryable(error) || retry === 5) throw error;
           if ((error as AppError).code === "PROVIDER_THROTTLED") pressure.throttle((error as AppError).retryAfterMs);
           if ((error as AppError).code === "PROVIDER_COOLDOWN") pressure.pause((error as AppError).retryAfterMs);
           await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** retry));
@@ -162,7 +172,8 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
           chunk.startPage, chunk.endPage, async () => {}, undefined, undefined,
           window.hasContext ? window : undefined, evidence, lexical, semantic);
         questions = generated.questions;
-        if (!questions.length) error = "No usable questions";
+        if (generated.outputExhausted) error = "Output exhausted; recovered questions are partial";
+        else if (!questions.length) error = "No usable questions";
         else { pressure.success(); error = undefined; }
         break;
       } catch (caught) {
@@ -188,6 +199,6 @@ live("runs a fresh integrated semantic and quiz trial over the full 222-page tex
   }, () => {}, undefined, order);
   if (pool.error) throw pool.error;
   const missing = plan.byChunk.flatMap((group, index) => group !== null &&
-    !saved.results.some((part) => part.index === index && part.questions.length) ? [index + 1] : []);
+    !saved.results.some((part) => part.index === index && !part.error && part.questions.length) ? [index + 1] : []);
   if (missing.length) throw new Error(`Whole-book quiz incomplete: parts ${missing.join(", ")}`);
 }, 14_400_000);

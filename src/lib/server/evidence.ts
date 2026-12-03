@@ -193,12 +193,7 @@ async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
       typeof item.pmcid === "string" && /^PMC\d+$/.test(item.pmcid) &&
       item.isOpenAccess === "Y" && /^(?:cc by|cc0)$/iu.test(String(item.license || "")) &&
       typeof item.title === "string" && typeof item.abstractText === "string" && item.abstractText.length > 200 &&
-      // A search hit can describe a different final disease that merely
-      // mimicked the topic. Its patient must not become a routine treatment
-      // vignette for the queried condition (observed with a jaw sarcoma).
-      !/\b(?:mimick?ing|masquerading|misdiagnosed|mistaken for|resembling)\b/iu.test(item.title) &&
-      !(topic === "odontogenic infection" &&
-        /\b(?:sarcoma|carcinoma|malignan\w*|neoplasm|tumou?r)\b/iu.test(item.title)))
+      caseTitleMatchesTopic(topic, item.title))
       .slice(0, 2).map((item) => ({ title: String(item.title).slice(0, 250),
         year: String(item.pubYear || "").slice(0, 4),
         url: `https://europepmc.org/articles/${item.pmcid}`,
@@ -207,6 +202,23 @@ async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
     console.info("ai_research", { kind: "case", topic, status: 200, elapsedMs: Date.now() - started, count: cases.length });
     return cases;
   } catch { console.info("ai_research", { kind: "case", topic, status: "network_error", elapsedMs: Date.now() - started, count: 0 }); return []; }
+}
+
+// A broad search hit is not a clinically applicable vignette. Historical
+// receipts included a cat, pituitary abscess, and traumatic pneumoperitoneum
+// under dental textbook topics. Only narrowly matching human dental titles are
+// eligible for use as a case; other research can still inform method/guidance.
+export function caseTitleMatchesTopic(topic: string, title: string): boolean {
+  if (/\b(?:cat|dog|feline|canine|veterinar\w*|animal|mimick?ing|masquerading|misdiagnosed|mistaken for|resembling|sarcoma|carcinoma|malignan\w*|neoplasm|tumou?r)\b/iu.test(title)) return false;
+  const direct: Record<string, RegExp> = {
+    "odontogenic infection": /\b(?:odontogenic infection|dental abscess|facial cellulitis)\b/iu,
+    "irreversible pulpitis": /\b(?:irreversible pulpitis|pulpotomy)\b/iu,
+    "periodontal disease": /\b(?:periodontitis|periodontal disease)\b/iu,
+    "dental caries": /\b(?:dental caries|tooth decay)\b/iu,
+  };
+  const match = direct[topic];
+  if (!match || !match.test(title)) return false;
+  return /\b(?:case report|case study|clinical management|treatment|therapy|restorative protocol)\b/iu.test(title);
 }
 
 export async function retrieveAssessmentEvidence(source: string, domain: StudyDomain, title = ""): Promise<EvidenceSource[]> {
@@ -237,6 +249,6 @@ export async function retrieveAssessmentEvidence(source: string, domain: StudyDo
 
 export function evidencePrompt(sources: EvidenceSource[]): string {
   if (!sources.length) return "No external research was retrieved. Do not imply that an external check occurred.";
-  return `Nguồn ngoài có các vai trò khác nhau; PDF bên dưới vẫn là nguồn cho đáp án lý thuyết. R là mã nguồn ngoài, khác E là mã trích PDF. Mẫu câu hỏi chỉ chỉ dẫn phương pháp và KHÔNG là chứng cứ y khoa hay văn bản được phép sao chép. Ca bệnh chỉ chứng minh một tình huống quan sát được, không tự chứng minh quy tắc điều trị chung. Ghi chú hướng dẫn có phạm vi và năm cụ thể; tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Không sửa ngầm khóa theo PDF, không tạo liều thuốc hoặc dữ kiện ca chưa có.\n${sources.map((item, index) =>
+  return `Nguồn ngoài có các vai trò khác nhau; PDF bên dưới vẫn là nguồn cho đáp án lý thuyết. R là mã nguồn ngoài, khác E là mã trích PDF. Mẫu câu hỏi chỉ chỉ dẫn phương pháp và KHÔNG là chứng cứ y khoa hay văn bản được phép sao chép. Ca bệnh ghi nhận diễn tiến của một người bệnh; một dấu hiệu chung không cho phép đổi chẩn đoán của ca sang thể bệnh khác trong PDF, cũng không chứng minh quy tắc điều trị chung. Chỉ dùng ca khi dữ kiện quyết định và quan hệ PDF thật sự trùng phạm vi; nếu thiếu thì bỏ ca. Ghi chú hướng dẫn có phạm vi và năm cụ thể; tóm lược nghiên cứu không thay thế khuyến cáo thực hành. Không sửa ngầm khóa theo PDF, không tạo liều thuốc hoặc dữ kiện ca chưa có.\n${sources.map((item, index) =>
     `R${index + 1}. ${item.title} (${item.year}) ${item.url}${item.license ? ` · ${item.license}` : ""}\n${item.kind === "assessment_pattern" ? "Ghi chú phương pháp từ câu mẫu đã kiểm tra; chỉ dùng cách cấu tạo, không sao chép nội dung" : item.kind === "case_report" ? "Ca bệnh công khai để thích nghi tình huống, không phải quy tắc phổ quát" : item.kind === "curated_guideline_note" ? `Ghi chú đối chiếu ngày ${item.reviewedAt}, không phải truy xuất mới` : "Tóm lược nghiên cứu truy xuất trong lượt này"}: ${item.abstract}`).join("\n")}`;
 }

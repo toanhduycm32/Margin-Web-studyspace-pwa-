@@ -1,5 +1,11 @@
 # Architecture and operating limits
 
+## Current local candidate — 3 December 2026
+
+The current assignment uses the loopback-only long-running local policy and MiniMax M3.1 Flash. The reader extracts and partitions the PDF, prepares signed semantic groups in the user's Drive appData, then generates source-cited questions for each substantive part. Independent groups and parts can overlap subject to account admission and shared provider backpressure. Model output exhaustion is distinct from transient provider rejection; an exhausted response does not trigger an equivalent blind retry. Temporary semantic names include a hash of the effective request so interrupted runs cannot silently read a map from an older prompt or reasoning policy.
+
+The local browser exposed an integration defect after semantic preparation: the chunk endpoint still accepted only the old unhashed semantic filename and returned HTTP 400 before question generation. The admission check now accepts both the current hashed filename and legacy within-operation references, matching the Drive loader's format. A focused chunk test covers the hashed reference. The authenticated browser-to-Drive save/reload verification is tracked in the trial report and current checkpoint; direct full-book harness output is not treated as evidence that Drive finalization passed.
+
 ## Integrated semantic assessment candidate — 3 December 2026
 
 Trial 2 exposed a source-role failure: a cancer case that mimicked odontogenic infection was selected for a routine cyst-treatment question. The research selector now drops mimic-diagnosis titles and malignancy titles from routine infection case packets before they enter the prompt. This is a case-provenance safeguard, not a substitute for medical review of generated answer keys.
