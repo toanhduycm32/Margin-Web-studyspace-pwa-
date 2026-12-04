@@ -87,16 +87,26 @@ export async function saveMap(accessToken: string, name: string, signed: SignedM
       operationId: signed.map.operationId });
 }
 
+function artifactIdFor(key: string) {
+  const hash = createHash("sha256").update(key).digest("hex");
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
+}
+
 export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactRecord, "id" | "createdAt">,
   operationId?: string): Promise<ArtifactRecord> {
-  const hash = operationId ? createHash("sha256").update(operationId).digest("hex") : null;
-  const id = hash ? `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}` : randomUUID();
+  const id = operationId ? artifactIdFor(operationId) : randomUUID();
   const name = `artifact-${id}.json`;
   if (operationId) {
     const existing = await findAppData(accessToken, name);
     if (existing) {
       const saved = await readAppData<ArtifactRecord>(accessToken, existing.id);
       const { id: savedId, createdAt: _createdAt, ...savedContent } = saved;
+      // Earlier releases could publish a partial under the unqualified operation ID.
+      if (operationId === artifact.generation?.operationId && savedId === id && saved.completion === "partial" &&
+          artifact.completion === "complete" && saved.generation?.operationId === operationId &&
+          saved.documentId === artifact.documentId && saved.sourceMd5 === artifact.sourceMd5 && saved.kind === artifact.kind) {
+        return saveArtifact(accessToken, artifact, `${operationId}:complete`);
+      }
       // A replay is safe only if the complete published resource is identical.
       // Equal question counts or matching metadata can still conceal stale work.
       if (savedId !== id || !isDeepStrictEqual(JSON.parse(JSON.stringify(savedContent)),
@@ -111,6 +121,7 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
   const written = await createAppData(accessToken, name, full,
     { kind: "artifact", documentId: full.documentId, artifactId: full.id, artifactKind: full.kind,
       sourceMd5: full.sourceMd5, completion: full.completion || "complete",
+      ...(full.resumable === undefined ? {} : { resumable: String(full.resumable) }),
       ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) }, `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`);
   const confirmed = await readAppData<ArtifactRecord>(accessToken, written.id);
   if (!isDeepStrictEqual(confirmed, JSON.parse(JSON.stringify(full))))
@@ -143,11 +154,43 @@ export async function listArtifacts(accessToken: string, documentId: string) {
   return files.filter((meta) => ["summary", "quiz"].includes(meta.appProperties?.artifactKind || "") &&
     /^[0-9a-f-]{36}$/i.test(meta.appProperties?.artifactId || "")).sort((a, b) =>
     (a.appProperties?.completion === "partial" ? 1 : 0) - (b.appProperties?.completion === "partial" ? 1 : 0) ||
-    artifactOrder(b).localeCompare(artifactOrder(a)))
-    .map((meta) => ({ id: meta.appProperties?.artifactId || "", kind: meta.appProperties?.artifactKind || "",
-      completion: meta.appProperties?.completion === "partial" ? "partial" as const : "complete" as const,
-      sourceMd5: meta.appProperties?.sourceMd5 || "", createdAt: meta.modifiedTime || "", recordId: meta.id }))
+    artifactOrder(b).localeCompare(artifactOrder(a)) || (b.createdTime || "").localeCompare(a.createdTime || ""))
+    .map((meta) => {
+      const props = meta.appProperties;
+      const partial = props?.completion === "partial";
+      const resumable = partial && props.resumable !== "false" && /^[0-9a-f-]{36}$/i.test(props.operationId || "") &&
+        !files.some((candidate) => candidate.appProperties?.artifactKind === props.artifactKind &&
+          candidate.appProperties?.sourceMd5 === props.sourceMd5 &&
+          ((candidate.appProperties?.completion !== "partial" && artifactOrder(candidate) >= artifactOrder(meta)) ||
+            (candidate.appProperties?.operationId === props.operationId && candidate.appProperties?.resumable === "false" &&
+              (candidate.createdTime || "") > (meta.createdTime || ""))));
+      return { id: props?.artifactId || "", kind: props?.artifactKind || "",
+        completion: partial ? "partial" as const : "complete" as const,
+        sourceMd5: props?.sourceMd5 || "", createdAt: meta.modifiedTime || "", recordId: meta.id,
+        ...(resumable ? { resumeOperationId: props.operationId } : {}) };
+    })
     .filter((item) => /^[0-9a-f-]{36}$/i.test(item.id));
+}
+
+export async function publishedGeneration(accessToken: string,
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">): Promise<ArtifactRecord | null> {
+  if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) return null;
+  for (const key of [input.id, `${input.id}:complete`]) {
+    const id = artifactIdFor(key);
+    const meta = await findAppData(accessToken, `artifact-${id}.json`);
+    if (!meta || meta.appProperties?.kind !== "artifact" || meta.appProperties.completion === "partial" ||
+        meta.appProperties.documentId !== input.documentId || meta.appProperties.sourceMd5 !== input.sourceMd5) continue;
+    const artifact = await readAppData<ArtifactRecord>(accessToken, meta.id);
+    if (artifact.id === id && artifact.kind === input.kind && artifact.completion === "complete" &&
+        artifact.documentId === input.documentId && artifact.sourceMd5 === input.sourceMd5 &&
+        artifact.generation?.operationId === input.id) {
+      await getDocumentRecord(accessToken, input.documentId);
+      const file = await checkedPdf(accessToken, input.documentId);
+      if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF đã thay đổi. Mở lại tài liệu trước khi tạo học liệu.");
+      return artifact;
+    }
+  }
+  return null;
 }
 
 // Publication is the successful creation of an immutable accepted artifact. Reads
@@ -172,14 +215,16 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
 }
 
 export async function beginGeneration(subject: string, accessToken: string,
-  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">): Promise<GenerationOperation> {
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF đã thay đổi. Mở lại tài liệu trước khi tạo học liệu.");
   let meta = await findAppData(accessToken, `generation-${input.id}.json`);
   if (!meta) {
-    const record: GenerationOperation = { schema: 1, ...input, subject, startedAt: new Date().toISOString() };
+    if (requireExisting) throw new AppError(409, "Phiên này không còn bước xử lý để tiếp tục. Các học liệu đã lưu vẫn mở được.", "GENERATION_EXPIRED");
+    const { id, documentId, sourceMd5, kind } = input;
+    const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject, startedAt: new Date().toISOString() };
     meta = await createAppData(accessToken, `generation-${input.id}.json`, record,
       { kind: "generation", documentId: input.documentId, sourceMd5: input.sourceMd5, operationId: input.id });
   }

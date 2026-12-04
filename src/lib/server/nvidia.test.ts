@@ -47,11 +47,10 @@ describe("local long inference", () => {
     await vi.advanceTimersByTimeAsync(400_001);
     expect(await result).toBe('{"digest":"Tủy răng"}');
     expect(JSON.stringify(info.mock.calls)).not.toContain("PRIVATE_REASONING_SENTINEL");
-    expect(info.mock.calls[0][1]).toMatchObject({ outcome: "completed", elapsedMs: 400_000 });
+    expect(info.mock.calls.find(([name]) => name === "ai_provider")?.[1]).toMatchObject({ outcome: "completed", elapsedMs: 400_000 });
   });
 
   it.each([
-    [event({ content: "Partial answer" }, "length") + "data: [DONE]\n\n", "dùng hết dung lượng"],
     [event({ content: "Apparently finished" }, "stop"), "before a completed answer"],
     [event({ reasoning_content: "No final answer" }, "stop") + "data: [DONE]\n\n", "no final answer"],
   ])("does not checkpoint an incomplete stream %#", async (body, message) => {
@@ -65,10 +64,16 @@ describe("local long inference", () => {
 
   it("classifies output exhaustion separately from a retryable gateway failure", async () => {
     configure();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(event({ content: '{"targets":[' }, "length") + "data: [DONE]\n\n")));
-    await expect(callNvidia("Source", 8500, "medium", async () => {})).rejects.toMatchObject({
-      status: 422, code: "MODEL_OUTPUT_EXHAUSTED",
+    const fetch = vi.fn(async () => new Response(event({ content: '{"targets":[' }, "length") + "data: [DONE]\n\n"));
+    vi.stubGlobal("fetch", fetch);
+    const values = new Map<string, import("./generation-checkpoints").CheckpointValue>();
+    const store = { read: async (key: string) => values.get(key) || null,
+      write: async (key: string, value: import("./generation-checkpoints").CheckpointValue) => { values.set(key, value); } };
+    for (let index = 0; index < 2; index++) await expect(withGenerationCheckpoints(store,
+      () => callNvidia("Source", 8500, "medium", async () => {}))).rejects.toMatchObject({
+      status: 422, code: "MODEL_OUTPUT_EXHAUSTED", partialContent: '{"targets":[',
     });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -101,7 +106,7 @@ describe("local long inference", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(event({ content: "Complete answer" }, "stop") +
       `data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`)));
     expect(await callNvidia("Source", 8500, "low", async () => {})).toBe("Complete answer");
-    expect(info.mock.calls[0][1]).toMatchObject({ outcome: "completed", usage: { input: 123, output: 45, total: 168 } });
+    expect(info.mock.calls.find(([name]) => name === "ai_provider")?.[1]).toMatchObject({ outcome: "completed", usage: { input: 123, output: 45, total: 168 } });
   });
 
   it.each([undefined, null, "", "tool_calls"])("does not checkpoint a nonstream answer without exact stop (%s)", async (finish) => {

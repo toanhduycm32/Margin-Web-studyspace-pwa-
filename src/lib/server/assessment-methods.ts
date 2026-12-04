@@ -11,7 +11,7 @@ const methods = {
   },
   "clinical-discrimination": {
     source: "https://www.ahrq.gov/diagnostic-safety/resources/issue-briefs/probabilistic-thinking3.html",
-    text: "Đặt quyết định ở đúng thời điểm: nhận định trước xét nghiệm, diễn giải kết quả hoặc bước tiếp theo. Giữ dấu hiệu phân biệt và điều kiện làm thay đổi nhận định. Xét nghiệm điều chỉnh mức tin vào chẩn đoán trong bối cảnh. Khi dữ kiện chỉ đủ để chọn thông tin cần bổ sung, hỏi quyết định đó. Nhiễu là chẩn đoán cùng miền hoặc bước có thể đúng dưới điều kiện khác.",
+    text: "Xác định thời điểm của quyết định: nhận định ban đầu, diễn giải kết quả hoặc bước tiếp theo. Giữ dữ kiện có thể đổi nhận định. Ví dụ giả định: nếu hai tình huống cùng có dấu hiệu A nhưng chỉ phân biệt được nhờ B, một câu hợp lý hỏi dữ kiện cần bổ sung khi B còn thiếu. Ép chọn chẩn đoán chắc chắn trong tình huống đó làm câu thiếu căn cứ. Dùng các phương án nhiễu thuộc cùng loại quyết định.",
   },
   "endodontic-findings": {
     source: "https://www.aae.org/specialty/newsletter/endodontic-diagnosis/",

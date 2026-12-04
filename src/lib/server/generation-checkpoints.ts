@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { AppError } from "./errors";
+import { AppError, ModelOutputExhausted } from "./errors";
 
-export type CheckpointValue = { content: string; model?: string };
+export type CheckpointValue = { content: string; model?: string; exhausted?: true };
 export type CheckpointStore = {
   read(key: string): Promise<CheckpointValue | null>;
   write(key: string, value: CheckpointValue): Promise<void>;
@@ -91,6 +91,7 @@ export async function checkpointInference(identity: unknown, generate: () => Pro
     if (current) await current.store.write(key, value);
   }
   if (value.model) onModelUsed?.(value.model);
+  if (value.exhausted) throw new ModelOutputExhausted(value.content);
   return value.content;
 }
 

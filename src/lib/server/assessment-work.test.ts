@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { indexDocumentSource } from "../shared/document-source";
-import { constructAssessmentWork } from "./assessment-work";
+import { assessmentSource, constructAssessmentWork } from "./assessment-work";
+import { sourceEvidence } from "../shared/source-evidence";
 import { assessmentResearchRoute } from "./evidence";
 import { assessmentKnowledge, assessmentMethods } from "./assessment-methods";
 import { parseSemantic } from "./semantic-understanding";
@@ -45,4 +46,25 @@ it("selects professional methods and fixed public vocabulary from a verified cli
   expect(assessmentMethods(task).map((method) => method.id)).toContain("endodontic-findings");
   expect(assessmentWorkPrompt(task, section.title, [])).toContain("Phân riêng nhận định về tủy và quanh chóp.");
   expect(assessmentKnowledge(task)).toHaveLength(0);
+});
+
+it("projects dense briefs using their original E anchors and retains the cross-page premise", () => {
+  const parts = Array.from({ length: 18 }, (_, i) => `Mục ${i + 1} có điều kiện ${i + 1} và hệ quả đặc trưng trong tài liệu.`);
+  const tail = "Khâu kiểm tra bổ sung quyết định cách áp dụng điều kiện cuối cùng.";
+  const full = `Page 1\n${parts.join("\n\n")}\n\nPage 2\n${tail}`;
+  const records = parts.map((e, i) => ({ p: 1, e, k: `Mục ${i + 1}`, q: `Phân biệt hệ quả ${i + 1}`,
+    ...(i === 17 ? { s: [{ p: 2, e: tail }] } : {}) }));
+  const understanding = parseSemantic(JSON.stringify({ targets: records }), { ...inputs, text: full });
+  const briefs = constructAssessmentWork(full, understanding);
+  expect(briefs).toHaveLength(2);
+  const views = briefs.map((brief) => assessmentSource(brief));
+  expect(views[0].text).not.toContain(parts[17]);
+  expect(views[1].text).not.toContain(parts[0]);
+  expect(views[1].text).toContain(tail);
+  const anchors = sourceEvidence(briefs[0].source).anchors;
+  for (const anchor of anchors.filter((row) => !row.marker)) {
+    expect(views.some((view) => view.refs?.has(anchor.id))).toBe(true);
+    for (const view of views.filter((view) => view.refs?.has(anchor.id))) expect(view.text).toContain(`[${anchor.id}] ${anchor.anchorText}`);
+  }
+  expect(views.reduce((total, view) => total + view.text.length, 0)).toBeLessThan(sourceEvidence(full).text.length * 1.1);
 });

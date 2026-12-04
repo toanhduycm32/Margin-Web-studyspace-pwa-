@@ -124,6 +124,17 @@ describe("Drive artifact replacement", () => {
     const complete = await saveArtifact("A", next.data, next.operationId);
     expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([complete.id, old.id, partial.id]);
   });
+  it("upgrades an older full-range partial that used the complete operation ID", async () => {
+    const next = artifact("summary", 4);
+    const partial = await saveArtifact("A", { ...next.data, completion: "partial", coveredThroughPage: 2 }, next.operationId);
+    expect((await listArtifacts("A", next.data.documentId))[0].resumeOperationId).toBe(next.operationId);
+    const result = { ...next.data, completion: "complete" as const, payload: { text: "Đã bổ sung ý còn thiếu." } };
+    const complete = await saveArtifact("A", result, next.operationId);
+    expect(complete.id).not.toBe(partial.id);
+    expect(await saveArtifact("A", result, next.operationId)).toEqual(complete);
+    expect((await listArtifacts("A", complete.documentId)).map((item) => [item.id, item.resumeOperationId]))
+      .toEqual([[complete.id, undefined], [partial.id, undefined]]);
+  });
   it("allows a saved partial quiz to keep its own progress until a complete replacement arrives", async () => {
     const old = await save("A", "quiz", 1);
     const next = artifact("quiz", 2);

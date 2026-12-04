@@ -22,7 +22,8 @@ export function driveCheckpointStore(principal: { sub: string; accessToken: stri
       if (!record || typeof saved.signature !== "string" || !verifyMap(record, saved.signature) ||
           record.schema !== 1 || record.kind !== "generation-checkpoint" || record.subject !== principal.sub ||
           record.scope !== scopeHash || record.key !== key || typeof record.value?.content !== "string" ||
-          (record.value.model !== undefined && typeof record.value.model !== "string")) {
+          (record.value.model !== undefined && typeof record.value.model !== "string") ||
+          (record.value.exhausted !== undefined && record.value.exhausted !== true)) {
         throw new AppError(502, "Bước xử lý đã lưu không qua kiểm tra toàn vẹn.");
       }
       return record.value;

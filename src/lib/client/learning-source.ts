@@ -1,5 +1,5 @@
 import type { DocumentSection } from "../shared/types";
-import { readablePageText } from "../shared/source-context";
+import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
 
@@ -64,4 +64,29 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
   if (nextPage !== original.length + 1 || !coverage.length || coverage.length > MAX_CHUNKS)
     throw new Error("Tài liệu vượt phạm vi xử lý theo bài hiện tại.");
   return { coverage, groups };
+}
+
+export function summaryBoundaryContext(coverage: LearningSource[], index: number): BoundaryContext | undefined {
+  const current = coverage[index];
+  if (!current || current.excluded) return;
+  const first = (range: LearningSource) => range.text.split(/\n\n(?=Page \d+\n)/u, 1)[0];
+  const last = (range: LearningSource) => range.text.slice(range.text.lastIndexOf(`Page ${range.endPage}\n`));
+  const bridges = (left: string, right: string) => indexDocumentSource(`${left}\n\n${right}`)[1]?.blocks[0]?.continuesPrevious;
+  const context: BoundaryContext = {};
+  let remaining = MAX_SOURCE_WINDOW_CHARACTERS - current.text.length;
+  const before = coverage[index - 1];
+  if (before?.section.id === current.section.id) {
+    const page = last(before);
+    if (page.length + 2 <= remaining && bridges(page, first(current))) {
+      context.before = { page: before.endPage, text: page.slice(page.indexOf("\n") + 1) };
+      remaining -= page.length + 2;
+    }
+  }
+  const after = coverage[index + 1];
+  if (after?.section.id === current.section.id) {
+    const page = first(after);
+    if (page.length + 2 <= remaining && bridges(last(current), page))
+      context.after = { page: after.startPage, text: page.slice(page.indexOf("\n") + 1) };
+  }
+  return context.before || context.after ? context : undefined;
 }

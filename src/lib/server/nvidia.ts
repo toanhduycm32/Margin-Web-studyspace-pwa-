@@ -1,4 +1,4 @@
-import { AppError } from "./errors";
+import { AppError, ModelOutputExhausted } from "./errors";
 import { checkpointInference } from "./generation-checkpoints";
 import { aiExecutionPolicy, providerIdleError, type AiExecutionPolicy } from "./execution-policy";
 import { dispatchProvider, inferenceTrace, providerCooldownMs, providerFinished, providerStarted,
@@ -14,12 +14,7 @@ export function retryAfterMilliseconds(value: string | null, now = Date.now()): 
 }
 export type ReasoningEffort = "low" | "medium" | "high";
 class ProviderError extends AppError {}
-export class ModelOutputExhausted extends AppError {
-  constructor(public readonly partialContent: string) {
-    super(422, "NVIDIA đã dùng hết dung lượng trả lời cho bước này. Cần điều chỉnh nội dung yêu cầu trước khi thử lại.",
-      "MODEL_OUTPUT_EXHAUSTED");
-  }
-}
+export { ModelOutputExhausted } from "./errors";
 
 function checkCancellation(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
@@ -124,7 +119,9 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
   if (cooldown) throw new ProviderError(429,
     "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
     cooldown);
-  await reserveCall();
+  const quotaStarted = Date.now();
+  try { await reserveCall(); }
+  finally { console.info("ai_quota", { ...inferenceTrace(), elapsedMs: Date.now() - quotaStarted }); }
   return dispatchProvider(() => requestAdmittedModel(body, policy, key, signal), signal);
 }
 
@@ -221,6 +218,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
     clearTimeout(idleTimer);
     providerFinished();
     console.info("ai_provider", { ...inferenceTrace(), model, reasoningEffort: body.reasoning_effort, maxTokens: body.max_tokens,
+      promptCharacters: body.messages.reduce((total, message) => total + message.content.length, 0),
       outcome, startedAt: new Date(started).toISOString(), elapsedMs: Date.now() - started, usage,
       upstreamStatus, failureClass, observedInFlight,
       ...(upstreamStatus === 429 ? { retryAfter } : {}),
@@ -238,8 +236,11 @@ export async function callNvidia(prompt: string, maxTokens: number, reasoningEff
   // Hash the effective wire request, including system prompt, sampling and schema.
   // A model/control change must not silently replay a different experiment.
   return checkpointInference({ endpoint, request }, async () => {
-    const content = await requestModel(request, policy, reserveCall, signal);
-    return { content, model: selectedModel };
+    try { return { content: await requestModel(request, policy, reserveCall, signal), model: selectedModel }; }
+    catch (error) {
+      if (!(error instanceof ModelOutputExhausted)) throw error;
+      return { content: error.partialContent, model: selectedModel, exhausted: true };
+    }
   }, onModelUsed);
 }
 

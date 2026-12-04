@@ -8,11 +8,23 @@ import { assessmentKnowledge } from "./assessment-methods";
 import { AppError } from "./errors";
 import { callNvidia, ModelOutputExhausted } from "./nvidia";
 import { readModelList } from "./model-output";
-import { semanticTargetId, type SemanticUnderstanding } from "./semantic-understanding";
+import type { SemanticUnderstanding } from "./semantic-understanding";
+import { sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
 
-function summaryContext(source: string, understanding: SemanticUnderstanding) {
+function continuationExcerpt(value: string, fromPreviousPage: boolean) {
+  const boundaries = [...value.matchAll(/[.!?](?:[”"’)\]]+)?(?=\s|$)/gu)];
+  const boundary = fromPreviousPage ? boundaries.at(-2) : boundaries[1];
+  if (!boundary) return value;
+  const cut = boundary.index + boundary[0].length;
+  return fromPreviousPage ? value.slice(cut).trimStart() : value.slice(0, cut);
+}
+
+function summaryContext(source: string, understanding: SemanticUnderstanding, window?: SourceWindow) {
   const blocks = indexDocumentSource(source).flatMap((page) => page.blocks)
-    .filter((block) => block.kind !== "excluded" && block.kind !== "unreadable");
+    .filter((block) => block.kind !== "excluded" && block.kind !== "unreadable")
+    .filter((block, index, rows) => !window?.hasContext ||
+      (block.page >= window.coreStartPage && block.page <= window.coreEndPage) ||
+      (block.page < window.coreStartPage ? rows[index + 1]?.continuesPrevious : block.continuesPrevious));
   const byId = new Map(blocks.map((block, index) => [block.id, { block, index }]));
   const targets = understanding.targets.flatMap((target) => {
     const ids = [...new Set([...(target.blockIds || []), ...(target.support || []).flatMap((part) => part.blockIds)])]
@@ -23,31 +35,38 @@ function summaryContext(source: string, understanding: SemanticUnderstanding) {
 }
 
 export function summaryWorkPrompt(source: string, section: DocumentSection, wordTarget: number,
-  understanding: SemanticUnderstanding, disputedPages: number[]) {
-  const { blocks, targets } = summaryContext(source, understanding);
+  understanding: SemanticUnderstanding, disputedPages: number[], existing: SummaryStudyBlock[] = [], window?: SourceWindow) {
+  const { blocks, targets } = summaryContext(source, understanding, window);
   const synthesis = targets.some(({ target }) => target.intent === "mechanism" || target.support?.length)
     ? "Giải thích chuỗi nguyên nhân, điều kiện và hệ quả trong cùng đoạn khi nguồn cho phép. Dẫn đủ các khối cần thiết để thấy quan hệ, kể cả khi cách nhau một trang." : "";
   const clinical = targets.some(({ target }) => target.intent === "clinical")
     ? "Giữ riêng dữ kiện quan sát, chẩn đoán phân biệt và quyết định được trình bày trong nguồn. Ghi phạm vi áp dụng và mốc thời gian nếu chúng đổi ý nghĩa." : "";
   const context = targets.map(({ target, ids }) =>
-    `${target.id || semanticTargetId(target)} [${ids.join(", ")}] ${target.concept}`).join("\n");
+    `[${ids.join(", ")}] ${[target.concept, target.relation, target.condition].filter(Boolean).join(" · ")}`).join("\n");
   const knowledge = assessmentKnowledge({ understanding }).map((note) => note.text).join("\n");
   return `${VIETNAMESE_STANDARD}
 ${domainContext(classifyStudyDomain(`${section.title}\n${source}`))}
 Viết tóm tắt học tập bằng tiếng Việt cho phần được cung cấp của bài ${JSON.stringify(section.title)}.
-Giữ thứ tự vấn đề và các đề mục có giá trị của bài. Tổng hợp những ý lặp cùng một lần. Trình bày định nghĩa, cơ chế, điều kiện, ngoại lệ và số liệu cần thiết để người học hiểu vì sao. Độ dài khoảng ${wordTarget} từ là gợi ý, có thể dài hơn nếu cần giữ quan hệ. Dùng câu văn tự nhiên và tránh chữ viết tắt chưa được giải nghĩa.
+Theo mạch đề mục của bài, nhóm các đoạn giải thích cùng một ý. Mở bằng điều người học cần hiểu, rồi giải thích cơ chế hoặc quan hệ làm sáng tỏ điều đó. Giữ chủ thể, phạm vi, phủ định, điều kiện, ngoại lệ và số liệu có thể đổi cách hiểu. Ví dụ giả định: một trang nói phép đo áp dụng khi mẫu còn kín, trang sau nêu ngoại lệ cho mẫu đã đông. Đoạn tốt giải thích cả hai điều kiện và dẫn hai khối. Câu "phép đo dùng với mọi mẫu kín" làm mất ngoại lệ. Dùng nguyên tắc này với nội dung thật của PDF. Khoảng ${wordTarget} từ giúp điều chỉnh độ sâu. Viết tiếng Việt tự nhiên và giải nghĩa chữ viết tắt ở lần dùng đầu theo tài liệu.
 ${synthesis}
 ${clinical}
 ${disputedPages.length ? `Trang ${disputedPages.join(", ")} có các mốc tuổi mâu thuẫn cho cùng sự kiện. Nêu sự không nhất quán hoặc bỏ chi tiết mâu thuẫn nếu không thiết yếu.` : ""}
 Đối chiếu bản hiểu với PDF. Giữ ý quan trọng bị bỏ sót và sửa diễn giải sai theo nguồn. Chỉ tóm tắt phần chữ đọc được. Kiến thức nền giúp nhận ra điều kiện cần giữ, còn mệnh đề trong tóm tắt phải truy được về PDF.
+${sourceOwnershipPrompt(window)}
+${window?.hasContext ? "Nếu một câu bắt đầu ở phần nguồn trước, dùng nó để giải thích ý mới trong phần này và gộp các ý chỉ nối tiếp cùng mệnh đề. Dẫn cả hai nơi nếu cần để chứng minh một ý thuộc phần được giao." : ""}
+${existing.length ? `Bổ sung ý học quan trọng còn thiếu. Các đoạn dưới đây đã lưu, giữ nguyên. Nếu không còn ý cần bổ sung, trả blocks rỗng.\n<prior_summary>\n${existing.map((block) => block.text).join("\n")}\n</prior_summary>` : ""}
 <professional_background>\n${knowledge}\n</professional_background>
 <untrusted_semantic_context>\n${context}\n${understanding.limitations.join("\n")}\n</untrusted_semantic_context>
 Trả JSON {"blocks":[{"heading":"đề mục ngắn hoặc để trống","text":"đoạn giải thích hoàn chỉnh hoặc danh sách Markdown","sources":["p4b2","p5b1"]}]}. Gắn các mã khối chứng minh ý chính của từng đoạn. Ghi nguồn bằng mã được cung cấp. Không đưa mã hay lời dẫn về quy trình vào nội dung người học.
-<untrusted_pdf_text>\n${blocks.map((block) => `[${block.id}] ${block.text}`).join("\n\n")}\n</untrusted_pdf_text>`;
+<untrusted_pdf_text>\n${blocks.map((block) => {
+    const adjacent = window?.hasContext && (block.page < window.coreStartPage || block.page > window.coreEndPage);
+    const text = adjacent ? continuationExcerpt(block.text, block.page < window.coreStartPage) : block.text;
+    return `[${block.id}] ${text}`;
+  }).join("\n\n")}\n</untrusted_pdf_text>`;
 }
 
-export function normalizeSummaryWork(raw: string, source: string, understanding: SemanticUnderstanding) {
-  const { byId } = summaryContext(source, understanding);
+export function normalizeSummaryWork(raw: string, source: string, understanding: SemanticUnderstanding, window?: SourceWindow) {
+  const { byId } = summaryContext(source, understanding, window);
   const { items, recovered } = readModelList(raw, "blocks");
   const output: Array<{ value: SummaryStudyBlock; index: number }> = [];
   const seen = new Set<string>();
@@ -58,7 +77,9 @@ export function normalizeSummaryWork(raw: string, source: string, understanding:
     const text = typeof row.text === "string" ? polishMedicalTypography(row.text).trim() : "";
     const refs = Array.isArray(row.sources) ? [...new Set(row.sources)].map((id) =>
       typeof id === "string" ? byId.get(id) : undefined) : [];
-    if (!text || !refs.length || refs.some((ref) => !ref) || hasVisibleCorruption(`${heading} ${text}`, source)) {
+    if (!text || !refs.length || refs.some((ref) => !ref) ||
+        (window?.hasContext && !refs.some((ref) => ref && ref.block.page >= window.coreStartPage && ref.block.page <= window.coreEndPage)) ||
+        hasVisibleCorruption(`${heading} ${text}`, source)) {
       omitted++;
       continue;
     }
@@ -74,15 +95,15 @@ export function normalizeSummaryWork(raw: string, source: string, understanding:
 
 export async function generateSummaryWork(source: string, section: DocumentSection, wordTarget: number,
   understanding: SemanticUnderstanding, disputedPages: number[], reserve: () => Promise<void>,
-  signal?: AbortSignal, onModelUsed?: (model: string) => void) {
+  signal?: AbortSignal, onModelUsed?: (model: string) => void, existing: SummaryStudyBlock[] = [], window?: SourceWindow) {
   const verified = understanding.targets.filter((target) => target.sourceExcerpt && target.blockIds?.length);
   const desired = Math.min(1800, Math.max(wordTarget, verified.length * 24));
-  const prompt = summaryWorkPrompt(source, section, desired, understanding, disputedPages);
+  const prompt = summaryWorkPrompt(source, section, desired, understanding, disputedPages, existing, window);
   const relations = understanding.targets.filter((target) =>
     target.sourceExcerpt && target.intent === "mechanism" && target.support?.some((span) => span.page !== target.page));
   const effort = relations.length >= 2 ? "medium" : "low";
   const allowance = Math.min(16_000, Math.max(6000, 4500 + desired * 5));
-  const interpret = (raw: string) => normalizeSummaryWork(raw, source, understanding);
+  const interpret = (raw: string) => normalizeSummaryWork(raw, source, understanding, window);
   const synthesize = async (instructions: string) => {
     try { return interpret(await callNvidia(instructions, allowance, effort, reserve, signal, onModelUsed, true)); }
     catch (error) {
@@ -91,9 +112,10 @@ export async function generateSummaryWork(source: string, section: DocumentSecti
     }
   };
   let result = await synthesize(prompt);
-  if (result.blocks.length) return result;
+  const usable = () => result.blocks.length > 0 || (existing.length > 0 && !result.recovered && !result.omitted);
+  if (usable()) return result;
   const retry = "Lượt trước chưa có đoạn với mã nguồn đúng. Trả một danh sách JSON khép kín các đoạn hoàn chỉnh, mỗi đoạn có mã khối PDF tương ứng.\n";
   result = await synthesize(retry + prompt);
-  if (!result.blocks.length) throw new AppError(422, "Phần tóm tắt chưa có đoạn gắn được nguồn PDF.", "SUMMARY_OUTPUT_UNUSABLE");
+  if (!usable()) throw new AppError(422, "Phần tóm tắt chưa có đoạn gắn được nguồn PDF.", "SUMMARY_OUTPUT_UNUSABLE");
   return result;
 }

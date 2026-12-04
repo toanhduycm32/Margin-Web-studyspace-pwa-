@@ -144,5 +144,6 @@ describe("tenant-bound whole-PDF processing", () => {
     const artifact = vi.mocked(saveArtifact).mock.calls.at(-1)![1];
     expect((artifact.payload as { text: string }).text).toContain("quá ít chữ");
     expect(artifact.completion).toBe("partial");
+    expect(artifact.resumable).toBe(false);
   });
 });

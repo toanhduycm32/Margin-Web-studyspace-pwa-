@@ -1,4 +1,4 @@
-import type { QuizQuestionV2, ResponseType } from "../shared/types";
+import type { QuizQuestion, QuizQuestionV2, ResponseType } from "../shared/types";
 import { VIETNAMESE_STANDARD, VI_CALIBRATION, relevantKnowledgeRules } from "../shared/education";
 import { medicalAssessmentContext } from "../shared/medical-context";
 import { sourceEvidence } from "../shared/source-evidence";
@@ -14,13 +14,13 @@ import { understandingPrompt, type DocumentUnderstandingChunk } from "../shared/
 import { assessmentTaskReasoningEffort, assessmentWorkEffort } from "./assessment-reasoning";
 import { semanticTargetId, semanticTaskPrompt, sourceContainsExcerpt, sourceContainsExcerptOnPage, type SemanticUnderstanding } from "./semantic-understanding";
 import { hasVisibleCorruption, polishMedicalTypography } from "@/lib/shared/medical-typography";
-import type { AssessmentTask } from "./assessment-work";
+import { assessmentSource, type AssessmentTask } from "./assessment-work";
 import { assessmentKnowledge, assessmentMethods } from "./assessment-methods";
 import { readModelList } from "./model-output";
 
 type ModelItem = Record<string, unknown>;
 type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean;
-  outputExhausted?: boolean };
+  outputExhausted?: boolean; needsContext?: boolean; settled?: boolean; uncoveredTargets?: string[] };
 
 const prose = (value: unknown) => typeof value === "string" ? polishMedicalTypography(value)
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").trim() : "";
@@ -69,18 +69,20 @@ export async function generateModelSummary(source: string, title: string, target
   return normalizeModelSummary(raw);
 }
 
-function parseQuestions(raw: string): { items: unknown[]; recoveredStructure: boolean } {
-  const { items, recovered } = readModelList(raw, "questions");
-  if (items.length || !recovered) return { items, recoveredStructure: recovered };
+function parseQuestions(raw: string) {
+  const { items, recovered, needsContext } = readModelList(raw, "questions");
+  if (items.length || !recovered) return { items, recoveredStructure: recovered, needsContext };
   throw new AppError(422, "AI chưa trả được danh sách câu hỏi có cấu trúc lưu được.", "QUIZ_OUTPUT_UNUSABLE");
 }
 
-function sourceCitation(source: string, evidence: unknown, start: number, end: number, window?: SourceWindow) {
+function sourceCitation(source: string, evidence: unknown, start: number, end: number, window?: SourceWindow,
+  visibleRefs?: ReadonlySet<string>) {
   const refs = typeof evidence === "string" ? [...evidence.matchAll(/\bE([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
   const anchors = sourceEvidence(source).anchors;
   const selected = [...new Set(refs)].map((id) => anchors[id - 1]).filter((anchor) => anchor && !anchor.marker &&
     !/^\[(?:No extractable text|Excluded from learning input)/u.test(anchor.anchorText) &&
     anchor.text.trim().length >= 8 && (!window?.hasContext || ownsSourceSpan(window, anchor.start, anchor.end)));
+  if (visibleRefs && [...new Set(refs)].some((id) => !visibleRefs.has(`E${id}`))) return null;
   const first = selected[0];
   if (!first) return null;
   const placed = sourcePlacement(source, first.text, start, end, selected.map((anchor) => anchor.id).join(";"));
@@ -88,7 +90,8 @@ function sourceCitation(source: string, evidence: unknown, start: number, end: n
 }
 
 function normalizedQuestion(value: unknown, index: number, source: string, start: number, end: number,
-  window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding): QuizQuestionV2 | null {
+  window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding,
+  visibleRefs?: ReadonlySet<string>): QuizQuestionV2 | null {
   const item = record(value);
   if (!item) return null;
   const question = prose(item.question), explanation = prose(item.explanation);
@@ -103,7 +106,7 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
     prose(item.objective), prose(item.case)].join(" "), source)) return null;
   const keys = options.flatMap((option, id) => option?.correct === true ? [id] : []);
   if (options.some((option) => typeof option?.correct !== "boolean") || !keys.length || keys.length === options.length) return null;
-  const citation = sourceCitation(source, item.evidence, start, end, window);
+  const citation = sourceCitation(source, item.evidence, start, end, window, visibleRefs);
   if (!citation) return null;
   const researchIds = typeof item.research_evidence === "string"
     ? [...item.research_evidence.matchAll(/\bR([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
@@ -144,10 +147,8 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
         !existing.some((location) => page >= location.startPage && page <= location.endPage &&
           sourceContainsExcerpt(location.excerpt, excerpt)));
     if (context.length) {
-      result.sourceLocations = [...context.map(({ page, excerpt }) => ({ startPage: page, endPage: page, excerpt })), ...existing];
-      result.sourceExcerpt = context[0].excerpt;
-      result.startPage = Math.min(result.startPage, ...context.map(({ page }) => page));
-      result.endPage = Math.max(result.endPage, ...context.map(({ page }) => page));
+      result.sourceLocations = [...existing, ...context.map(({ page, excerpt }) =>
+        ({ startPage: page, endPage: page, excerpt, role: "related" as const }))];
     }
   }
   try { validateQuestionSize(result, index); } catch { return null; }
@@ -155,17 +156,19 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
 }
 
 export function normalizeModelQuestions(raw: string, source: string, start: number, end: number,
-  window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding): QuestionResult {
-  const { items, recoveredStructure } = parseQuestions(raw);
+  window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding,
+  visibleRefs?: ReadonlySet<string>): QuestionResult {
+  const { items, recoveredStructure, needsContext } = parseQuestions(raw);
   const questions: QuizQuestionV2[] = [], seen = new Set<string>();
+  let omitted = 0;
   for (const [index, item] of items.entries()) {
-    const normalized = normalizedQuestion(item, index, source, start, end, window, research, semantic);
-    if (!normalized) continue;
+    const normalized = normalizedQuestion(item, index, source, start, end, window, research, semantic, visibleRefs);
+    if (!normalized) { omitted++; continue; }
     const key = `${normalized.question.toLocaleLowerCase("vi")}\n${[...normalized.options].sort().join("|")}`;
     if (seen.has(key)) continue;
     seen.add(key); questions.push(normalized);
   }
-  return { questions, omitted: Math.max(0, items.length - questions.length), recoveredStructure };
+  return { questions, omitted, recoveredStructure, ...(needsContext ? { needsContext } : {}) };
 }
 
 export function modelQuizPrompt(source: string, title: string, target: number, window?: SourceWindow,
@@ -189,16 +192,16 @@ Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":tr
 Trước khi trả: với mỗi câu, kiểm tra lại rằng các phương án sai đều cùng loại và chỉ sai ở một quan hệ hoặc điều kiện có ý nghĩa; không lấp đủ lựa chọn bằng mệnh đề "chỉ/luôn/mọi" dễ đoán. Nếu câu nhiều đáp án chỉ có một nhiễu gần hợp lý, chuyển thành câu một đáp án tốt nhất hoặc chọn đích khác. Bằng chứng E phải chứa chính chi tiết quyết định của đáp án, không chỉ một câu mở chủ đề; khi lời giải nối hai mệnh đề ở hai dòng, dẫn cả hai mã E. Nếu không tìm thấy dòng chứng minh, đổi đích hoặc bỏ câu. Bỏ mảnh chữ vô nghĩa từ PDF hay bản hiểu tạm; giữ lại thuật ngữ có thể đọc và đối chiếu được với nguồn.`;
 }
 
-export function assessmentWorkPrompt(task: AssessmentTask, title: string, evidence: EvidenceSource[], target = task.suggestedQuestions): string {
+export function assessmentWorkPrompt(task: AssessmentTask, title: string, evidence: EvidenceSource[], target = task.suggestedQuestions,
+  existing: QuizQuestion[] = [], source = assessmentSource(task)): string {
   const methods = assessmentMethods(task);
   const knowledge = assessmentKnowledge(task);
-  const evidenceText = sourceEvidence(task.source).text;
   const brief = task.understanding.targets.map((row) =>
     `${row.id || semanticTargetId(row)} · trang ${row.page}${row.support?.length ? " và " +
-      row.support.map((span) => span.page).join(", ") : ""}: ${row.concept} → ${row.assess}`).join("\n");
+      row.support.map((span) => span.page).join(", ") : ""}: ${[row.concept, row.relation, row.condition].filter(Boolean).join(" · ")} → ${row.assess}`).join("\n");
   return `${VIETNAMESE_STANDARD}
 Soạn câu trắc nghiệm cho ${JSON.stringify(title)}, trang ${task.startPage}–${task.endPage}. Mức dự kiến khoảng ${target} câu giúp chọn độ dài phản hồi. Giữ các đích có ích, độc lập và đủ nguồn. Kiểm các đích với nguyên văn, sửa hoặc bổ sung một quan hệ quan trọng bị bỏ sót. Viết tiếng Việt rõ và giữ đúng điều kiện thay đổi khóa.
-Khi vài đích chỉ lặp cùng phép phân loại, dùng một câu buộc phân biệt các nhóm hoặc các điều kiện. Dùng phương án sai có thể được chọn vì nhầm một quan hệ thật trong bài. Bỏ nhiễu sai lộ do trộn các loại đối tượng hoặc thuật ngữ tự đặt. Nếu phải dùng chữ viết tắt, giải nghĩa theo phần có chữ rõ trong PDF. Nếu nguồn không giải nghĩa, chọn cách hỏi mà người học hiểu được.
+Gộp các đích cùng phép phân biệt. Nhiễu tốt là lựa chọn có vẻ hợp lý khi nhầm một điều kiện thật của bài. Ví dụ giả định: nguồn nêu phép đo khi mẫu còn kín. Hỏi điều kiện của phép đo và dùng các trạng thái mẫu làm phương án. Nhiễu "mẫu đã mở" kiểm nhầm điều kiện; nhiễu "dùng một dụng cụ khác" đổi tiêu chí và dễ loại. Viết lời giải chỉ ra dữ kiện đổi khóa. Đây là ví dụ phương pháp, dùng nội dung thật của PDF cho câu hỏi. Giải nghĩa chữ viết tắt theo nguồn hoặc diễn đạt bằng cụm từ rõ nghĩa.
 
 Phương pháp áp dụng:\n${methods.map((method) => method.text).join("\n")}
 ${knowledge.length ? "Kiến thức nền để nhận ra điều kiện thiếu. Đối chiếu đáp án với PDF:\n" +
@@ -206,40 +209,70 @@ ${knowledge.length ? "Kiến thức nền để nhận ra điều kiện thiếu
 ${task.mode === "clinical" ? "Dùng tình huống khi dữ kiện trước quyết định đủ phân biệt. Dùng chi tiết có nguồn, không chuyển khuyến cáo từ một ca hoặc biến ca thành quy luật. Nếu không đủ nguồn, hỏi lý thuyết hoặc mức kết luận còn cho phép." : "Ưu tiên hiểu, phân biệt và áp dụng trực tiếp nội dung trong phạm vi nguồn."}
 <untrusted_semantic_context>\n${brief}\n${task.understanding.limitations.join("\n")}\n</untrusted_semantic_context>
 ${evidence.length ? evidencePrompt(evidence) : ""}
+${existing.length ? `Bổ sung các đích độc lập còn thiếu. Giữ nguyên các câu đã lưu dưới đây. Nếu các đích còn lại đều trùng hoặc thiếu tiền đề, trả danh sách questions rỗng.\n<prior_quiz>\n${existing.map((question) => question.question).join("\n")}\n</prior_quiz>` : ""}
 Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E7","target":"st-...","demand":"understand"}]}.
 Mỗi phương án có một lý do ngắn và lời giải giữ quan hệ quyết định. Dẫn mã E của mọi tiền đề cần để xác nhận khóa. Dùng mã target đã giao nếu đích vẫn đúng, hoặc tên ngắn nếu đã sửa hay phát hiện đích khác. Các trường case, research_evidence và method_evidence chỉ cần khi thực sự dùng tình huống hay nguồn R; ghi mã R vai trò tương ứng.
-<untrusted_pdf_text>\n${evidenceText}\n</untrusted_pdf_text>`;
+${source.refs ? "Đây là các đoạn đã chọn với mã E gốc có thể không liên tiếp. Khi một đích quan trọng thiếu đoạn quyết định, thêm needs_context: true ở cấp đối tượng JSON. Có thể trả kèm các câu đã đủ nguồn." : ""}
+<untrusted_pdf_text>\n${source.text}\n</untrusted_pdf_text>`;
 }
 
 export async function generateModelQuestions(source: string, title: string, target: number, start: number, end: number,
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk,
-  semantic?: SemanticUnderstanding, work?: AssessmentTask): Promise<QuestionResult> {
-  const prompt = work ? assessmentWorkPrompt(work, title, evidence) :
+  semantic?: SemanticUnderstanding, work?: AssessmentTask, existing: QuizQuestion[] = []): Promise<QuestionResult> {
+  const view = work ? assessmentSource(work) : undefined;
+  const prompt = work ? assessmentWorkPrompt(work, title, evidence, target, existing, view!) :
     modelQuizPrompt(source, title, target, window, evidence, understanding, semantic);
   const effort = work ? assessmentWorkEffort(work, evidence) : assessmentTaskReasoningEffort(source, evidence);
   const allowance = work ? Math.min(24_000, Math.max(10_000, 7_500 + target * 780)) : 16_384;
+  const interpret = (raw: string, refs?: ReadonlySet<string>) => normalizeModelQuestions(raw, source, start, end, window, evidence, semantic, refs);
+  const assess = (result: QuestionResult): QuestionResult => {
+    if (!work) return result;
+    const covered = new Set([...existing, ...result.questions].flatMap((item) => "objectiveId" in item && item.objectiveId ? [item.objectiveId] : []));
+    const uncoveredTargets = work.understanding.targets.map((row) => row.id || semanticTargetId(row)).filter((id) => !covered.has(id));
+    return { ...result, uncoveredTargets, settled: existing.length > 0 && !result.questions.length &&
+      !result.omitted && !result.recoveredStructure && !result.needsContext };
+  };
   let raw: string;
   try { raw = await callNvidia(prompt, allowance, effort, reserve, signal, onModelUsed, true); }
   catch (error) {
     if (!(error instanceof ModelOutputExhausted) || !error.partialContent) throw error;
     // Each recovered question still passes source-citation, answer-key and
     // option checks. The segment remains visibly partial in the saved map.
-    const partial = normalizeModelQuestions(error.partialContent, source, start, end, window, evidence, semantic);
+    const partial = interpret(error.partialContent, view?.refs);
     if (!partial.questions.length) throw error;
-    return { ...partial, recoveredStructure: true, outputExhausted: true };
+    return assess({ ...partial, recoveredStructure: true, outputExhausted: true });
   }
   try {
-    const first = normalizeModelQuestions(raw, source, start, end, window, evidence, semantic);
-    if (first.questions.length) return first;
+    const first = interpret(raw, view?.refs);
+    if (work && view?.refs && first.needsContext) {
+      const expanded = assessmentWorkPrompt(work, title, evidence, target, [...existing, ...first.questions], assessmentSource(work, true));
+      const join = (extra: QuestionResult) => assess({ ...extra,
+        questions: [...first.questions, ...extra.questions.map((question) => ({ ...question, id: `expanded-${question.id}` }))] });
+      try {
+        return join(interpret(await callNvidia(expanded, allowance, effort, reserve, signal, onModelUsed, true)));
+      } catch (error) {
+        if (error instanceof ModelOutputExhausted && error.partialContent) {
+          try { return join({ ...interpret(error.partialContent), recoveredStructure: true, outputExhausted: true }); }
+          catch (parseError) {
+            if (!(parseError instanceof AppError) || parseError.code !== "QUIZ_OUTPUT_UNUSABLE") throw parseError;
+          }
+        }
+        if (!first.questions.length || !(error instanceof AppError) ||
+            !["QUIZ_OUTPUT_UNUSABLE", "MODEL_OUTPUT_EXHAUSTED"].includes(error.code || "")) throw error;
+        return assess({ ...first, recoveredStructure: true });
+      }
+    }
+    const assessed = assess(first);
+    if (assessed.questions.length || assessed.settled) return assessed;
   }
   catch (error) {
     if (!(error instanceof AppError) || error.code !== "QUIZ_OUTPUT_UNUSABLE") throw error;
   }
   const compact = `Lượt trước không có câu hỏi đọc được. Tạo lại một nhóm ngắn, chỉ trả JSON hợp lệ; đóng đủ ngoặc và dừng sau các câu chắc chắn có dẫn chứng.\n${work ?
-    assessmentWorkPrompt(work, title, evidence, Math.min(target, 5)) : modelQuizPrompt(source, title,
+    assessmentWorkPrompt(work, title, evidence, Math.min(target, 5), existing, assessmentSource(work, true)) : modelQuizPrompt(source, title,
       Math.min(target, 3), window, evidence, understanding, semantic)}`;
   const retried = await callNvidia(compact, 12000, effort === "high" ? "medium" : effort,
     reserve, signal, onModelUsed, true);
-  return normalizeModelQuestions(retried, source, start, end, window, evidence, semantic);
+  return assess(interpret(retried));
 }

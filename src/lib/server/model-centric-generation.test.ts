@@ -47,7 +47,8 @@ it("links a question to an observed semantic target only when its quote is in th
     target: semanticTargetId(target) }] });
   const linked = normalizeModelQuestions(raw, source, 1, 1, undefined, [], semantic).questions[0];
   expect(linked).toMatchObject({ objectiveId: semanticTargetId(target), knowledgeTarget: target.concept });
-  expect(linked.sourceLocations?.[0].excerpt).toBe(target.sourceExcerpt);
+  expect(linked.sourceLocations?.[0]).toMatchObject({ excerpt: "Tủy chứa mạch máu và thần kinh." });
+  expect(linked.sourceLocations?.[1]).toMatchObject({ excerpt: target.sourceExcerpt, role: "related" });
   expect(linked.sourceLocations).toHaveLength(2);
   expect(normalizeModelQuestions(raw, source, 1, 1, undefined, [], { ...semantic,
     targets: [{ ...target, sourceExcerpt: "Một câu không có trong PDF" }] }).questions[0].objectiveId)

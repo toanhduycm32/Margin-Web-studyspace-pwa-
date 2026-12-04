@@ -51,7 +51,7 @@ export type QuizQuestionV2 = {
   knowledgeTarget?: string;
   assessmentObjective?: string;
   clinicalCase?: string;
-  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean }>;
+  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related" }>;
   grounding?: "pdf" | "clinical_research";
   externalSources?: EvidenceReference[];
   assessmentMethodSources?: EvidenceReference[];
@@ -108,6 +108,7 @@ export type ArtifactRecord = {
   assessedObjectiveIds?: string[];
   planningLimitations?: string[];
   completion?: "complete" | "partial";
+  resumable?: boolean;
   coveredThroughPage?: number;
   plannedChunkCount?: number;
   requestedQuestionCount?: number;
@@ -163,6 +164,8 @@ export type MapRecord = {
   objectives?: LearningObjective[];
   planningLimitations?: string[];
   segmentStatus?: "complete" | "partial";
+  retryWork?: string[];
+  segmentRetry?: { revision: number; requestId: string };
   duplicateRepair?: { round: number; planHash: string; baseSignature: string };
   questionReviewRevision?: string;
   reviewBaseSignature?: string;

@@ -35,7 +35,7 @@ export function assessmentWorkEffort(task: AssessmentTask, evidence: EvidenceSou
   const multiPage = task.understanding.targets.some((target) =>
     (target.intent === "mechanism" || target.intent === "clinical" || (target.support?.length || 0) >= 2) &&
     target.support?.some((span) => span.page !== target.page));
-  const appliedEvidence = evidence.some((reference) =>
-    reference.kind === "case_report" || reference.kind === "research_abstract");
-  return multiPage || (task.mode === "clinical" && appliedEvidence) ? "medium" : "low";
+  const supportedComparison = task.mode === "clinical" && task.understanding.targets.some((target) =>
+    target.intent === "clinical" && target.condition && target.support?.length) && evidence.some((reference) => reference.kind === "case_report");
+  return multiPage || supportedComparison ? "medium" : "low";
 }

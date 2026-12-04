@@ -276,7 +276,15 @@ export function assessmentResearchRoute(target: import("./semantic-understanding
 }
 
 export async function retrieveOpportunityEvidence(targets: import("./semantic-understanding").SemanticTarget[]) {
-  const route = targets.map(assessmentResearchRoute).find(Boolean);
+  const opportunities = targets.flatMap((target) => {
+    const route = assessmentResearchRoute(target);
+    if (!route) return [];
+    const anchored = [target.sourceExcerpt, ...(target.support || []).map((span) => span.excerpt)].join(" ");
+    const coverage = route.terms.filter((term) => term.test(anchored)).length;
+    return [{ route, coverage, hasCondition: !!target.condition }];
+  });
+  const route = opportunities.sort((a, b) => b.coverage - a.coverage || Number(b.hasCondition) - Number(a.hasCondition) ||
+    a.route.query.localeCompare(b.route.query))[0]?.route;
   if (!route) return [];
   const key = route.query;
   let cached = publicResearch.get(key);

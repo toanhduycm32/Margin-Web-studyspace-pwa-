@@ -1,14 +1,15 @@
 // Each complete object is still validated by its consumer. Salvage completed
 // siblings when a streamed structured answer ends before closing its list.
 export function readModelList(raw: string, key: "questions" | "blocks"): {
-  items: unknown[]; recovered: boolean;
+  items: unknown[]; recovered: boolean; needsContext?: boolean;
 } {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```\s*$/u, "");
   for (const candidate of [cleaned, cleaned.slice(cleaned.indexOf("{"), cleaned.lastIndexOf("}") + 1)]) {
     try {
       const value: unknown = JSON.parse(candidate);
       const items = Array.isArray(value) ? value : value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
-      if (Array.isArray(items)) return { items, recovered: false };
+      if (Array.isArray(items)) return { items, recovered: false,
+        ...(value && typeof value === "object" && (value as Record<string, unknown>).needs_context === true ? { needsContext: true } : {}) };
     } catch { /* Try the next representation. */ }
   }
   const marker = new RegExp(`"${key}"\\s*:\\s*\\[`, "u").exec(cleaned);

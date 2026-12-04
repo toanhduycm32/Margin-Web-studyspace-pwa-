@@ -1,4 +1,5 @@
 export type SourceBlock = { id: string; page: number; ordinal: number; text: string;
+  firstLine: number; lastLine: number;
   kind: "heading" | "list" | "caption" | "table_text" | "prose" | "excluded" | "unreadable";
   continuesPrevious: boolean };
 export type SourcePage = { page: number; text: string; blocks: SourceBlock[] };
@@ -8,21 +9,27 @@ export type SourcePage = { page: number; text: string; blocks: SourceBlock[] };
 export function indexDocumentSource(source: string): SourcePage[] {
   const markers = [...source.matchAll(/^Page (\d+)\n/gm)];
   let previous: SourceBlock | undefined;
+  let pageLine = source.slice(0, markers[0]?.index ?? 0).split("\n").length - 1;
   return markers.map((marker, index) => {
     const page = Number(marker[1]);
-    const text = source.slice(marker.index + marker[0].length, markers[index + 1]?.index).trim();
+    const rawText = source.slice(marker.index + marker[0].length, markers[index + 1]?.index);
+    const lines = rawText.split("\n");
+    const firstPageLine = pageLine + 1;
+    pageLine += lines.length;
     const blocks: SourceBlock[] = [];
     let prose: string[] = [];
-    const add = (value: string, kind: SourceBlock["kind"]) => {
+    let proseStart = 0;
+    const add = (value: string, kind: SourceBlock["kind"], firstLine: number, lastLine = firstLine) => {
       const ordinal = blocks.length + 1;
-      const block: SourceBlock = { id: `p${page}b${ordinal}`, page, ordinal, text: value, kind,
+      const block: SourceBlock = { id: `p${page}b${ordinal}`, page, ordinal, text: value, kind, firstLine, lastLine,
         continuesPrevious: kind === "prose" && ordinal === 1 && previous?.page === page - 1 &&
           previous.kind === "prose" && !/[.!?:;。]\s*$/u.test(previous.text) && /^\p{Ll}/u.test(value) };
       blocks.push(block);
       previous = block;
     };
-    const flush = () => { if (prose.length) { add(prose.join("\n"), "prose"); prose = []; } };
-    for (const raw of text.split("\n")) {
+    const flush = () => { if (prose.length) { add(prose.join("\n"), "prose", proseStart, proseStart + prose.length - 1); prose = []; } };
+    for (const [row, raw] of lines.entries()) {
+      const lineIndex = firstPageLine + row;
       const line = raw.trim();
       if (!line) { flush(); continue; }
       const kind = /^\[Excluded from learning input/iu.test(line) ? "excluded" :
@@ -32,11 +39,11 @@ export function indexDocumentSource(source: string): SourcePage[] {
         (/^(?:chương|bài|phần|chapter)\s+\d/iu.test(line) || /^\d+(?:\.\d+)+\.?\s+\p{Lu}/u.test(line)) &&
           line.length <= 120 && !/[.!?]$/u.test(line) ? "heading" :
         /^(?:[-•–]|\d+[.)]|[a-z][.)])\s+/iu.test(line) ? "list" : "prose";
-      if (kind !== "prose") { flush(); add(line, kind); }
-      else prose.push(line);
+      if (kind !== "prose") { flush(); add(line, kind, lineIndex); }
+      else { if (!prose.length) proseStart = lineIndex; prose.push(line); }
     }
     flush();
-    return { page, text, blocks };
+    return { page, text: rawText.trim(), blocks };
   });
 }
 
