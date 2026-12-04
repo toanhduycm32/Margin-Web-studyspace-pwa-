@@ -4,7 +4,7 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractTextPages, partitionSectionPages } from "./extract";
 import { documentSections, sectionLearningText } from "./structure";
 import { conflictingAgeLines } from "../server/source-conflicts";
-import { assessmentSource } from "./assessment-source";
+import { learningSource } from "./learning-source";
 import { indexDocumentSource } from "../shared/document-source";
 
 describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry textbook", () => {
@@ -28,7 +28,7 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
       expect(learningPages.slice(0, 8).every((page) => !page.text)).toBe(true);
       const disputedAges = chunks.flatMap((chunk) => conflictingAgeLines(chunk.text));
       expect(disputedAges).toHaveLength(2);
-      const plan = assessmentSource(pages, learningPages, sections);
+      const plan = learningSource(pages, learningPages, sections);
       const coverage = plan.coverage;
       expect(coverage.flatMap((range) => indexDocumentSource(range.text).map((page) => page.page)))
         .toEqual(Array.from({ length: 222 }, (_, index) => index + 1));

@@ -16,6 +16,7 @@ import { semanticTargetId, semanticTaskPrompt, sourceContainsExcerpt, sourceCont
 import { hasVisibleCorruption, polishMedicalTypography } from "@/lib/shared/medical-typography";
 import type { AssessmentTask } from "./assessment-work";
 import { assessmentKnowledge, assessmentMethods } from "./assessment-methods";
+import { readModelList } from "./model-output";
 
 type ModelItem = Record<string, unknown>;
 type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean;
@@ -69,36 +70,8 @@ export async function generateModelSummary(source: string, title: string, target
 }
 
 function parseQuestions(raw: string): { items: unknown[]; recoveredStructure: boolean } {
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```\s*$/u, "");
-  for (const candidate of [cleaned, cleaned.slice(cleaned.indexOf("{"), cleaned.lastIndexOf("}") + 1)]) {
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      const items = Array.isArray(parsed) ? parsed : record(parsed)?.questions;
-      if (Array.isArray(items)) return { items, recoveredStructure: false };
-    } catch { /* A short wrapper around JSON is tolerated. */ }
-  }
-  // If the enclosing JSON was cut off, retain individually complete question
-  // objects. Each still passes the normal citation and answer-key checks below.
-  const marker = /"questions"\s*:\s*\[/u.exec(cleaned);
-  const arrayStart = marker ? marker.index + marker[0].length : cleaned.startsWith("[") ? 1 : -1;
-  if (arrayStart >= 0) {
-    const items: unknown[] = [];
-    let start = -1, depth = 0, quoted = false, escaped = false;
-    for (let index = arrayStart; index < cleaned.length && items.length < 40; index++) {
-      const character = cleaned[index];
-      if (quoted) {
-        if (escaped) escaped = false;
-        else if (character === "\\") escaped = true;
-        else if (character === '"') quoted = false;
-      } else if (character === '"') quoted = true;
-      else if (character === "{") { if (depth++ === 0) start = index; }
-      else if (character === "}" && depth > 0 && --depth === 0 && start >= 0) {
-        try { items.push(JSON.parse(cleaned.slice(start, index + 1))); } catch { /* Keep valid siblings. */ }
-        start = -1;
-      }
-    }
-    if (items.length) return { items, recoveredStructure: true };
-  }
+  const { items, recovered } = readModelList(raw, "questions");
+  if (items.length || !recovered) return { items, recoveredStructure: recovered };
   throw new AppError(422, "AI chưa trả được danh sách câu hỏi có cấu trúc lưu được.", "QUIZ_OUTPUT_UNUSABLE");
 }
 

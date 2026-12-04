@@ -3,10 +3,13 @@ import type { ArtifactRecord } from "../shared/types";
 import type { AppDataMeta } from "./google";
 
 const drive = vi.hoisted(() => ({ files: new Map<string, Array<{ meta: AppDataMeta; value: unknown }>>(),
-  failCreate: false, failDelete: false, failList: false, sequence: 0 }));
+  failCreate: false, failDelete: false, failList: false, failRead: false, sequence: 0 }));
 vi.mock("./google", () => ({
   findAppData: async (token: string, name: string) => drive.files.get(token)?.find((file) => file.meta.name === name)?.meta || null,
-  readAppData: async (token: string, id: string) => drive.files.get(token)?.find((file) => file.meta.id === id)?.value,
+  readAppData: async (token: string, id: string) => {
+    if (drive.failRead) throw new Error("Readback unavailable");
+    return JSON.parse(JSON.stringify(drive.files.get(token)?.find((file) => file.meta.id === id)?.value ?? null));
+  },
   listAppData: async (token: string, query: Record<string, unknown>) => {
     if (drive.failList) throw new Error("Drive temporarily unavailable");
     return { files: (drive.files.get(token) || []).filter(({ meta }) =>
@@ -27,7 +30,8 @@ vi.mock("./google", () => ({
 }));
 import { listArtifacts, saveArtifact, saveAttempt } from "./store";
 
-beforeEach(() => { drive.files.clear(); drive.failCreate = false; drive.failDelete = false; drive.failList = false; drive.sequence = 0; });
+beforeEach(() => { drive.files.clear(); drive.failCreate = false; drive.failDelete = false;
+  drive.failList = false; drive.failRead = false; drive.sequence = 0; });
 function artifact(kind: "summary" | "quiz", number: number, documentId = "document12345678") {
   const operationId = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
   return { operationId, data: { schema: 2, documentId, sourceMd5: "a".repeat(32), kind, ruleVersion: "test",
@@ -41,6 +45,14 @@ const save = (token: string, kind: "summary" | "quiz", number: number, documentI
 };
 
 describe("Drive artifact replacement", () => {
+  it("confirms the existing artifact after a lost readback without publishing a second copy", async () => {
+    drive.failRead = true;
+    await expect(save("A", "summary", 1)).rejects.toThrow("Readback unavailable");
+    const written = drive.files.get("A")![0].value as ArtifactRecord;
+    drive.failRead = false;
+    await expect(save("A", "summary", 1)).resolves.toMatchObject({ id: written.id, payload: written.payload });
+    expect(drive.files.get("A")).toHaveLength(1);
+  });
   it("keeps the current resource when the replacement write fails", async () => {
     const old = await save("A", "summary", 1);
     drive.failCreate = true;

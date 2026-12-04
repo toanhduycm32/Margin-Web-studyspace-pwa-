@@ -1,6 +1,14 @@
 # Architecture and operating limits
 
-## Assessment constructed from document understanding — 4 December 2026
+## Shared document intelligence for both learning resources — 4 December 2026
+
+The reader extracts a PDF once per open revision. Its source plan serves summary and quiz. Coverage ranges follow lessons and can keep an obvious sentence continuation intact. Each range produces a signed understanding with relationships and exact source anchors. An authorized learning operation can reuse matching understanding still in the same process's short-lived cache. Each operation receives its own Drive record for durable continuation.
+
+Summary synthesis explains concepts, mechanisms, conditions and exceptions using the source and its prepared understanding. Paragraphs store source block IDs separately from prose. Finalization joins accepted blocks in lesson order and folds exact duplicates. Readers can follow the paragraph's verified page links in the PDF. Older summaries continue to render from their original text.
+
+Both actions use one request and cancellation policy, dependency-aware scheduling, and the same signed coverage and Drive publication checks. Unreadable pages within instruction keep the result partial. Drive readback confirms the artifact before the server reports success. See [the Fable and Codex system audit](SYSTEM_REFINEMENT_REPORT.md).
+
+## Previous assessment development from document understanding — 4 December 2026
 
 The reader preserves page order and lesson boundaries and supplies PDF.js text directly to quiz source windows. Headings, lists, captions, table labels, and prose continuations have stable block addresses within the source revision. The system tracks source pages with missing text separately from pages excluded by the learning policy.
 

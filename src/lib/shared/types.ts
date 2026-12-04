@@ -111,7 +111,7 @@ export type ArtifactRecord = {
   coveredThroughPage?: number;
   plannedChunkCount?: number;
   requestedQuestionCount?: number;
-  payload: { text: string } | { questions: QuizQuestion[] };
+  payload: { text: string; studySections?: SummaryStudySection[] } | { questions: QuizQuestion[] };
 };
 
 export type AttemptRecord = {
@@ -127,6 +127,7 @@ export type AttemptRecord = {
 
 export type MapRecord = {
   assessmentWorkVersion?: string;
+  summaryWorkVersion?: string;
   schema: 2 | 3;
   subject: string;
   kind: "summary" | "quiz";
@@ -149,6 +150,7 @@ export type MapRecord = {
   plannedFormats?: ResponseType[];
   plannedFamilies?: string[];
   digest?: string;
+  summaryBlocks?: SummaryStudyBlock[];
   summarySelections?: SummarySelectionBlock[];
   summaryReviewRevision?: string;
   summaryReviewBaseSignature?: string;
@@ -164,6 +166,17 @@ export type MapRecord = {
   duplicateRepair?: { round: number; planHash: string; baseSignature: string };
   questionReviewRevision?: string;
   reviewBaseSignature?: string;
+};
+
+export type SummaryStudyBlock = {
+  heading?: string;
+  text: string;
+  sources: Array<{ page: number; blockId: string }>;
+};
+
+export type SummaryStudySection = {
+  sectionId: string;
+  blocks: SummaryStudyBlock[];
 };
 
 export type SummarySelectionBlock = {
@@ -184,7 +197,7 @@ export type DriveFile = {
   modifiedTime?: string;
   capabilities?: { canDownload?: boolean };
 };
-export type ChunkProgress = { pending: true; completedQuestions: number; totalQuestions: number; stage?: string };
+export type ChunkProgress = { pending: true; stage: string };
 export type ChunkResult = SignedMap | ChunkProgress;
 export type QuizRepair = { round: number; chunkIndexes: number[] };
 export type FinalizeResult = { artifact: ArtifactRecord } | { repair: QuizRepair };

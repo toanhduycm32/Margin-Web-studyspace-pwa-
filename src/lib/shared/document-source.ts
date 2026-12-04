@@ -45,16 +45,17 @@ export const normalizeSourceQuote = (text: string) => text.normalize("NFC").repl
 export function locateSourceQuote(pages: SourcePage[], page: number, excerpt: string): string[] {
   const row = pages.find((item) => item.page === page);
   const normalized = normalizeSourceQuote(excerpt);
-  if (!normalized || !row || !normalizeSourceQuote(row.text).includes(normalized)) return [];
-  const direct = row.blocks.find((block) => normalizeSourceQuote(block.text).includes(normalized));
-  if (direct) return [direct.id];
-  // A verified excerpt may span a heading, line or paragraph boundary.
-  for (let first = 0; first < row.blocks.length; first++) {
-    for (let last = first + 1; last < Math.min(row.blocks.length, first + 5); last++) {
-      const range = row.blocks.slice(first, last + 1);
-      if (normalizeSourceQuote(range.map((item) => item.text).join(" ")).includes(normalized))
-        return range.map((item) => item.id);
-    }
-  }
-  return row.blocks.map((block) => block.id);
+  if (!normalized || !row) return [];
+  let offset = 0;
+  const parts = row.blocks.map((block) => {
+    const text = normalizeSourceQuote(block.text);
+    const part = { block, text, start: offset, end: offset + text.length };
+    offset = part.end + 1;
+    return part;
+  });
+  const start = parts.map(({ text }) => text).join(" ").indexOf(normalized);
+  if (start < 0) return [];
+  const owners = parts.filter((part) => part.start < start + normalized.length && part.end > start);
+  return owners.some(({ block }) => block.kind === "excluded" || block.kind === "unreadable")
+    ? [] : owners.map(({ block }) => block.id);
 }

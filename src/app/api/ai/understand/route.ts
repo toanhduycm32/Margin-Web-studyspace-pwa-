@@ -13,7 +13,10 @@ export async function POST(request: Request) {
   return withSession(request, async (session) => {
     const body = await readJsonBody<Parameters<typeof prepareSemantic>[1]>(request, MAX_CHUNK_REQUEST_BYTES);
     if (!body) throw new AppError(400, "Yêu cầu hiểu tài liệu không hợp lệ.");
-    try { return Response.json(await prepareSemantic(session, body, aiRouteSignal(request.signal))); }
+    try {
+      const { ref, reused } = await prepareSemantic(session, body, aiRouteSignal(request.signal));
+      return Response.json({ ref, reused });
+    }
     catch (error) { logAiFailure("understand", session.sub, body.operationId, error); throw error; }
   });
 }

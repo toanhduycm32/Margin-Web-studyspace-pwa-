@@ -1,6 +1,12 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
-## System development decision — 4 December 2026
+## Shared document understanding decision — 4 December 2026
+
+The owner clarified that this system development applies to summaries and assessment together. Both learning actions use the same ordered source, signed document understanding and operation recovery. Each output has its own relationship to that understanding. Summary synthesis explains the source's concepts, mechanisms, conditions and exceptions in lesson order. Assessment creates decisions the learner can practice and score. A summary remains a separate resource and quiz generation can use the PDF without waiting for a summary.
+
+Transfer from the Fable and Codex research is reviewed against actual code and existing evidence. This update uses source inspection and offline checks of changed contracts. Existing provider trials remain historical.
+
+## Previous system development decision — 4 December 2026
 
 The accepted outcome is useful, source-faithful Vietnamese learning material across the substantive document at practical latency. The approximately 20-minute representative-book objective is a measurement target. Evaluating it requires matched educational quality, provider workload and utilization, then a separately authorized full-book run.
 

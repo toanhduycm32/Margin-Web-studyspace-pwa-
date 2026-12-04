@@ -3,7 +3,7 @@ import { readablePageText } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
 
-type AssessmentSource = {
+type LearningSource = {
   section: DocumentSection;
   startPage: number;
   endPage: number;
@@ -13,16 +13,18 @@ type AssessmentSource = {
   groupIndex: number | null;
 };
 const SOURCE_BUDGET = 14_000;
+const CONTINUATION_BUDGET = 18_000;
 
 // This layer groups original pages directly by lesson and source capacity.
-// No assessment count, type or inference task is chosen here.
-export function assessmentSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[]) {
-  const coverage: AssessmentSource[] = [], groups: AssessmentSource[] = [];
+// Both learning actions use the same windows. Each writer chooses its work
+// after the server prepares an understanding of the source.
+export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[]) {
+  const coverage: LearningSource[] = [], groups: LearningSource[] = [];
   let nextPage = 1;
   for (const section of sections) {
     if (section.startPage !== nextPage || section.endPage > original.length || section.endPage < nextPage)
       throw new Error("Cấu trúc bài học không bao phủ liên tục các trang PDF.");
-    let current: AssessmentSource | undefined;
+    let current: LearningSource | undefined;
     let readable = 0;
     const flush = () => {
       if (!current) return;
@@ -44,7 +46,13 @@ export function assessmentSource(original: TextPage[], learning: TextPage[], sec
       if (rendered.length > MAX_CHUNK_CHARACTERS) throw new Error(`Trang ${nextPage} chứa quá nhiều chữ để xử lý an toàn.`);
       const beginsHeading = current && current.text.length >= 10_000 &&
         indexDocumentSource(rendered)[0]?.blocks.slice(0, 2).some((block) => block.kind === "heading");
-      if (current && (current.text.length + rendered.length + 2 > SOURCE_BUDGET || beginsHeading)) flush();
+      if (current) {
+        const size = current.text.length + rendered.length + 2;
+        const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
+        const continuation = size > SOURCE_BUDGET && size <= CONTINUATION_BUDGET &&
+          indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;
+        if (beginsHeading || (size > SOURCE_BUDGET && !continuation)) flush();
+      }
       current ||= { section, startPage: nextPage, endPage: nextPage, text: "", emptyPages: [], excluded: true, groupIndex: null };
       current.endPage = nextPage;
       current.text += `${current.text ? "\n\n" : ""}${rendered}`;

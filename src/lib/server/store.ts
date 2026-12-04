@@ -108,12 +108,15 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
     }
   }
   const full: ArtifactRecord = { ...artifact, id, createdAt: new Date().toISOString() };
-  await createAppData(accessToken, name, full,
+  const written = await createAppData(accessToken, name, full,
     { kind: "artifact", documentId: full.documentId, artifactId: full.id, artifactKind: full.kind,
       sourceMd5: full.sourceMd5, completion: full.completion || "complete",
       ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) }, `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`);
-  if (full.generation && full.completion !== "partial") await retireSuperseded(accessToken, full);
-  return full;
+  const confirmed = await readAppData<ArtifactRecord>(accessToken, written.id);
+  if (!isDeepStrictEqual(confirmed, JSON.parse(JSON.stringify(full))))
+    throw new AppError(502, "Chưa xác nhận được toàn bộ học liệu đã lưu. Hãy thử xác nhận lại cùng lượt tạo.");
+  if (confirmed.generation && confirmed.completion !== "partial") await retireSuperseded(accessToken, confirmed);
+  return confirmed;
 }
 
 async function artifactFiles(accessToken: string, documentId: string) {

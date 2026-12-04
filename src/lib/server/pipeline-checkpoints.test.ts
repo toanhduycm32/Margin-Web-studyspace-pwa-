@@ -4,7 +4,7 @@ import { getMap, saveMap, saveArtifact } from "./store";
 import { verifyMap } from "./crypto";
 import type { SignedMap } from "../shared/types";
 import type { CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
 
@@ -63,7 +63,7 @@ it("stores useful model prose in one call and reuses its signed Drive map", asyn
   expect(vi.mocked(saveArtifact).mock.calls[0][1].payload).toMatchObject({ text: expect.stringContaining(fixed) });
 });
 
-it("uses a signed semantic artifact to generate and finalize across two pages, then replays without inference", async () => {
+it("shares exact document understanding across quiz and summary with independent signed operations", async () => {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 7).toString("base64"));
   const maps = new Map<string, SignedMap>();
@@ -106,4 +106,29 @@ it("uses a signed semantic artifact to generate and finalize across two pages, t
   await finalize(principal, { ...input, maps: [JSON.parse(JSON.stringify(result))] });
   expect(vi.mocked(saveArtifact).mock.calls[0][1]).toMatchObject({ completion: "complete",
     assessedObjectiveIds: [understood.understanding.targets[0].id], coveredThroughPage: 2 });
+
+  const summaryOperation = { ...semantic, kind: "summary" as const, operationId: "01234567-1234-1234-1234-123456789abc" };
+  const summaryContext = await prepareSemantic(principal, summaryOperation);
+  expect(summaryContext).toMatchObject({ reused: true, understanding: understood.understanding });
+  expect(summaryContext.ref).not.toBe(understood.ref);
+  const summary: ChunkInput = { ...summaryOperation, chunkIndex: 0, chunkCount: 1, pageCount: 2,
+    requestedCount: 0, emptyPages: [], semanticRef: summaryContext.ref, summaryWorkVersion: SUMMARY_WORK_VERSION,
+    summaryProfile: "medical", wordTarget: 65 };
+  await expect(processChunk(principal, { ...summary, semanticRef: understood.ref })).rejects.toMatchObject({ status: 409 });
+  const body = "Men phủ ngoài thân răng. Ngà ở dưới men và bao quanh khoang tủy.";
+  model.mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: {
+    content: JSON.stringify({ blocks: [{ heading: "Cấu tạo thân răng", text: body, sources: ["p1b1", "p2b1"] }] }),
+  } }] }));
+  const digest = await processChunk(principal, summary);
+  if ("pending" in digest) throw Error("Expected signed summary");
+  expect(digest.map.summaryBlocks?.[0]).toMatchObject({ text: body,
+    sources: [{ page: 1, blockId: "p1b1" }, { page: 2, blockId: "p2b1" }] });
+  expect(JSON.parse(model.mock.calls.at(-1)![1].body).messages[1].content)
+    .toContain(understood.understanding.targets[0].concept);
+  maps.clear();
+  expect(await processChunk(principal, summary)).toEqual(digest);
+  expect(model).toHaveBeenCalledTimes(3);
+  await finalize(principal, { ...summary, maps: [JSON.parse(JSON.stringify(digest))] });
+  expect(vi.mocked(saveArtifact).mock.calls.at(-1)?.[1]).toMatchObject({ completion: "complete",
+    payload: { text: expect.stringContaining(body), studySections: [{ sectionId: section.id, blocks: digest.map.summaryBlocks }] } });
 });

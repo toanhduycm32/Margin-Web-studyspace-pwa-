@@ -1,4 +1,34 @@
-import type { SummarySelectionBlock } from "./types";
+import type { DocumentSection, MapRecord, SummarySelectionBlock, SummaryStudyBlock, SummaryStudySection } from "./types";
+
+export function assembleStudySummary(sections: DocumentSection[], maps: MapRecord[]): SummaryStudySection[] {
+  return sections.filter((section) => section.role !== "front_matter").map((section) => {
+    const blocks = new Map<string, SummaryStudyBlock>();
+    for (const map of maps) {
+      if (map.section?.id !== section.id) continue;
+      for (const block of map.summaryBlocks || []) {
+        const key = block.text.normalize("NFC").replace(/\s+/gu, " ").trim();
+        const previous = blocks.get(key);
+        if (!previous) { blocks.set(key, { ...block }); continue; }
+        previous.sources = [...new Map([...previous.sources, ...block.sources]
+          .map((source) => [source.blockId, source])).values()];
+      }
+    }
+    return { sectionId: section.id, blocks: [...blocks.values()] };
+  });
+}
+
+export function renderSummaryBlocks(blocks: SummaryStudyBlock[]): string {
+  let heading = "";
+  const output: string[] = [];
+  for (const block of blocks) {
+    if (block.heading && block.heading !== heading) {
+      output.push(`### ${block.heading}`);
+      heading = block.heading;
+    }
+    output.push(block.text);
+  }
+  return output.join("\n\n");
+}
 
 type Line = { page: number; line: number; text: string };
 type Paragraph = { heading: string; lines: Line[]; text: string };

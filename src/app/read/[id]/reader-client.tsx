@@ -5,20 +5,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
-import { extractTextPages, partitionSectionPages, type TextPage } from "@/lib/client/extract";
+import { extractTextPages } from "@/lib/client/extract";
 import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION } from "@/lib/shared/limits";
-import { prepareDocumentUnderstanding } from "@/lib/shared/document-understanding";
+import { ASSESSMENT_WORK_VERSION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
-import { assessmentSource } from "@/lib/client/assessment-source";
+import { learningSource } from "@/lib/client/learning-source";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
-import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
+import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap, SummaryStudySection } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
 import SummaryContent from "./summary-content";
 
@@ -30,6 +29,17 @@ function retryableAiRequest(error: unknown): error is ApiError {
     "PROVIDER_PENDING", "PROVIDER_UPSTREAM", "PROVIDER_NETWORK", "PROVIDER_TIMEOUT",
     "AI_PROCESS_SATURATED"].includes(error.code || "") || error.status === 504);
 }
+
+function retryDelay(delay: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new Error("Đã dừng xử lý."));
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(new Error("Đã dừng xử lý.")); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, delay);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+const workRevision = (kind: "summary" | "quiz") => kind === "quiz" ? ASSESSMENT_WORK_VERSION : SUMMARY_WORK_VERSION;
 
 function ProcessingElapsed({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(Date.now);
@@ -102,7 +112,7 @@ export default function ReaderClient({ id }: { id: string }) {
   const measuredWidthRef = useRef(760);
   const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
     sections: Awaited<ReturnType<typeof documentSections>>;
-    pages: TextPage[]; learningPages: TextPage[] } | null>(null);
+    source: ReturnType<typeof learningSource> } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,8 +129,8 @@ export default function ReaderClient({ id }: { id: string }) {
         if (document.changed) setNotice("PDF đã thay đổi trong Drive. Học liệu cũ thuộc phiên bản trước của tài liệu.");
         const account = await api<{ email: string }>("/api/auth/me");
         if (!cancelled) accountRef.current = account.email;
-        if (!cancelled && document.file.md5Checksum) setResumable(new Set(["summary", "quiz"].filter((kind) =>
-          rememberedGeneration(generationKey(account.email, kind === "quiz" ? ASSESSMENT_WORK_VERSION : STUDY_RULE_VERSION,
+        if (!cancelled && document.file.md5Checksum) setResumable(new Set((["summary", "quiz"] as const).filter((kind) =>
+          rememberedGeneration(generationKey(account.email, workRevision(kind),
             id, document.file.md5Checksum!, kind), ...generationStorage()))));
       } catch (caught) { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not open this PDF."); }
     }
@@ -288,6 +298,8 @@ export default function ReaderClient({ id }: { id: string }) {
     const requestedCount = 0;
     const profile = kind === "summary" ? "medical" as const : undefined;
     const evidenceMode = kind === "quiz" ? "research" as const : "pdf" as const;
+    const contracts = kind === "quiz" ? { assessmentWorkVersion: ASSESSMENT_WORK_VERSION } :
+      { summaryWorkVersion: SUMMARY_WORK_VERSION };
     let operationKey = "";
     let operationId = "";
     let totalChunks = 0;
@@ -304,19 +316,12 @@ export default function ReaderClient({ id }: { id: string }) {
         const pages = await extractTextPages(pdf, (done, total) => setRunning({ stage: "Đang đọc toàn bộ tài liệu", done, total }), controller.signal);
         const sections = await documentSections(pdf, pages);
         const learningPages = sectionLearningText(pages, sections);
-        preparedRef.current = { key: preparedKey, pdf, sections, pages, learningPages };
+        preparedRef.current = { key: preparedKey, pdf, sections, source: learningSource(pages, learningPages, sections) };
       }
-      const { sections, pages, learningPages } = preparedRef.current;
-      const workVersion = kind === "quiz" ? ASSESSMENT_WORK_VERSION : undefined;
-      const semanticPlan = workVersion ? assessmentSource(pages, learningPages, sections) : null;
-      const chunks = semanticPlan ? semanticPlan.coverage.map((chunk) =>
-        ({ ...chunk, understanding: undefined, boundaryContext: undefined })) :
-        partitionSectionPages(learningPages, sections).map((chunk) => ({ ...chunk, groupIndex: null,
-          emptyPages: pages.slice(chunk.startPage - 1, chunk.endPage).filter((page) => !page.text.trim()).map((page) => page.page),
-          excluded: learningPages.slice(chunk.startPage - 1, chunk.endPage).every((page) => !page.text.trim()),
-          understanding: prepareDocumentUnderstanding(chunk.text),
-        }));
-      operationKey = generationKey(account.email, workVersion || STUDY_RULE_VERSION, id, file.md5Checksum, kind);
+      const { sections, source: semanticPlan } = preparedRef.current;
+      const chunks = semanticPlan.coverage;
+      if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
+      operationKey = generationKey(account.email, workRevision(kind), id, file.md5Checksum, kind);
       operationId = rememberedGeneration(operationKey, ...generationStorage()) || crypto.randomUUID();
       rememberGeneration(operationKey, operationId, ...generationStorage());
       setResumable((old) => new Set(old).add(kind));
@@ -331,56 +336,58 @@ export default function ReaderClient({ id }: { id: string }) {
         body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind }) });
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
-      if (semanticPlan && !semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo trắc nghiệm.");
       totalChunks = chunks.length;
       const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
         const wordTarget = profile ? Math.min(1800, Math.max(20, Math.round(sectionWordTarget(profile, sectionSize) * chunk.text.length / sectionSize))) : undefined;
         return { kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
-          pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text, boundaryContext: chunk.boundaryContext,
+          pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
-          understanding: workVersion ? undefined : chunk.understanding, assessmentWorkVersion: workVersion };
+          ...contracts };
       });
-      const stage = kind === "summary" ? "Đang viết tóm tắt theo từng bài" : "Đang hiểu tài liệu và tạo câu hỏi";
-      const totalSteps = chunks.length + (semanticPlan?.groups.length || 0);
+      const stage = kind === "summary" ? "Đang hiểu tài liệu và tổng hợp bài học" : "Đang hiểu tài liệu và tạo câu hỏi";
+      const totalSteps = chunks.length + semanticPlan.groups.length;
       let semanticDone = 0, chunkDone = 0;
       const updateProgress = () => setRunning((old) => old && ({ ...old, stage,
         done: semanticDone + chunkDone, total: totalSteps }));
       setRunning({ stage, done: 0, total: totalSteps });
       const backpressure = new ProviderBackpressure(Math.min(6, Math.max(1, config.aiWorkers || 5)));
       const semanticRefs: string[] = [];
-      const runSemantic = async (groupIndex: number): Promise<string> => {
-        const group = semanticPlan!.groups[groupIndex];
-          for (let retry = 0; retry < 5; retry++) {
-            await waitUntilReady();
-            await backpressure.wait(controller.signal, false);
-            try {
-              const result = await api<{ ref: string }>("/api/ai/understand", { method: "POST",
-                signal: controller.signal, body: JSON.stringify({ operationId, documentId: id,
-                  sourceMd5: file.md5Checksum, groupIndex, section: group.section,
-                  startPage: group.startPage, endPage: group.endPage, text: group.text }) });
-              backpressure.success();
-              return result.ref;
-            } catch (caught) {
-              if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
-              if (caught.code === "PROVIDER_THROTTLED") backpressure.throttle(caught.retryAfterMs);
-              if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
-              await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** retry + Math.random() * 500));
+      async function requestLearning<T>(path: string, body: string): Promise<T> {
+        for (let retry = 0; ; retry++) {
+          await waitUntilReady();
+          await backpressure.wait(controller.signal, false);
+          try {
+            const response = await api<T>(path, { method: "POST", signal: controller.signal, body });
+            setRunning((old) => old?.detail ? { ...old, detail: undefined } : old);
+            return response;
+          } catch (caught) {
+            if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
+            if (caught.code === "PROVIDER_THROTTLED") {
+              backpressure.throttle(caught.retryAfterMs);
+              setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi. Margin sẽ thử lại." }));
             }
+            if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
+            await retryDelay(1000 * 2 ** retry + Math.random() * 500, controller.signal);
           }
-          throw new Error("Chưa tạo được bản hiểu tài liệu. Tiếp tục để dùng lại phần đã lưu.");
-      };
-      const semanticTotal = semanticPlan?.groups.length || 0;
+        }
+      }
+      const semanticTotal = semanticPlan.groups.length;
       const jobs = [
         ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1 })),
         ...chunks.map((chunk) => ({ dependencies: chunk.groupIndex === null ? [] :
           [chunk.groupIndex], priority: chunk.excluded ? 2 : 0 })),
       ];
       const pool = await runDependentWorkPool<string | SignedMap>(jobs,
-        () => backpressure.limit + (workVersion ? 4 : 0), async (jobIndex) => {
+        () => backpressure.limit + 4, async (jobIndex) => {
         if (jobIndex < semanticTotal) {
-          const ref = await runSemantic(jobIndex);
+          const group = semanticPlan.groups[jobIndex];
+          const { ref } = await requestLearning<{ ref: string }>("/api/ai/understand",
+            JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
+              groupIndex: jobIndex, section: group.section, startPage: group.startPage, endPage: group.endPage, text: group.text }));
+          if (typeof ref !== "string") throw new Error("Chưa xác nhận được bản hiểu tài liệu đã lưu.");
+          backpressure.success();
           semanticRefs[jobIndex] = ref;
           return ref;
         }
@@ -389,37 +396,18 @@ export default function ReaderClient({ id }: { id: string }) {
         const groupIndex = chunk.groupIndex;
         const semanticRef = groupIndex === null ? undefined : semanticRefs[groupIndex];
         const body = JSON.stringify({ ...chunkBodies[index], semanticRef });
-        let result: SignedMap | null = null;
-        const maxSteps = 2;
-        for (let step = 0; !result && step < maxSteps; step++) {
-          for (let retry = 0; retry < 5; retry++) {
-            await waitUntilReady();
-            await backpressure.wait(controller.signal, !workVersion);
-            try {
-              const response = await api<ChunkResult>("/api/ai/chunk", { method: "POST", signal: controller.signal, body });
-              if ("pending" in response) {
-                setRunning((old) => old && ({ ...old, stage: response.stage || stage, detail: chunk.section?.title }));
-              } else { result = response; backpressure.success(); }
-              break;
-            }
-            catch (caught) {
-              if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
-              if (caught.code === "PROVIDER_THROTTLED") {
-                backpressure.throttle(caught.retryAfterMs);
-                setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi; hệ thống tự giảm số phần chạy đồng thời và thử lại." }));
-              }
-              if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
-              await new Promise<void>((resolve, reject) => {
-                const delay = caught.code === "PROVIDER_THROTTLED" ? 20_000 * (retry + 1) + Math.random() * 5_000
-                  : 800 * 2 ** retry + Math.random() * 350;
-                const timer = setTimeout(resolve, delay);
-                controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("Đã dừng xử lý.")); }, { once: true });
-              });
-            }
+        for (let step = 0; step < 2; step++) {
+          const response = await requestLearning<ChunkResult>("/api/ai/chunk", body);
+          if ("pending" in response) {
+            setRunning((old) => old && ({ ...old, stage: response.stage, detail: chunk.section.title }));
+            continue;
           }
+          if (!response.map || typeof response.signature !== "string")
+            throw new Error("Phần học liệu trả về thiếu xác nhận đã lưu.");
+          backpressure.success();
+          return response;
         }
-        if (!result) throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
-        return result;
+        throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
       }, (jobIndex) => { if (jobIndex < semanticTotal) semanticDone++; else chunkDone++; updateProgress(); }, controller.signal);
       signed.push(...completedPrefix(pool.results.slice(semanticTotal) as Array<SignedMap | undefined>));
       if (pool.error) throw pool.error;
@@ -428,7 +416,7 @@ export default function ReaderClient({ id }: { id: string }) {
         done: totalSteps, total: totalSteps, committing: true });
       const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
-          summaryProfile: profile, evidenceMode, assessmentWorkVersion: workVersion, maps: signed }) });
+          summaryProfile: profile, evidenceMode, ...contracts, maps: signed }) });
       forgetGeneration(operationKey, ...generationStorage());
       setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
       resourceRequestRef.current++;
@@ -451,7 +439,7 @@ export default function ReaderClient({ id }: { id: string }) {
           const partial = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
             body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
               requestedCount, summaryProfile: profile, evidenceMode,
-              assessmentWorkVersion: kind === "quiz" ? ASSESSMENT_WORK_VERSION : undefined, maps: signed, partial: true }) });
+              ...contracts, maps: signed, partial: true }) });
           resourceRequestRef.current++;
           activeIdRef.current = partial.artifact.id;
           setActive(partial.artifact); setAnswers([]); setSubmitted(null); setPreviousAttempt(null); setQuizPage(0);
@@ -554,7 +542,9 @@ export default function ReaderClient({ id }: { id: string }) {
         {active.emptyPages.length > 0 && <p className="coverage-warning">Không trích xuất được chữ ở {active.emptyPages.length} trang. Hình ảnh, sơ đồ và bản quét chưa được diễn giải.</p>}
         {active.kind === "quiz" && active.sections && active.assessedSectionIds && active.assessedSectionIds.length < active.sections.filter((section) => section.role !== "front_matter").length &&
           <p className="coverage-warning">Bộ câu hỏi đánh giá {active.assessedSectionIds.length}/{active.sections.filter((section) => section.role !== "front_matter").length} phần học tập đã nhận diện. Chưa đánh giá đủ các phần còn lại.</p>}
-        {!!active.planningLimitations?.length && <details className="coverage-warning"><summary><strong>{active.kind === "summary" ? "Lưu ý về nguồn PDF" : "Lưu ý về nguồn và số câu"} · {[...new Set(active.planningLimitations)].length}</strong></summary><ul>{[...new Set(active.planningLimitations)].map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{active.kind === "summary" ? <SummaryContent text={(active.payload as { text: string }).text} sections={active.sections} onOpenPage={jumpToPage} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
+        {!!active.planningLimitations?.length && <details className="coverage-warning"><summary><strong>{active.kind === "summary" ? "Lưu ý về nguồn PDF" : "Lưu ý về nguồn và số câu"} · {[...new Set(active.planningLimitations)].length}</strong></summary><ul>{[...new Set(active.planningLimitations)].map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{active.kind === "summary" ? <SummaryContent
+          {...(active.payload as { text: string; studySections?: SummaryStudySection[] })}
+          sections={active.sections} onOpenPage={jumpToPage} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
           {submitted && <div className="quiz-score"><strong>{submitted.score}/{submitted.questionCount}</strong><span>câu trả lời đúng</span></div>}
           <p className="resource-meta">Đã trả lời {answeredCount}/{questions.length} câu</p>
           {!!groups.length && <div className="lesson-navigation"><label>Bài đang học<select value={quizPage} onChange={(e) => { setQuizPage(Number(e.target.value)); setSubtopic(""); }}>{groups.map((g, i) => <option value={i} key={g.id}>{g.title} · {g.indices.filter((index) => !!answers[index]?.length).length}/{g.indices.length} câu</option>)}</select></label>

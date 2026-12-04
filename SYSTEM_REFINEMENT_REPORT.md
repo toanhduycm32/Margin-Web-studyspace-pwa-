@@ -1,6 +1,22 @@
 # Margin system development — 4 December 2026
 
-## Current assignment from a7635f1
+## Follow-up audit from a8f9970
+
+The owner clarified that the upgrade covers the whole learning system. At revision `a8f9970`, summary generation still sent fixed text parts, lexical cues and a Markdown request. The semantic route authorized quiz only. Finalization could join unrelated prose pieces under a chapter heading and pass page coverage. Summary navigation stopped at the chapter boundary.
+
+| Research mechanism | What changed in Margin | Evidence |
+| --- | --- | --- |
+| Context assembly and selection | Summary and quiz share source windows across the lesson structure, precise block addresses and neutral semantic preparation. The source planner can keep an obvious page continuation intact. | A source test varies the page boundary. An integration fixture inspects the actual summary request and its two-page support. |
+| Reuse and scope | A bounded process cache reuses understanding by authenticated subject, document, checksum, section, pages and effective preparation. Each operation still owns its signed Drive record. A cold process or expired entry may prepare the source again. | The integration fixture prepares a quiz, derives a summary reference without another preparation call and refuses to use the quiz reference in the summary operation. A different user is refused. |
+| Skills and output context | The summary writer selects methods for explaining mechanisms and clinical distinctions, plus source-matched professional context. The assessment writer retains its planning and optional public evidence. Both natively write Vietnamese. | The summary fixture consumes a prepared relationship and preserves both original page locations. |
+| Task and recovery boundaries | Both modes have one request and retry policy. Task-specific validators share structured reply recovery. Signed map and wire identity govern reuse. Missing text within the instructional pages remains visible as partial. | Offline checks distinguish a complete cited paragraph from an invalid block and replay a saved response after map loss. |
+| Observable completion | Both modes verify section and page coverage and confirm the stored result through Drive readback. A partial result retains the previous complete resource. | The storage fixture tests lost readback acknowledgement and exact operation replay without a duplicate. |
+
+This audit applied the existing Fable, Claude Code and Codex research sections on context, tools, state, and verification. The application owns authorization, recovery and publishing. The model owns analysis and composition within its supplied context. [Claude Code architecture](https://code.claude.com/docs/en/how-claude-code-works), [Codex harness](https://developers.openai.com/blog/codex-as-a-platform).
+
+Summary integration organizes paragraphs under the original lessons and folds exact repetitions. The reader offers original page links next to each paragraph. Citation validation establishes the source location. Correct explanations, sufficient educational coverage, and cross-window relations beyond the retained source still require evaluation. This revision used source inspection, existing document evidence and offline checks. No MiniMax trial or public clinical query was initiated. Historical receipts below retain their original scope.
+
+## Historical assignment from a7635f1
 
 The user asked to make document understanding control the educational workload and to develop that architecture through the running application. Baseline `a7635f1fe725566e08ec08bf42b0b3f519835119` matched GitHub `main` at intake. It prepared 34 semantic groups on the representative book, then used precomputed transport assignments for question generation. The previous full-book trials recorded 64 generation calls each. Their reports and receipts remain historical.
 
