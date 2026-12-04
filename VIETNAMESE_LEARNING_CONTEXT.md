@@ -1,5 +1,9 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Source-aware local candidate — 4 December 2026
+
+The current assignment keeps MiniMax M3.1 Flash as the sole educational model, direct Vietnamese writing, the existing user-specific Google Drive state, and the clean reading interface. PDF.js extraction now conservatively restores clear two-column pages using geometry; it does not OCR scans or interpret figures and tables. Quiz semantic targets can carry page-verified verbatim excerpts and stable IDs. A generated question may report the target ID it actually used; the stored artifact records this link for coverage inspection, without claiming that the answer is medically validated. The author still receives the original PDF and may reject a wrong prepared target. Clinical calibration is selected only for clinical source/evidence. The shared client work pool starts a quiz part when its semantic dependency is ready, while preserving provider backpressure and existing Drive recovery. See `SYSTEM_REFINEMENT_REPORT.md` for exact checks and limits. Historical instructions below that demand a fixed three-trial campaign or call an unverified local bank clinically accepted remain superseded.
+
 ## Current local-first refinement — 3 December 2026
 
 The latest owner handoff replaces the older hosted three-trial plan below. MiniMax M3.1 Flash remains the sole educational model; no model-selection campaign, Vercel deployment or third full-book trial belongs to this assignment. The work repaired provider output-exhaustion classification, transient retry, temporary semantic-map identity, narrower case retrieval, and visible Vietnamese corruption handling. The browser-to-Drive path is being checked separately from the direct harness.

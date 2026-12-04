@@ -14,7 +14,7 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
       const learningPages = sectionLearningText(pages, sections);
       const chunks = partitionSectionPages(learningPages, sections);
       expect(pages).toHaveLength(222);
-      expect(chunks).toHaveLength(42);
+      expect(chunks).toHaveLength(66);
       const lessons = sections.filter((section) => section.role === "instruction");
       expect(lessons.map((section) => section.startPage)).toEqual([9, 27, 34, 85, 131, 141, 159, 169, 183, 202, 210]);
       expect(pages[8].text).toContain("BÀI 1");
@@ -24,7 +24,7 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
       expect(pages[59].text).not.toContain("bi ểu");
       expect(pages[116].text).not.toContain("chi ều");
       expect(learningPages.slice(0, 8).every((page) => !page.text)).toBe(true);
-      const disputedAges = conflictingAgeLines(chunks[2].text);
+      const disputedAges = chunks.flatMap((chunk) => conflictingAgeLines(chunk.text));
       expect(disputedAges).toHaveLength(2);
       if (process.env.MARGIN_BOOK_OUTPUT) await writeFile(process.env.MARGIN_BOOK_OUTPUT,
         JSON.stringify({ pages, sections, learningPages, chunks }, null, 2));

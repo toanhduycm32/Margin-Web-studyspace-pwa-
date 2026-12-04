@@ -1,0 +1,55 @@
+# Margin system refinement — 4 December 2026
+
+## Scope and baseline
+
+This report records the engineering changes made after the Fable/Claude Code/Codex and document-intelligence research. The starting application revision was `01771a69a6b68faa4a7350651a80dd11f54f9501` on `main`; `origin/main` matched it at intake. The two untracked `src/lib/server/source-clause-binding.*` files predated this assignment. They were inspected as a narrow construction experiment, left unmodified, and deliberately excluded from this release because their opaque-operand matching does not establish medical entailment. No private PDF, model response, credential, token or ignored review fixture belongs in the release diff.
+
+The prior 222-page trials remain the performance and quality baseline: 242 questions in 72.7 minutes and 340 in 118.2 minutes, each with 34 semantic calls and 64 generation calls. Those are local harness results, not proof of a whole-book browser-to-Drive result or clinically reviewed questions. The present release does not redo either full-book inference trial.
+
+## Research and engineering decisions
+
+The research report in the parent workspace separates the foundation model, effective context, tool contracts, execution, state, permissions and evaluation. The public Claude Code and Codex material supports adopting **scoped context, explicit dependency state, source identities and observable completion**, while keeping the learning application a focused workflow. Margin retains MiniMax M3.1 Flash through NVIDIA Chat Completions; it does not embed Codex, use another foundation model, add a general agent loop, or add a hosted database. The third-party Fable prompt archive is treated as reported evidence, not a verified implementation or instructions to copy.
+
+The official [PDF.js API](https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib.html) exposes text, geometry and line endings, but not an authoritative educational reading order. [PyMuPDF's text documentation](https://pymupdf.readthedocs.io/en/latest/page.html) likewise distinguishes extraction from inferred reading order. [Docling's document representation](https://docling-project.github.io/docling/concepts/docling_document/) shows a richer model with body order, tables and figures. We retained browser PDF.js because a new Python/layout/OCR service would change deployment, privacy and maintenance costs. The implemented two-column rule is deliberately conservative: it reorders only pages with repeated geometric columns and a clear gutter, while ambiguous pages retain PDF.js stream order. It is not table understanding or OCR.
+
+[Anthropic's agent construction guidance](https://www.anthropic.com/research/building-effective-agents) supports using the simplest workflow that meets the observed need. [OpenAI's accuracy guidance](https://developers.openai.com/api/docs/guides/optimizing-llm-accuracy) distinguishes missing context from inconsistent model behavior. Margin therefore keeps account, source, scoring and persistence checks in software; it uses the model for semantic interpretation and Vietnamese item writing. It does not add a mandatory medical critic or reject a whole bank for a subjective word-count rule. Question key correctness still needs human domain assessment.
+
+## Actual data and work path
+
+```text
+Google OAuth subject → that user's Drive PDF → PDF.js pages
+  → lesson sections → bounded page transport parts and adjacent-page context
+  → semantic groups (quiz) → signed source-quoted targets in that user's Drive
+  → dependency-ready part requests → MiniMax questions or summaries
+  → per-item structural/source-identity checks → signed maps
+  → full page coverage check → immutable Drive artifact → reader and attempts
+```
+
+The source of truth for textbook teaching remains extracted PDF text and page identity. A semantic target now has a stable derived ID and, when the model supplies one, a short excerpt verified against the named original page. An unverified or absent excerpt is not silently presented as a verified quote. The semantic record's effective prompt and reasoning hash and the quiz map's generation revision change with this release, so a resumed operation cannot accidentally reuse a prior prompt's map or a prior quiz response. During generation, the relevant targets are offered as proposed learning work; the author must recheck them against the PDF and may replace an incorrect target. If the author uses a verified target ID, the saved question carries that objective ID and the artifact records proposed and assessed objectives. This is **traceability of model-reported use**, not proof of answer entailment or educational coverage.
+
+The client now schedules semantic and generation work as a dependency graph. A part that needs a semantic record does not occupy a pool slot while waiting for it. Ready substantive parts have priority over new semantic groups; excluded page records are lower priority. Results retain transport indexes, so the existing signed-map finalizer and interrupted-operation checkpoints still assemble in page order. The pool shares its adaptive five-slot local target with all MiniMax-dependent jobs in that browser operation; server admission and NVIDIA throttling retain their own ownership. This removes one identified avoidable wait, but it does not eliminate Drive/admission latency, process-local quota limits, provider 429, or the total inference work.
+
+Prompt construction now sends the clinical calibration example only when a source passage or selected external evidence supports a clinical task. When a semantic record exists, the quiz prompt starts from its relevant source-quoted targets instead of asking the model to plan the same work from scratch. The final instruction asks for the exact E lines that support the decisive answer conditions, including multiple E lines when a conclusion joins two source facts. These are instruction improvements; they are not deterministic medical verification.
+
+The established permanent medical/dental profiles, Vietnamese standard, question methods, case/evidence role separation, and per-user Drive storage remain active. Summary generation, OAuth, scoring, Google Drive cleanup and historical resource compatibility retain their current contracts. No new model, OCR provider, clinical database, web-search service or broad migration was introduced.
+
+## Verification and observed behavior
+
+The release candidate passed `pnpm typecheck`, the routine Vitest suite, and `pnpm build` after the source and scheduler changes. Focused tests exercise a real synthetic two-column PDF, a six-page unit ordering case, the genuine 222-page Vietnamese dentistry PDF, dependency scheduling, semantic quote validation, and semantic-target-to-question linkage. The genuine book check found 222 pages, 11 instruction lessons and the current 66 bounded transport parts; 33 source pages are intentionally excluded learning material, not extraction failures. The prior integration test's hard-coded 42-part expectation came from an older partition setting and was updated to check the current partition and contradictory-source lines across all parts.
+
+One opt-in local MiniMax semantic probe on the existing private 222-page extraction processed pages 159–168. It took 179.1 seconds and returned 27 usable targets, all 27 with verified page-local excerpts. A sequence of small quiz probes on pages 159–160 took 83.4, 79.2, 51.7 and 53.4 seconds; each produced three structurally accepted, readable Vietnamese questions and zero omitted items. The final probe's raw response and normalized result remain only in an ignored local fixture. Its three questions all reported valid semantic target IDs, and one was multiple-answer. The replay check re-normalized that saved raw response after the source-context display repair and confirmed all three target links without another provider call. The intermediate probes exposed a local probe-harness omission and a whitespace mismatch between a verified semantic quote and the quiz source; both were corrected before the final probe. One final-probe question cited only a partial source line for its explanation. The normalizer now includes the verified target quote as additional displayed source context without treating it as proof of entailment. Distractor quality and medical correctness still require independent review: **structural acceptance is not clinical acceptance**. None of these probes qualifies the whole 222-page bank or 300–500-page behavior.
+
+## Limits and next qualification
+
+- Transport parts still bound generation calls and the presemantic response-capacity hint. The new semantic representation influences context and recorded objectives but does not yet determine independent section-level work units. A future redesign must compare that change with the current path on paired sections before replacing signed-map/finalization contracts.
+- PDF.js text extraction does not read information inside figures, scanned pages or tables as structured data. The geometric two-column rule is tested on a real synthetic PDF and the existing textbook, not on a broad corpus of complex layouts.
+- The semantic excerpt check verifies exact page-local text, not that the model's proposition follows from it. A question's E location is a navigation aid; a domain expert must still check the key, alternatives, clinical conditions and natural Vietnamese.
+- The two live probes show successful small local inference. They do not establish a 20-minute whole-book result, full browser–Drive round trip for this revision, expert-approved quality, two-account concurrency under load, or Vercel behavior.
+- Process-local admission/backpressure cannot enforce one global NVIDIA limit across Vercel instances. Drive usage markers are not an atomic distributed quota. This remains a deployment-scale limitation under the no-new-database restriction.
+- The existing 160-part and 800-hint bounds, daily AI call limit, and provider capacity can constrain some 300–500-page books. These limits must be qualified on representative documents before a support claim or a safe capacity increase.
+
+The next evaluation should use a small, fixed set of real Vietnamese medical/dental sections, independent answer-key and distractor review, and exact provider receipt timing. Compare the accepted questions, source support, coverage, Vietnamese fluency and provider slot-time under unchanged model/account conditions. A new full-book campaign or hosted qualification requires its own milestone and should not be inferred from this release's passing software gates.
+
+## Publication
+
+The starting revision is stated above. The released revision is the `main` commit containing this report. Confirm it with `git rev-parse HEAD` and independently with `git ls-remote origin refs/heads/main`; the exact matching values and final working-tree disposition are recorded in the delivery message. Git cannot store its own final commit hash in a file inside that same commit without changing the hash. The two pre-existing untracked source-clause files remain outside the published revision.

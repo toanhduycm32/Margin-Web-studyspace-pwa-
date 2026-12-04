@@ -30,6 +30,24 @@ describe("whole-PDF extraction partition", () => {
     ] as Parameters<typeof extractPageText>[0]);
     expect(partitionPages([{ page: 1, text }])[0].text).toContain("Chapter 1\nA definition\nAn example");
   });
+  it("reads two geometric columns top to bottom while keeping a spanning heading", () => {
+    const line = (str: string, x: number, y: number, width: number) =>
+      ({ str, width, transform: [12, 0, 0, 12, x, y], hasEOL: true });
+    const items = [line("Bài 1: cấu trúc răng", 80, 760, 440),
+      ...[700, 680, 660, 640].flatMap((y, index) => [
+        line(`Ý trái ${index + 1} mô tả cấu trúc.`, 80, y, 205),
+        line(`Ý phải ${index + 1} mô tả chức năng.`, 340, y, 215),
+      ])];
+    const text = extractPageText(items as Parameters<typeof extractPageText>[0], [0, 0, 620, 800]);
+    expect(text.indexOf("Bài 1")).toBeLessThan(text.indexOf("Ý trái 1"));
+    expect(text.indexOf("Ý trái 4")).toBeLessThan(text.indexOf("Ý phải 1"));
+    expect(text.indexOf("Ý phải 1")).toBeLessThan(text.indexOf("Ý phải 4"));
+  });
+  it("preserves stream order when item geometry is incomplete", () => {
+    const items = [{ str: "Đầu bài", hasEOL: true }, { str: "Nội dung tiếp theo", hasEOL: true }];
+    expect(extractPageText(items as Parameters<typeof extractPageText>[0], [0, 0, 620, 800]))
+      .toBe("Đầu bài\nNội dung tiếp theo");
+  });
   it("restores a displaced objective heading before its list", () => {
     const text = extractPageText([
       { str: "Sau khi học xong sinh viên có khả năng:", hasEOL: true },

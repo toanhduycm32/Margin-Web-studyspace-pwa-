@@ -14,8 +14,8 @@ import { sectionQuestionFormats } from "@/lib/shared/learning-workload";
 import { prepareDocumentUnderstanding, type DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
-import { completedPrefix, runWorkPool } from "@/lib/client/work-pool";
-import { semanticGroups, semanticWorkOrder } from "@/lib/client/semantic-groups";
+import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
+import { semanticGroups } from "@/lib/client/semantic-groups";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
@@ -352,12 +352,9 @@ export default function ReaderClient({ id }: { id: string }) {
         done: semanticDone + chunkDone, total: totalSteps }));
       setRunning({ stage, done: 0, total: totalSteps });
       const backpressure = new ProviderBackpressure(Math.min(6, Math.max(1, config.aiWorkers || 5)));
-      const semanticRequests = new Map<number, Promise<string>>();
-      const ensureSemantic = (groupIndex: number): Promise<string> => {
-        const previous = semanticRequests.get(groupIndex);
-        if (previous) return previous;
+      const semanticRefs: string[] = [];
+      const runSemantic = async (groupIndex: number): Promise<string> => {
         const group = semanticPlan!.groups[groupIndex];
-        const request = (async () => {
           for (let retry = 0; retry < 5; retry++) {
             await waitUntilReady();
             await backpressure.wait(controller.signal);
@@ -367,7 +364,6 @@ export default function ReaderClient({ id }: { id: string }) {
                   sourceMd5: file.md5Checksum, groupIndex, section: chunks[group.chunkIndices[0]].section,
                   startPage: group.startPage, endPage: group.endPage, text: group.text }) });
               backpressure.success();
-              semanticDone++; updateProgress();
               return result.ref;
             } catch (caught) {
               if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
@@ -377,15 +373,23 @@ export default function ReaderClient({ id }: { id: string }) {
             }
           }
           throw new Error("Chưa tạo được bản hiểu tài liệu. Tiếp tục để dùng lại phần đã lưu.");
-        })();
-        semanticRequests.set(groupIndex, request);
-        return request;
       };
-      const order = semanticPlan ? semanticWorkOrder(semanticPlan.groups, semanticPlan.byChunk) : undefined;
-      const pool = await runWorkPool(chunks.length, () => backpressure.limit, async (index) => {
+      const semanticTotal = semanticPlan?.groups.length || 0;
+      const jobs = [
+        ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1 })),
+        ...chunks.map((chunk, index) => ({ dependencies: semanticPlan?.byChunk[index] == null ? [] :
+          [semanticPlan!.byChunk[index]!], priority: chunk.excluded ? 2 : 0 })),
+      ];
+      const pool = await runDependentWorkPool<string | SignedMap>(jobs, () => backpressure.limit, async (jobIndex) => {
+        if (jobIndex < semanticTotal) {
+          const ref = await runSemantic(jobIndex);
+          semanticRefs[jobIndex] = ref;
+          return ref;
+        }
+        const index = jobIndex - semanticTotal;
         const chunk = chunks[index];
         const groupIndex = semanticPlan?.byChunk[index];
-        const semanticRef = groupIndex === null || groupIndex === undefined ? undefined : await ensureSemantic(groupIndex);
+        const semanticRef = groupIndex === null || groupIndex === undefined ? undefined : semanticRefs[groupIndex];
         const body = JSON.stringify({ ...chunkBodies[index], semanticRef });
         let result: SignedMap | null = null;
         const maxSteps = 2;
@@ -418,8 +422,8 @@ export default function ReaderClient({ id }: { id: string }) {
         }
         if (!result) throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
         return result;
-      }, (_index, done) => { chunkDone = done; updateProgress(); }, controller.signal, order);
-      signed.push(...completedPrefix(pool.results));
+      }, (jobIndex) => { if (jobIndex < semanticTotal) semanticDone++; else chunkDone++; updateProgress(); }, controller.signal);
+      signed.push(...completedPrefix(pool.results.slice(semanticTotal) as Array<SignedMap | undefined>));
       if (pool.error) throw pool.error;
       await waitUntilReady();
       setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm",

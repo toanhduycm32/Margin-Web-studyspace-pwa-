@@ -38,6 +38,17 @@ it("keeps readable semantic siblings but rejects a wholly corrupted map for boun
     .toThrow("chưa có quan hệ");
 });
 
+it("retains only source excerpts found on the target page", () => {
+  const source = "Page 32\nMen răng phủ thân răng và ngà nằm bên dưới.\n\nPage 33\nTủy chứa mạch máu và thần kinh.";
+  const result = parseSemantic(JSON.stringify({ targets: [
+    { p: 32, e: "Men răng phủ thân răng", k: "Men phủ thân răng", q: "Phân biệt vị trí men" },
+    { p: 33, e: "Men răng phủ thân răng", k: "Tủy chứa mạch máu", q: "Phân biệt thành phần tủy" },
+  ] }), { ...scope, text: source });
+  expect(result.targets[0].sourceExcerpt).toBe("Men răng phủ thân răng");
+  expect(result.targets[1].sourceExcerpt).toBeUndefined();
+  expect(semanticTaskPrompt(result, 32, 32)).toContain("nguồn: Men răng phủ thân răng");
+});
+
 it("binds a Drive semantic reference to the effective prompt and reasoning policy", () => {
   const input = { operationId: "00000000-0000-4000-8000-000000000001",
     documentId: "doc", sourceMd5: "0".repeat(32), groupIndex: 2,

@@ -13,7 +13,67 @@ export const MAX_CHUNKS = 160;
 
 type PdfTextItems = Awaited<ReturnType<Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["getTextContent"]>>["items"];
 
-export function extractPageText(items: PdfTextItems): string {
+// PDF content-stream order is not reading order. Reorder only when two clear
+// text columns have a gutter and their shared headings/footers stay outside
+// the column body. Ambiguous layouts retain the original stream order.
+export function orderTwoColumnText(items: PdfTextItems, view: number[]): PdfTextItems {
+  const [left, , right] = view;
+  const width = right - left;
+  if (!(width > 0)) return items;
+  const lines: Array<{ items: PdfTextItems; x: number; right: number; y: number; text: string }> = [];
+  let current: PdfTextItems = [];
+  let invalid = false;
+  const addLine = (part: PdfTextItems) => {
+    const positioned = part.filter((item) => "str" in item && Array.isArray(item.transform) &&
+      Number.isFinite(item.transform[4]) && Number.isFinite(item.width));
+    if (positioned.length !== part.length) { invalid = true; return; }
+    const x = Math.min(...positioned.map((item) => "str" in item ? item.transform[4] : Infinity));
+    const end = Math.max(...positioned.map((item) => "str" in item ? item.transform[4] + item.width : -Infinity));
+    const y = positioned.reduce((sum, item) => sum + ("str" in item ? item.transform[5] : 0), 0) / positioned.length;
+    const text = positioned.map((item) => "str" in item ? item.str : "").join("").trim();
+    lines.push({ items: part, x, right: end, y, text });
+  };
+  const withEol = (part: PdfTextItems): PdfTextItems => part.map((item, index) =>
+    index === part.length - 1 && "str" in item ? { ...item, hasEOL: true } : item) as PdfTextItems;
+  const flush = () => {
+    if (!current.length) return;
+    // PDF.js can merge both visual columns into one line and insert a wide
+    // synthetic space. Split at that measured gutter before ordering lines.
+    const separator = current.findIndex((item) => "str" in item && !item.str.trim() &&
+      Array.isArray(item.transform) && item.width >= width * 0.06 &&
+      item.transform[4] < (left + right) / 2 && item.transform[4] + item.width > (left + right) / 2);
+    if (separator > 0 && separator < current.length - 1) {
+      addLine(withEol(current.slice(0, separator)));
+      addLine(withEol(current.slice(separator + 1)));
+    } else addLine(current);
+    current = [];
+  };
+  for (const item of items) { current.push(item); if ("str" in item && item.hasEOL) flush(); }
+  flush();
+  if (invalid || !lines.length || lines.some((line) => !Number.isFinite(line.x) || !line.text)) return items;
+  const midpoint = (left + right) / 2, margin = width * 0.025;
+  const leftLines = lines.filter((line) => line.right < midpoint - margin && line.text.length >= 15);
+  const rightLines = lines.filter((line) => line.x > midpoint + margin && line.text.length >= 15);
+  if (leftLines.length < 4 || rightLines.length < 4 ||
+      Math.min(...rightLines.map((line) => line.x)) - Math.max(...leftLines.map((line) => line.right)) < width * 0.04) return items;
+  const top = Math.min(Math.max(...leftLines.map((line) => line.y)), Math.max(...rightLines.map((line) => line.y)));
+  const bottom = Math.max(Math.min(...leftLines.map((line) => line.y)), Math.min(...rightLines.map((line) => line.y)));
+  if (top - bottom < width * 0.08) return items;
+  const header: typeof lines = [], footer: typeof lines = [], leftBody: typeof lines = [], rightBody: typeof lines = [];
+  for (const line of lines) {
+    if (line.y > top + 2) header.push(line);
+    else if (line.y < bottom - 2) footer.push(line);
+    else if (line.right < midpoint - margin) leftBody.push(line);
+    else if (line.x > midpoint + margin) rightBody.push(line);
+    else return items;
+  }
+  const byPage = (a: typeof lines[number], b: typeof lines[number]) => b.y - a.y || a.x - b.x;
+  return [...header.sort(byPage), ...leftBody.sort(byPage), ...rightBody.sort(byPage), ...footer.sort(byPage)]
+    .flatMap((line) => line.items) as PdfTextItems;
+}
+
+export function extractPageText(items: PdfTextItems, view?: number[]): string {
+  if (view) items = orderTwoColumnText(items, view);
   const lines: string[] = [];
   let line = "";
   let previous: { left: number; right: number; y: number; size: number; zeroAccent: boolean } | null = null;
@@ -190,7 +250,7 @@ export async function extractTextPages(pdf: PDFDocumentProxy, onProgress: (page:
     let text: string;
     try {
       const pdfPage = await pdf.getPage(number);
-      text = extractPageText(withoutMarginPageNumbers((await pdfPage.getTextContent()).items, pdfPage.view));
+      text = extractPageText(withoutMarginPageNumbers((await pdfPage.getTextContent()).items, pdfPage.view), pdfPage.view);
     } catch { throw new Error(`Text extraction failed on page ${number}. No partial resource was saved.`); }
     pages.push({ page: number, text });
     onProgress(number, pdf.numPages);

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { alignQuestionStem, generateModelQuestions, generateModelSummary, modelQuizPrompt, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
 import { callNvidia, ModelOutputExhausted } from "./nvidia";
+import { semanticTargetId } from "./semantic-understanding";
 
 vi.mock("./nvidia", async (importOriginal) => ({ ...await importOriginal<typeof import("./nvidia")>(), callNvidia: vi.fn() }));
 
@@ -28,9 +29,41 @@ it("uses the interpreted semantic map in place of duplicate lexical excerpts", (
       assess: "Phân biệt men với ngà" }], limitations: [] };
   const prompt = modelQuizPrompt(source, "Giải phẫu răng", 2, undefined, [], lexical, semantic);
   expect(prompt).toContain("Phân biệt men với ngà");
+  expect(prompt).toContain("Dùng các đích học tập liên quan");
   expect(prompt).not.toContain("Chỉ mục hiểu tài liệu tạm thời");
+  expect(prompt).not.toContain("Hiệu chuẩn lâm sàng");
   expect(modelQuizPrompt(source, "Giải phẫu răng", 2, undefined, [], lexical))
     .toContain("Chỉ mục hiểu tài liệu tạm thời");
+  expect(modelQuizPrompt("Page 1\nNgười bệnh đau và sưng. Chẩn đoán phân biệt cần thử lạnh.", "Viêm tủy", 2))
+    .toContain("Hiệu chuẩn lâm sàng");
+});
+
+it("links a question to an observed semantic target only when its quote is in the source", () => {
+  const target = { page: 1, concept: "Men phủ ngoài thân răng", relation: "", condition: "",
+    assess: "Phân biệt vị trí men và ngà", sourceExcerpt: "Men phủ ngoài\nthân răng." };
+  const semantic = { schema: 1 as const, sectionTitle: "Giải phẫu răng", startPage: 1, endPage: 1,
+    targets: [target], limitations: [] };
+  const raw = JSON.stringify({ questions: [{ ...item("E3", "Men nằm ở đâu trong thân răng?"),
+    target: semanticTargetId(target) }] });
+  const linked = normalizeModelQuestions(raw, source, 1, 1, undefined, [], semantic).questions[0];
+  expect(linked).toMatchObject({ objectiveId: semanticTargetId(target), knowledgeTarget: target.concept });
+  expect(linked.sourceLocations?.[0].excerpt).toBe(target.sourceExcerpt);
+  expect(linked.sourceLocations).toHaveLength(2);
+  expect(normalizeModelQuestions(raw, source, 1, 1, undefined, [], { ...semantic,
+    targets: [{ ...target, sourceExcerpt: "Một câu không có trong PDF" }] }).questions[0].objectiveId)
+    .toBeUndefined();
+});
+
+it("does not link a target when its quote occurs only on another page", () => {
+  const twoPages = "Page 1\nTủy chứa mạch máu và thần kinh.\n\nPage 2\nMen phủ ngoài thân răng.";
+  const target = { page: 1, concept: "Men phủ ngoài thân răng", relation: "", condition: "",
+    assess: "Xác định vị trí men", sourceExcerpt: "Men phủ ngoài thân răng." };
+  const semantic = { schema: 1 as const, sectionTitle: "Giải phẫu răng", startPage: 1, endPage: 2,
+    targets: [target], limitations: [] };
+  const raw = JSON.stringify({ questions: [{ ...item("E1", "Tủy chứa những thành phần nào?"),
+    target: semanticTargetId(target) }] });
+  expect(normalizeModelQuestions(raw, twoPages, 1, 2, undefined, [], semantic).questions[0].objectiveId)
+    .toBeUndefined();
 });
 
 it("keeps useful Vietnamese prose without a word or heading quota and makes one summary call", async () => {

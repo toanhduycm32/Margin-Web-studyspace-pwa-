@@ -1,5 +1,11 @@
 # Architecture and operating limits
 
+## Source-aware assessment refinement — 4 December 2026
+
+The current local candidate retains the signed per-user Drive operation and page-coverage finalizer. PDF.js still supplies selectable text; a conservative geometric rule now restores two-column reading order where a repeated gutter is clear. Scans, visual figures and structured tables remain outside the verified extraction path. Semantic quiz records now propose stable target IDs with page-local verbatim excerpts when the source can verify them. Relevant targets help the author choose work and the saved artifact can identify which proposed targets the author used; neither a quote nor an ID establishes medical entailment.
+
+The browser schedules semantic preparation and dependent quiz parts through one dependency-ready pool. Waiting for a semantic map no longer reserves a work slot. The pool preserves source-index results, adaptive backpressure and existing Drive checkpoints. Generation still uses bounded transport parts; a fully independent intellectual work-unit redesign remains unqualified. Clinical calibration is selected only for source passages or evidence with clinical opportunity. See [SYSTEM_REFINEMENT_REPORT.md](SYSTEM_REFINEMENT_REPORT.md) for the research, implementation, verification and limits. The dated sections below remain historical evidence where this amendment changes their description.
+
 ## Current local candidate — 3 December 2026
 
 The current assignment uses the loopback-only long-running local policy and MiniMax M3.1 Flash. The reader extracts and partitions the PDF, prepares signed semantic groups in the user's Drive appData, then generates source-cited questions for each substantive part. Independent groups and parts can overlap subject to account admission and shared provider backpressure. Model output exhaustion is distinct from transient provider rejection; an exhausted response does not trigger an equivalent blind retry. Temporary semantic names include a hash of the effective request so interrupted runs cannot silently read a map from an older prompt or reasoning policy.

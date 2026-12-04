@@ -17,7 +17,7 @@ import { generateModelQuestions, generateModelSummary } from "./model-centric-ge
 import { conflictingAgeLines, locatedSummaryLines } from "./source-conflicts";
 import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence } from "./evidence";
-import { loadSemantic } from "./semantic-understanding";
+import { loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -114,6 +114,7 @@ function understandingHash(understanding?: DocumentUnderstandingChunk): string |
 
 function mapIdentity(input: ChunkInput, textHash: string): string {
   return createHash("sha256").update(JSON.stringify({ operationId: input.operationId, textHash, rule: STUDY_RULE_VERSION, kind: input.kind,
+    quizGenerationRevision: input.kind === "quiz" ? "2026-12-04-source-target-and-evidence-v1" : undefined,
     summarySelectionRevision: input.kind === "summary" ?
       (/^(?:mục tiêu(?: học tập)?|sau khi học xong\b|sau bài học\b)/imu.test(input.text)
         ? "2026-11-30-list-units-11" : "2026-11-30-list-units-10") : undefined,
@@ -190,6 +191,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       planningLimitations: disputedPages.length ? [
         "Nguồn PDF trang " + disputedPages.join(", ") + " ghi hai mốc tuổi khác nhau cho cùng một sự kiện; không dùng chúng làm đáp án chắc chắn."
       ] : [] };
+    if (semantic) map.objectives = semantic.targets.filter((target) => target.page >= input.startPage &&
+      target.page <= input.endPage && !!target.sourceExcerpt && sourceContainsExcerptOnPage(input.text, target.page, target.sourceExcerpt))
+      .map((target) => ({ id: target.id || semanticTargetId(target), concept: target.concept,
+        objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation" }));
     const modelsUsed = new Set<string>();
     const sourceText = input.text.replace(/^Page \d+\n/gm, "").replace(/\[No extractable text\]/gu, "").trim();
     const evidence = input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
@@ -337,7 +342,8 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
     generation: { operationId: input.operationId, startedAt: operation.startedAt },
-    learningObjectives: maps.flatMap((map) => map.objectives || []),
+    learningObjectives: [...new Map(maps.flatMap((map) => map.objectives || [])
+      .map((objective) => [objective.id, objective])).values()],
     planningLimitations: maps.flatMap((map) => map.planningLimitations || []),
     evidenceMode: input.evidenceMode || "pdf",
     evidenceReferences: [...new Map(maps.flatMap((map) => map.evidenceReferences || []).map((item) => [item.url, item])).values()] };
@@ -372,6 +378,6 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   return saveArtifact(accessToken, { ...common, kind: "quiz", assessedSectionIds,
     completion: input.partial || maps.some((map) => map.segmentStatus === "partial") ? "partial" : "complete",
     requestedQuestionCount: input.requestedCount,
-    assessedObjectiveIds: questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []),
+    assessedObjectiveIds: [...new Set(questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []))],
     payload: { questions } }, input.partial ? `${input.operationId}:partial:${maps.length}` : input.operationId);
 }
