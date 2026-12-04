@@ -57,7 +57,7 @@ export async function runDependentWorkPool<T>(jobs: DependentWork[], concurrency
   run: (index: number) => Promise<T>, onComplete: (index: number, completed: number) => void,
   signal?: AbortSignal): Promise<WorkPoolResult<T>> {
   const initial = typeof concurrency === "function" ? concurrency() : concurrency;
-  if (!Number.isInteger(initial) || initial < 1 || initial > 6 || jobs.some((job, index) =>
+  if (!Number.isInteger(initial) || initial < 1 || initial > 12 || jobs.some((job, index) =>
     !Array.isArray(job.dependencies) || new Set(job.dependencies).size !== job.dependencies.length ||
     job.dependencies.some((dependency) => !Number.isInteger(dependency) || dependency < 0 ||
       dependency >= jobs.length || dependency === index))) throw new Error("Invalid dependent learning work.");

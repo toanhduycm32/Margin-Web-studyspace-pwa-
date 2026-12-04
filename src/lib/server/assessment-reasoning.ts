@@ -1,7 +1,7 @@
 import { AppError } from "./errors";
 import type { ReasoningEffort } from "./nvidia";
 import { clinicalSignalCount, type EvidenceSource } from "./evidence";
-import { aiExecutionPolicy } from "./execution-policy";
+import type { AssessmentTask } from "./assessment-work";
 
 // Matched local passages did not establish a quality gain from medium/high;
 // high + research reached 252 s against the hosted 260 s provider deadline.
@@ -25,6 +25,17 @@ export function assessmentTaskReasoningEffort(source: string, evidence: Evidence
 // highest reuse: several quiz parts consume one map. Source character count
 // alone is not a measure of intellectual difficulty.
 export function semanticTaskReasoningEffort(source: string): ReasoningEffort {
-  return aiExecutionPolicy().localLongRunning ? "medium" :
-    source.length <= 7_000 ? "medium" : "low";
+  const relationSignals = source.match(/(?<!\p{L})(?:nếu|ngoại lệ|tuy nhiên|phân biệt|đồng thời|chỉ khi)(?!\p{L})/giu)?.length || 0;
+  return relationSignals >= 5 || clinicalSignalCount(source) >= 3 ? "medium" : "low";
+}
+
+export function assessmentWorkEffort(task: AssessmentTask, evidence: EvidenceSource[]): ReasoningEffort {
+  const configured = assessmentReasoningEffort();
+  if (process.env.MARGIN_ASSESSMENT_REASONING?.trim()) return configured;
+  const multiPage = task.understanding.targets.some((target) =>
+    (target.intent === "mechanism" || target.intent === "clinical" || (target.support?.length || 0) >= 2) &&
+    target.support?.some((span) => span.page !== target.page));
+  const appliedEvidence = evidence.some((reference) =>
+    reference.kind === "case_report" || reference.kind === "research_abstract");
+  return multiPage || (task.mode === "clinical" && appliedEvidence) ? "medium" : "low";
 }

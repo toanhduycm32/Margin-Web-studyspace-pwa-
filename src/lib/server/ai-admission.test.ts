@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiAccountConcurrency, withAiAdmission } from "./ai-admission";
+import { dispatchProvider } from "./provider-dispatch";
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
@@ -36,21 +37,24 @@ describe("shared NVIDIA admission", () => {
     const alice = Array.from({ length: 5 }, (_, index) => withAiAdmission(
       { sub: "sub-alice-concurrent", accessToken: "token-alice" }, async (reserve) => {
         await reserve();
-        return new Promise<string>((resolve) => { releaseAlice[index] = () => resolve(`A${index}`); });
+        return dispatchProvider(() => new Promise<string>((resolve) => { releaseAlice[index] = () => resolve(`A${index}`); }));
       }));
     const bob = withAiAdmission({ sub: "sub-bob-concurrent", accessToken: "token-bob" }, async (reserve) => {
       await reserve();
-      bobStarted(); return new Promise<string>((resolve) => { releaseBob = () => resolve("B"); });
+      return dispatchProvider(() => new Promise<string>((resolve) => { bobStarted(); releaseBob = () => resolve("B"); }));
     });
     await bobReady;
     while (releaseAlice.length < 5) await new Promise((resolve) => setTimeout(resolve, 0));
-    await expect(withAiAdmission({ sub: "sub-alice-concurrent", accessToken: "token-alice" }, async () => "again"))
-      .rejects.toMatchObject({ status: 409 });
+    const queued = vi.fn(async () => "again");
+    const extra = withAiAdmission({ sub: "sub-alice-concurrent", accessToken: "token-alice" },
+      () => dispatchProvider(queued));
+    expect(queued).not.toHaveBeenCalled();
     expect(usage.get("token-alice")).toBe(5);
     expect(usage.get("token-bob")).toBe(1);
     expect(new Set(calls)).toEqual(new Set(["token-alice", "token-bob"]));
     releaseAlice.forEach((release) => release()); releaseBob();
     expect(await Promise.all([...alice, bob])).toEqual(["A0", "A1", "A2", "A3", "A4", "B"]);
+    expect(await extra).toBe("again");
   });
 
   it("enforces a separate daily Drive quota for each account", async () => {
@@ -81,18 +85,23 @@ describe("shared NVIDIA admission", () => {
     expect(uploads).toBe(1);
   });
 
-  it("distinguishes process saturation from another request by the same account", async () => {
+  it("lets preparation overlap with actual inference and cancels queued work", async () => {
     vi.stubEnv("AI_PROCESS_CONCURRENCY", "1");
     let release!: () => void;
     let entered!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
-    const active = withAiAdmission({ sub: "saturated-alice", accessToken: "alice" }, async () => {
-      entered(); return new Promise<string>((resolve) => { release = () => resolve("done"); });
-    });
+    const active = withAiAdmission({ sub: "saturated-alice", accessToken: "alice" },
+      () => dispatchProvider(() => new Promise<string>((resolve) => { entered(); release = () => resolve("done"); })));
     await started;
-    await expect(withAiAdmission({ sub: "saturated-bob", accessToken: "bob" }, async () => "bob"))
-      .rejects.toMatchObject({ status: 503, message: expect.stringContaining("capacity") });
+    const controller = new AbortController();
+    const remote = vi.fn(async () => "bob");
+    const waiting = withAiAdmission({ sub: "saturated-bob", accessToken: "bob" },
+      () => dispatchProvider(remote, controller.signal));
+    expect(await withAiAdmission({ sub: "saturated-bob", accessToken: "bob" }, async () => "prepared")).toBe("prepared");
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ status: 499 });
+    expect(remote).not.toHaveBeenCalled();
     release(); expect(await active).toBe("done");
-    expect(await withAiAdmission({ sub: "saturated-bob", accessToken: "bob" }, async () => "bob")).toBe("bob");
+    expect(await withAiAdmission({ sub: "saturated-bob", accessToken: "bob" }, () => dispatchProvider(remote))).toBe("bob");
   });
 });

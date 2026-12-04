@@ -4,6 +4,8 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractTextPages, partitionSectionPages } from "./extract";
 import { documentSections, sectionLearningText } from "./structure";
 import { conflictingAgeLines } from "../server/source-conflicts";
+import { assessmentSource } from "./assessment-source";
+import { indexDocumentSource } from "../shared/document-source";
 
 describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry textbook", () => {
   it("extracts all 222 pages and the 11 real lessons without splitting accented syllables", async () => {
@@ -26,9 +28,20 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
       expect(learningPages.slice(0, 8).every((page) => !page.text)).toBe(true);
       const disputedAges = chunks.flatMap((chunk) => conflictingAgeLines(chunk.text));
       expect(disputedAges).toHaveLength(2);
+      const plan = assessmentSource(pages, learningPages, sections);
+      const coverage = plan.coverage;
+      expect(coverage.flatMap((range) => indexDocumentSource(range.text).map((page) => page.page)))
+        .toEqual(Array.from({ length: 222 }, (_, index) => index + 1));
+      expect(coverage.length).toBeLessThan(chunks.length);
+      expect(coverage.flatMap((group) => group.emptyPages)).toEqual([]);
       if (process.env.MARGIN_BOOK_OUTPUT) await writeFile(process.env.MARGIN_BOOK_OUTPUT,
-        JSON.stringify({ pages, sections, learningPages, chunks }, null, 2));
+        JSON.stringify({ pages, sections, learningPages, chunks, assessment: {
+          semanticGroups: plan.groups.length, coverage: coverage.length,
+          excluded: pages.filter((page) => page.text.trim() && !learningPages[page.page - 1].text.trim()).length,
+          unreadable: coverage.flatMap((range) => range.emptyPages).length,
+        } }, null, 2));
       console.info("book_extraction", { pages: pages.length, lessons: lessons.length, chunks: chunks.length,
+        semanticGroups: plan.groups.length, assessmentCoverage: coverage.length,
         characters: learningPages.reduce((sum, page) => sum + page.text.length, 0),
         lessonTitles: lessons.map((section) => section.title) });
     } finally { await pdf.destroy(); }

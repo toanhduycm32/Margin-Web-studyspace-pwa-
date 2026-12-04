@@ -178,7 +178,7 @@ export async function retrieveEvidence(source: string, domain: StudyDomain, titl
   return [...curated, ...await cached.result];
 }
 
-async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
+async function searchPublicCases(topic: string, matchTopic = topic): Promise<EvidenceSource[]> {
   const started = Date.now();
   const url = new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
   url.searchParams.set("query", `(${topic}) AND PUB_TYPE:"case report" AND OPEN_ACCESS:y AND LICENSE:"CC BY"`);
@@ -193,7 +193,7 @@ async function searchPublicCases(topic: string): Promise<EvidenceSource[]> {
       typeof item.pmcid === "string" && /^PMC\d+$/.test(item.pmcid) &&
       item.isOpenAccess === "Y" && /^(?:cc by|cc0)$/iu.test(String(item.license || "")) &&
       typeof item.title === "string" && typeof item.abstractText === "string" && item.abstractText.length > 200 &&
-      caseTitleMatchesTopic(topic, item.title))
+      caseTitleMatchesTopic(matchTopic, item.title))
       .slice(0, 2).map((item) => ({ title: String(item.title).slice(0, 250),
         year: String(item.pubYear || "").slice(0, 4),
         url: `https://europepmc.org/articles/${item.pmcid}`,
@@ -215,6 +215,7 @@ export function caseTitleMatchesTopic(topic: string, title: string): boolean {
     "irreversible pulpitis": /\b(?:irreversible pulpitis|pulpotomy)\b/iu,
     "periodontal disease": /\b(?:periodontitis|periodontal disease)\b/iu,
     "dental caries": /\b(?:dental caries|tooth decay)\b/iu,
+    "apical periodontitis": /\b(?:apical periodontitis|periapical lesion)\b/iu,
   };
   const match = direct[topic];
   if (!match || !match.test(title)) return false;
@@ -245,6 +246,54 @@ export async function retrieveAssessmentEvidence(source: string, domain: StudyDo
   }
   const [evidence, cases] = await Promise.all([standard, cached.result]);
   return [...evidence, ...cases, ...(pattern ? [pattern] : [])];
+}
+
+// Only reviewed vocabulary leaves the app. Target text and its excerpts are
+// used locally to route a need, never interpolated into a public search.
+const clinicalDistinctions = [
+  { terms: [/viêm tủy|pulpitis/iu, /hồi phục|reversib/iu, /thử lạnh|đáp ứng|đau|cold|duration/iu],
+    query: '"pulpitis" AND ("cold test" OR "pain duration")', topic: "irreversible pulpitis" },
+  { terms: [/tủy|pulp/iu, /quanh chóp|periapical|apical/iu, /gõ|sờ|x-quang|percussion|thử/iu],
+    query: '"apical periodontitis" AND ("pulp testing" OR percussion)', topic: "apical periodontitis" },
+  { terms: [/nha chu|periodont/iu, /nướu|gingiv|túi|bám dính/iu, /chảy máu|tiêu xương|bám dính|probing/iu],
+    query: '"periodontitis" AND ("attachment loss" OR "bleeding on probing")', topic: "periodontal disease" },
+  { terms: [/sâu răng|caries/iu, /men|ngà|enamel|dentin/iu, /hoạt động|tái khoáng|thăm khám|activity|cavitation/iu],
+    query: '"caries" AND ("lesion activity" OR cavitation)', topic: "dental caries" },
+  { terms: [/áp xe|nhiễm trùng|abscess|infection/iu, /do răng|nguồn gốc răng|odontogenic|quanh chóp/iu, /lan|sốt|sưng|cellulitis/iu],
+    query: '"odontogenic infection" AND (cellulitis OR swelling)', topic: "odontogenic infection" },
+  { terms: [/thiếu máu|anemia/iu, /sắt|iron/iu, /ferritin|viêm|inflamm/iu],
+    query: '"iron deficiency anemia" AND (ferritin AND inflammation)' },
+  { terms: [/đái tháo đường|tiểu đường|diabetes/iu, /hba1c|đường huyết|glucose/iu, /chẩn đoán|diagnos|xác nhận/iu],
+    query: '"diabetes mellitus" AND (HbA1c AND "diagnostic criteria")' },
+];
+
+export function assessmentResearchRoute(target: import("./semantic-understanding").SemanticTarget) {
+  if (target.intent !== "clinical" || !target.sourceExcerpt) return undefined;
+  const observed = [target.sourceExcerpt, ...(target.support || []).map((span) => span.excerpt)].join(" ");
+  const opportunity = `${target.concept} ${target.assess} ${observed}`;
+  return clinicalDistinctions.find((route) => route.terms[0].test(observed) &&
+    route.terms.every((term) => term.test(opportunity)));
+}
+
+export async function retrieveOpportunityEvidence(targets: import("./semantic-understanding").SemanticTarget[]) {
+  const route = targets.map(assessmentResearchRoute).find(Boolean);
+  if (!route) return [];
+  const key = route.query;
+  let cached = publicResearch.get(key);
+  if (!cached || cached.expires < Date.now()) {
+    if (publicResearch.size >= 48) publicResearch.delete(publicResearch.keys().next().value!);
+    cached = { expires: Date.now() + 30 * 60_000, result: searchPublicEvidence(key) };
+    publicResearch.set(key, cached);
+  }
+  let cases = route.topic ? publicCases.get(key) : undefined;
+  if (route.topic && (!cases || cases.expires < Date.now())) {
+    if (publicCases.size >= 48) publicCases.delete(publicCases.keys().next().value!);
+    cases = { expires: Date.now() + 30 * 60_000, result: searchPublicCases(key, route.topic) };
+    publicCases.set(key, cases);
+  }
+  const [guidance, caseReports] = await Promise.all([cached.result, cases?.result ?? []]);
+  const pattern = route.topic ? assessmentPatterns[route.topic] : undefined;
+  return [...guidance.slice(0, 1), ...caseReports.slice(0, 1), ...(pattern ? [pattern] : [])];
 }
 
 export function evidencePrompt(sources: EvidenceSource[]): string {

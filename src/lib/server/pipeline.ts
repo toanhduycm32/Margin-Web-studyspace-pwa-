@@ -8,7 +8,7 @@ import { AppError } from "./errors";
 import { modelName } from "./nvidia";
 import { checkedPdf, generationOperation, getDocumentRecord, getMap, saveArtifact, saveMap } from "./store";
 import { withAiAdmission } from "./ai-admission";
-import { checkpointEvidence, withGenerationCheckpoints } from "./generation-checkpoints";
+import { checkpointEvidence, GenerationContinuation, withGenerationCheckpoints } from "./generation-checkpoints";
 import { driveCheckpointStore } from "./checkpoint-store";
 import { sectionQuestionFormats } from "../shared/learning-workload";
 import { sourceWindow, type BoundaryContext } from "../shared/source-context";
@@ -16,8 +16,11 @@ import { mergeSummarySelections } from "../shared/summary-provenance";
 import { generateModelQuestions, generateModelSummary } from "./model-centric-generation";
 import { conflictingAgeLines, locatedSummaryLines } from "./source-conflicts";
 import { classifyStudyDomain } from "@/lib/shared/study-rules";
-import { retrieveAssessmentEvidence } from "./evidence";
-import { loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
+import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
+import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
+import { constructAssessmentWork } from "./assessment-work";
+import { ASSESSMENT_WORK_VERSION } from "../shared/limits";
+import { aiExecutionPolicy } from "./execution-policy";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -37,6 +40,7 @@ export type ChunkInput = {
   boundaryContext?: BoundaryContext;
   understanding?: DocumentUnderstandingChunk;
   semanticRef?: string;
+  assessmentWorkVersion?: string;
   section: DocumentSection;
   summaryProfile?: SummaryProfile;
   wordTarget?: number;
@@ -64,6 +68,7 @@ function validSection(section: DocumentSection | undefined, pageCount: number, s
 }
 
 function validChunk(input: ChunkInput) {
+  const adaptive = input?.assessmentWorkVersion === ASSESSMENT_WORK_VERSION;
   if (!input || !["summary", "quiz"].includes(input.kind) || !operationPattern.test(input.operationId || "") ||
       typeof input.documentId !== "string" || typeof input.sourceMd5 !== "string" ||
       !/^[a-f0-9]{32}$/i.test(input.sourceMd5) || typeof input.text !== "string" ||
@@ -79,7 +84,11 @@ function validChunk(input: ChunkInput) {
       !Array.isArray(input.emptyPages) || input.emptyPages.some((page) => !Number.isInteger(page) || page < input.startPage || page > input.endPage) ||
       (input.kind === "summary" && (input.requestedCount !== 0 || !Number.isInteger(input.wordTarget) ||
         (input.wordTarget || 0) < 20 || (input.wordTarget || 0) > 1800)) ||
-      (input.kind === "quiz" && (!validQuizCount(input.requestedCount) ||
+      (input.assessmentWorkVersion !== undefined && (!adaptive || input.kind !== "quiz" ||
+        input.requestedCount !== 0 || input.boundaryContext || input.plannedFormats || input.plannedFamilies ||
+        input.understanding || input.objectives || input.learningPlan || input.repair ||
+        !contiguousSource(input.text, input.startPage, input.endPage))) ||
+      (input.kind === "quiz" && !adaptive && (!validQuizCount(input.requestedCount) ||
         !Array.isArray(input.plannedFormats) || !Array.isArray(input.plannedFamilies) ||
         input.plannedFormats.length > 6 || input.plannedFamilies.length > 0 ||
         input.plannedFormats.some((type) => !["single_best", "select_all", "select_n"].includes(type)) ||
@@ -120,6 +129,9 @@ function mapIdentity(input: ChunkInput, textHash: string): string {
         ? "2026-11-30-list-units-11" : "2026-11-30-list-units-10") : undefined,
     section: input.section, summaryProfile: input.summaryProfile, wordTarget: input.wordTarget,
     evidenceMode: input.evidenceMode || "pdf",
+    assessmentWorkVersion: input.assessmentWorkVersion,
+    assessmentExecution: input.assessmentWorkVersion ?
+      { reasoning: process.env.MARGIN_ASSESSMENT_REASONING?.trim().toLowerCase() || "auto", stream: aiExecutionPolicy().stream } : undefined,
     plannedFormats: input.plannedFormats, plannedFamilies: input.plannedFamilies,
     chunkCount: input.chunkCount, pageCount: input.pageCount, startPage: input.startPage, endPage: input.endPage,
     objectives: input.objectives, excluded: input.excluded, planSignature: input.learningPlan?.signature,
@@ -134,7 +146,14 @@ function chunkMapName(input: ChunkInput, textHash = createHash("sha256").update(
 
 export async function processChunk(principal: AiPrincipal, input: ChunkInput, signal?: AbortSignal): Promise<ChunkResult> {
   const window = validChunk(input);
-  if (input.kind === "quiz" && (input.objectives || input.learningPlan || JSON.stringify(input.plannedFormats) !==
+  const adaptive = input.assessmentWorkVersion === ASSESSMENT_WORK_VERSION;
+  const sourceText = input.text.replace(/^Page \d+\n/gm, "")
+    .replace(/\[(?:No extractable text|Excluded from learning input[^\]]*)\]/gu, "").trim();
+  const readableCharacters = sourceText.split(/\n{2,}/u).reduce((sum, page) => sum + page.trim().length, 0);
+  if (adaptive && input.section.role !== "front_matter" &&
+      ((readableCharacters >= 40 && !input.semanticRef) || (input.excluded && readableCharacters > 0)))
+    throw new AppError(400, "Phần học tập cần bản hiểu tài liệu khớp nguồn.");
+  if (input.kind === "quiz" && !adaptive && (input.objectives || input.learningPlan || JSON.stringify(input.plannedFormats) !==
       JSON.stringify(sectionQuestionFormats(input.text, input.excluded || input.section.role === "front_matter", input.understanding)))) {
     throw new AppError(400, "Phân bổ câu hỏi không khớp nội dung phần nguồn. Mở lại tài liệu để tiếp tục.");
   }
@@ -146,7 +165,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
   const semantic = input.semanticRef ? await loadSemantic(principal, input.semanticRef, {
     operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5,
-    section: input.section, startPage: input.startPage, endPage: input.endPage }) : undefined;
+    section: input.section, startPage: input.startPage, endPage: input.endPage,
+    exactText: adaptive ? input.text : undefined }) : undefined;
   const textHash = createHash("sha256").update(input.text).digest("hex");
   const contextHash = boundaryContextHash(input.boundaryContext);
   const knowledgeHash = input.semanticRef
@@ -163,6 +183,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.chunkIndex !== input.chunkIndex || map.chunkCount !== input.chunkCount ||
         map.startPage !== input.startPage || map.endPage !== input.endPage || map.pageCount !== input.pageCount ||
         map.requestedCount !== input.requestedCount || map.summaryProfile !== input.summaryProfile ||
+        map.assessmentWorkVersion !== input.assessmentWorkVersion ||
         (map.evidenceMode || "pdf") !== (input.evidenceMode || "pdf") || map.wordTarget !== input.wordTarget ||
         JSON.stringify(map.section) !== JSON.stringify(input.section) ||
         JSON.stringify(map.plannedFormats || []) !== JSON.stringify(input.plannedFormats || []) ||
@@ -179,7 +200,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     const disputedAges = conflictingAgeLines(input.text);
     const sourcePages = locatedSummaryLines(input.text, input.startPage);
     const disputedPages = [...new Set(disputedAges.map((number) => sourcePages[number - 1]?.page).filter((page): page is number => !!page))];
-    const map: MapRecord = { schema: 3, subject: sub, kind: input.kind, documentId: input.documentId,
+    const map: MapRecord = { schema: 3, assessmentWorkVersion: input.assessmentWorkVersion,
+      subject: sub, kind: input.kind, documentId: input.documentId,
       sourceMd5: input.sourceMd5, chunkIndex: input.chunkIndex, chunkCount: input.chunkCount,
       startPage: input.startPage, endPage: input.endPage, pageCount: input.pageCount,
       requestedCount: input.requestedCount, textHash, boundaryContextHash: contextHash,
@@ -196,8 +218,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       .map((target) => ({ id: target.id || semanticTargetId(target), concept: target.concept,
         objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation" }));
     const modelsUsed = new Set<string>();
-    const sourceText = input.text.replace(/^Page \d+\n/gm, "").replace(/\[No extractable text\]/gu, "").trim();
-    const evidence = input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
+    const evidence = !adaptive && input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
       ? await checkpointEvidence(() => retrieveAssessmentEvidence(sourceText,
         classifyStudyDomain(`${input.section.title}\n${sourceText}`), input.section.title)) : [];
     if (evidence.length) map.evidenceReferences = evidence.map(({ title, year, url, kind, reviewedAt, license, pmcid }) =>
@@ -208,7 +229,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     } else if (map.emptyPages.length === map.endPage - map.startPage + 1) {
       if (input.kind === "summary") map.digest = "Không trích xuất được chữ ở các trang này; chưa diễn giải hình ảnh hoặc bản quét.";
       else map.questions = [];
-    } else if (sourceText.length < 40) {
+    } else if (readableCharacters < 40) {
       if (input.kind === "summary") map.digest = "Phần này có quá ít chữ trích xuất được để tóm tắt.";
       else map.questions = [];
       map.segmentStatus = "partial";
@@ -226,7 +247,53 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.segmentStatus = "partial";
         map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage + " chưa tạo được tóm tắt.");
       }
-    } else if (input.plannedFormats!.length) {
+    } else if (adaptive && semantic) {
+      const planned = constructAssessmentWork(input.text, semantic);
+      const started = Date.now();
+      console.info("ai_assessment_work", { operationId: input.operationId, group: input.chunkIndex + 1,
+        pages: `${input.startPage}-${input.endPage}`, targets: semantic.targets.length, tasks: planned.length,
+        assigned: planned.reduce((sum, task) => sum + task.understanding.targets.length, 0) });
+      // Each independent brief owns its checkpoint and fresh inference
+      // allowance. Retrying a group replays successful siblings by wire hash.
+      const results = await Promise.allSettled(planned.map((task) => withGenerationCheckpoints(
+        driveCheckpointStore(principal, `${name}:${task.id}`, input.documentId, input.sourceMd5, input.operationId),
+        async () => {
+          const readyAt = Date.now();
+          const sources = input.evidenceMode === "research" && task.mode === "clinical"
+            ? await checkpointEvidence(() => retrieveOpportunityEvidence(task.understanding.targets)) : [];
+          console.info("ai_assessment_ready", { operationId: input.operationId, task: task.id, mode: task.mode,
+            preparationMs: Date.now() - readyAt, sources: sources.length, sourceCharacters: task.source.length });
+          try {
+            const result = await withAiAdmission(principal, (reserve) => generateModelQuestions(task.source,
+              input.section.title, task.suggestedQuestions, task.startPage, task.endPage, reserve, signal,
+              (model) => modelsUsed.add(model), undefined, sources, undefined, task.understanding, task),
+              { operationId: input.operationId, phase: "assessment_task", taskId: task.id,
+                pages: `${task.startPage}-${task.endPage}`, sourceCharacters: task.source.length,
+                suggestedQuestions: task.suggestedQuestions });
+            return { task, sources, result };
+          } catch (error) {
+            if (!(error instanceof AppError) || !["QUIZ_OUTPUT_UNUSABLE", "MODEL_OUTPUT_EXHAUSTED"].includes(error.code || "")) throw error;
+            return { task, sources, result: undefined };
+          }
+        })));
+      const failures = results.flatMap((row) => row.status === "rejected" ? [row.reason] : []);
+      if (failures.length) throw failures.find((error) => !(error instanceof GenerationContinuation)) ?? failures[0];
+      const completed = results.flatMap((row) => row.status === "fulfilled" ? [row.value] : []);
+      map.questions = completed.flatMap(({ result, task }) => (result?.questions || []).map((question) =>
+        ({ ...question, id: `${task.id}-${question.id}`, sectionId: input.section.id })));
+      map.evidenceReferences = [...new Map(completed.flatMap(({ sources }) => sources)
+        .map(({ title, year, url, kind, reviewedAt, license, pmcid }) =>
+          [url, { title, year, url, kind, reviewedAt, license, pmcid }])).values()];
+      const incomplete = completed.filter(({ result }) => !result?.questions.length || result.outputExhausted || result.recoveredStructure);
+      const omitted = completed.reduce((sum, { result }) => sum + (result?.omitted || 0), 0);
+      if (!planned.length || incomplete.length) {
+        map.segmentStatus = "partial";
+        map.planningLimitations!.push(`Phần trang ${input.startPage}–${input.endPage} có lượt chưa tạo đủ kết quả đọc được.`);
+      }
+      if (omitted) map.planningLimitations!.push(`Phần trang ${input.startPage}–${input.endPage} có ${omitted} câu thiếu cấu trúc hoặc dẫn chứng.`);
+      console.info("ai_assessment_integrated", { operationId: input.operationId, group: input.chunkIndex + 1,
+        elapsedMs: Date.now() - started, accepted: map.questions.length, omitted, incomplete: incomplete.length });
+    } else if (input.plannedFormats?.length) {
       try {
         const result = await withAiAdmission(principal, (reserve) => generateModelQuestions(window.text,
           input.section.title, input.plannedFormats!.length, input.startPage, input.endPage, reserve, signal,
@@ -256,10 +323,14 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     if (signal?.aborted) throw new AppError(499, "Processing stopped. Retry to reuse completed work.");
     if (modelsUsed.size) map.modelsUsed = [...modelsUsed];
     const signed = { map, signature: signMap(map) };
+    const persistStarted = Date.now();
     await saveMap(accessToken, name, signed);
     const persisted = await getMap(accessToken, name);
     if (!persisted) throw new AppError(502, "Chưa xác nhận được phần học liệu đã lưu. Tiếp tục để dùng các bước đã đạt.");
-    return checkSaved(persisted);
+    const checked = checkSaved(persisted);
+    if (adaptive) console.info("ai_assessment_persisted", { operationId: input.operationId,
+      group: input.chunkIndex + 1, elapsedMs: Date.now() - persistStarted, status: map.segmentStatus || "complete" });
+    return checked;
   });
 }
 export type FinalizeInput = {
@@ -268,6 +339,7 @@ export type FinalizeInput = {
   documentId: string;
   sourceMd5: string;
   requestedCount: number;
+  assessmentWorkVersion?: string;
   summaryProfile?: SummaryProfile;
   evidenceMode?: EvidenceMode;
   partial?: boolean;
@@ -282,7 +354,9 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
       input.maps.length < 1 || input.maps.length > 160 ||
       (input.evidenceMode !== undefined && !["pdf", "research"].includes(input.evidenceMode)) ||
       (input.kind === "summary" && input.requestedCount !== 0) ||
-      (input.kind === "quiz" && !validQuizCount(input.requestedCount)) ||
+      (input.assessmentWorkVersion !== undefined && (input.kind !== "quiz" ||
+        input.assessmentWorkVersion !== ASSESSMENT_WORK_VERSION || input.requestedCount !== 0)) ||
+      (input.kind === "quiz" && !input.assessmentWorkVersion && !validQuizCount(input.requestedCount)) ||
       (input.partial !== undefined && typeof input.partial !== "boolean")) {
     throw new AppError(400, "Invalid whole-PDF completion request.");
   }
@@ -312,6 +386,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     if (map.schema !== 3 || map.ruleVersion !== STUDY_RULE_VERSION || map.subject !== sub || map.operationId !== input.operationId ||
         map.kind !== input.kind || map.documentId !== input.documentId || map.sourceMd5 !== input.sourceMd5 ||
         map.requestedCount !== input.requestedCount || map.summaryProfile !== input.summaryProfile ||
+        map.assessmentWorkVersion !== input.assessmentWorkVersion ||
         (map.evidenceMode || "pdf") !== (input.evidenceMode || "pdf") ||
         map.chunkIndex !== index || map.chunkCount !== plannedChunkCount || map.pageCount !== pageCount ||
         (index > 0 && map.startPage !== maps[index - 1].endPage + 1) ||
@@ -377,7 +452,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const assessedSectionIds = [...new Set(maps.filter((map) => (map.questions || []).length > 0).map((map) => map.section!.id))];
   return saveArtifact(accessToken, { ...common, kind: "quiz", assessedSectionIds,
     completion: input.partial || maps.some((map) => map.segmentStatus === "partial") ? "partial" : "complete",
-    requestedQuestionCount: input.requestedCount,
+    requestedQuestionCount: input.assessmentWorkVersion ? undefined : input.requestedCount,
     assessedObjectiveIds: [...new Set(questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []))],
     payload: { questions } }, input.partial ? `${input.operationId}:partial:${maps.length}` : input.operationId);
 }

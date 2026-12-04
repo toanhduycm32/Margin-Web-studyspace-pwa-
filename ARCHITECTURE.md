@@ -1,6 +1,16 @@
 # Architecture and operating limits
 
-## Source-aware assessment refinement — 4 December 2026
+## Assessment constructed from document understanding — 4 December 2026
+
+The reader preserves page order and lesson boundaries and supplies PDF.js text directly to quiz source windows. Headings, lists, captions, table labels, and prose continuations have stable block addresses within the source revision. The system tracks source pages with missing text separately from pages excluded by the learning policy.
+
+Each window produces a temporary signed semantic record with source quotes and optional support on other pages. On the quiz route, the server verifies the exact submitted source against the signed record, then builds assessment briefs. It uses the verified relationships to choose scope, pack related work, hold cross-page evidence together, select clinical or theoretical methods, and estimate response capacity. A dense source range can supply several briefs. A quiet range can use one or serve as context. Each brief has its own inference checkpoint. Signed group maps describe the full accounting of page coverage and feed the existing Drive finalizer.
+
+Professional methods and knowledge are selected for each brief. External research uses fixed public terms chosen from a verified clinical opportunity and enters the prompt with its own role. The original PDF governs its textbook claims. The application checks source identity, question structure, persistence and scoring. Education and clinical quality are evaluated separately.
+
+The dependent browser pool starts independent preparation when capacity permits. A separate process-local provider queue allocates five default slots to actual NVIDIA fetch and stream work across accounts. Research, quota bookkeeping and Drive checkpoints take place outside those inference slots. A 429 gates starts through the cooldown and temporarily reduces the limit. Task-ready, provider and persistence receipts contain timings and identifiers. See [SYSTEM_REFINEMENT_REPORT.md](SYSTEM_REFINEMENT_REPORT.md) for verification and operational limits.
+
+## Previous source-aware assessment refinement — 4 December 2026
 
 The current local candidate retains the signed per-user Drive operation and page-coverage finalizer. PDF.js still supplies selectable text; a conservative geometric rule now restores two-column reading order where a repeated gutter is clear. Scans, visual figures and structured tables remain outside the verified extraction path. Semantic quiz records now propose stable target IDs with page-local verbatim excerpts when the source can verify them. Relevant targets help the author choose work and the saved artifact can identify which proposed targets the author used; neither a quote nor an ID establishes medical entailment.
 

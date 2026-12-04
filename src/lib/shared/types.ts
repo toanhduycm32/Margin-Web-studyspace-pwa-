@@ -126,6 +126,7 @@ export type AttemptRecord = {
 };
 
 export type MapRecord = {
+  assessmentWorkVersion?: string;
   schema: 2 | 3;
   subject: string;
   kind: "summary" | "quiz";

@@ -28,13 +28,13 @@ export class ProviderBackpressure {
       this.capacity++; this.successes = 0;
     }
   }
-  async wait(signal: AbortSignal): Promise<void> {
+  async wait(signal: AbortSignal, pace = true): Promise<void> {
     while (true) {
       if (signal.aborted) throw new Error("Đã dừng xử lý.");
       const now = Date.now();
-      const readyAt = Math.max(this.cooledUntil, this.paced ? this.nextDispatchAt : 0);
+      const readyAt = Math.max(this.cooledUntil, pace && this.paced ? this.nextDispatchAt : 0);
       if (now >= readyAt) {
-        if (this.paced) this.nextDispatchAt = now + 2000;
+        if (pace && this.paced) this.nextDispatchAt = now + 2000;
         return;
       }
       await new Promise<void>((resolve, reject) => {

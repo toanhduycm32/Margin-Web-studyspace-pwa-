@@ -5,17 +5,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
-import { extractTextPages, partitionSectionPages } from "@/lib/client/extract";
+import { extractTextPages, partitionSectionPages, type TextPage } from "@/lib/client/extract";
 import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { sectionQuestionFormats } from "@/lib/shared/learning-workload";
-import { prepareDocumentUnderstanding, type DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
+import { ASSESSMENT_WORK_VERSION } from "@/lib/shared/limits";
+import { prepareDocumentUnderstanding } from "@/lib/shared/document-understanding";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
-import { semanticGroups } from "@/lib/client/semantic-groups";
+import { assessmentSource } from "@/lib/client/assessment-source";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkResult, DocumentRecord, DriveFile, QuizQuestion, SignedMap } from "@/lib/shared/types";
@@ -102,8 +102,7 @@ export default function ReaderClient({ id }: { id: string }) {
   const measuredWidthRef = useRef(760);
   const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
     sections: Awaited<ReturnType<typeof documentSections>>;
-    chunks: Array<ReturnType<typeof partitionSectionPages>[number] & { excluded: boolean;
-      understanding: DocumentUnderstandingChunk }> } | null>(null);
+    pages: TextPage[]; learningPages: TextPage[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -121,7 +120,8 @@ export default function ReaderClient({ id }: { id: string }) {
         const account = await api<{ email: string }>("/api/auth/me");
         if (!cancelled) accountRef.current = account.email;
         if (!cancelled && document.file.md5Checksum) setResumable(new Set(["summary", "quiz"].filter((kind) =>
-          rememberedGeneration(generationKey(account.email, STUDY_RULE_VERSION, id, document.file.md5Checksum!, kind), ...generationStorage()))));
+          rememberedGeneration(generationKey(account.email, kind === "quiz" ? ASSESSMENT_WORK_VERSION : STUDY_RULE_VERSION,
+            id, document.file.md5Checksum!, kind), ...generationStorage()))));
       } catch (caught) { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not open this PDF."); }
     }
     void load();
@@ -285,7 +285,7 @@ export default function ReaderClient({ id }: { id: string }) {
     if (!pdf || !file?.md5Checksum || abortRef.current) return;
     const controller = new AbortController(); abortRef.current = controller;
     processingStartedRef.current = Date.now();
-    let requestedCount = 0;
+    const requestedCount = 0;
     const profile = kind === "summary" ? "medical" as const : undefined;
     const evidenceMode = kind === "quiz" ? "research" as const : "pdf" as const;
     let operationKey = "";
@@ -304,15 +304,19 @@ export default function ReaderClient({ id }: { id: string }) {
         const pages = await extractTextPages(pdf, (done, total) => setRunning({ stage: "Đang đọc toàn bộ tài liệu", done, total }), controller.signal);
         const sections = await documentSections(pdf, pages);
         const learningPages = sectionLearningText(pages, sections);
-        const chunks = partitionSectionPages(learningPages, sections).map((chunk) => ({ ...chunk,
-          emptyPages: pages.filter((page) => page.page >= chunk.startPage && page.page <= chunk.endPage && !page.text.trim()).map((page) => page.page),
-          excluded: learningPages.filter((page) => page.page >= chunk.startPage && page.page <= chunk.endPage).every((page) => !page.text.trim()),
+        preparedRef.current = { key: preparedKey, pdf, sections, pages, learningPages };
+      }
+      const { sections, pages, learningPages } = preparedRef.current;
+      const workVersion = kind === "quiz" ? ASSESSMENT_WORK_VERSION : undefined;
+      const semanticPlan = workVersion ? assessmentSource(pages, learningPages, sections) : null;
+      const chunks = semanticPlan ? semanticPlan.coverage.map((chunk) =>
+        ({ ...chunk, understanding: undefined, boundaryContext: undefined })) :
+        partitionSectionPages(learningPages, sections).map((chunk) => ({ ...chunk, groupIndex: null,
+          emptyPages: pages.slice(chunk.startPage - 1, chunk.endPage).filter((page) => !page.text.trim()).map((page) => page.page),
+          excluded: learningPages.slice(chunk.startPage - 1, chunk.endPage).every((page) => !page.text.trim()),
           understanding: prepareDocumentUnderstanding(chunk.text),
         }));
-        preparedRef.current = { key: preparedKey, pdf, sections, chunks };
-      }
-      const { sections, chunks } = preparedRef.current;
-      operationKey = generationKey(account.email, STUDY_RULE_VERSION, id, file.md5Checksum, kind);
+      operationKey = generationKey(account.email, workVersion || STUDY_RULE_VERSION, id, file.md5Checksum, kind);
       operationId = rememberedGeneration(operationKey, ...generationStorage()) || crypto.randomUUID();
       rememberGeneration(operationKey, operationId, ...generationStorage());
       setResumable((old) => new Set(old).add(kind));
@@ -327,12 +331,7 @@ export default function ReaderClient({ id }: { id: string }) {
         body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind }) });
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
-      const blueprint = chunks.map((chunk) => sectionQuestionFormats(chunk.text,
-        chunk.excluded || chunk.section?.role === "front_matter", chunk.understanding));
-      const semanticPlan = kind === "quiz" ? semanticGroups(chunks) : null;
-      requestedCount = kind === "quiz" ? blueprint.reduce((total, formats) => total + formats.length, 0) : 0;
-      if (kind === "quiz" && !requestedCount) throw new Error("Chưa tìm thấy đủ nội dung có chứng cứ để tạo trắc nghiệm.");
-      if (requestedCount > 800) throw new Error("Ma trận vượt sức chứa của một lượt xử lý. Chưa lưu bộ câu hỏi thiếu nội dung; bản cũ vẫn được giữ.");
+      if (semanticPlan && !semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo trắc nghiệm.");
       totalChunks = chunks.length;
       const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
@@ -341,9 +340,7 @@ export default function ReaderClient({ id }: { id: string }) {
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
           pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text, boundaryContext: chunk.boundaryContext,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
-          understanding: chunk.understanding,
-          plannedFormats: kind === "quiz" ? blueprint[index] : undefined,
-          plannedFamilies: kind === "quiz" ? [] : undefined };
+          understanding: workVersion ? undefined : chunk.understanding, assessmentWorkVersion: workVersion };
       });
       const stage = kind === "summary" ? "Đang viết tóm tắt theo từng bài" : "Đang hiểu tài liệu và tạo câu hỏi";
       const totalSteps = chunks.length + (semanticPlan?.groups.length || 0);
@@ -357,11 +354,11 @@ export default function ReaderClient({ id }: { id: string }) {
         const group = semanticPlan!.groups[groupIndex];
           for (let retry = 0; retry < 5; retry++) {
             await waitUntilReady();
-            await backpressure.wait(controller.signal);
+            await backpressure.wait(controller.signal, false);
             try {
               const result = await api<{ ref: string }>("/api/ai/understand", { method: "POST",
                 signal: controller.signal, body: JSON.stringify({ operationId, documentId: id,
-                  sourceMd5: file.md5Checksum, groupIndex, section: chunks[group.chunkIndices[0]].section,
+                  sourceMd5: file.md5Checksum, groupIndex, section: group.section,
                   startPage: group.startPage, endPage: group.endPage, text: group.text }) });
               backpressure.success();
               return result.ref;
@@ -377,10 +374,11 @@ export default function ReaderClient({ id }: { id: string }) {
       const semanticTotal = semanticPlan?.groups.length || 0;
       const jobs = [
         ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1 })),
-        ...chunks.map((chunk, index) => ({ dependencies: semanticPlan?.byChunk[index] == null ? [] :
-          [semanticPlan!.byChunk[index]!], priority: chunk.excluded ? 2 : 0 })),
+        ...chunks.map((chunk) => ({ dependencies: chunk.groupIndex === null ? [] :
+          [chunk.groupIndex], priority: chunk.excluded ? 2 : 0 })),
       ];
-      const pool = await runDependentWorkPool<string | SignedMap>(jobs, () => backpressure.limit, async (jobIndex) => {
+      const pool = await runDependentWorkPool<string | SignedMap>(jobs,
+        () => backpressure.limit + (workVersion ? 4 : 0), async (jobIndex) => {
         if (jobIndex < semanticTotal) {
           const ref = await runSemantic(jobIndex);
           semanticRefs[jobIndex] = ref;
@@ -388,15 +386,15 @@ export default function ReaderClient({ id }: { id: string }) {
         }
         const index = jobIndex - semanticTotal;
         const chunk = chunks[index];
-        const groupIndex = semanticPlan?.byChunk[index];
-        const semanticRef = groupIndex === null || groupIndex === undefined ? undefined : semanticRefs[groupIndex];
+        const groupIndex = chunk.groupIndex;
+        const semanticRef = groupIndex === null ? undefined : semanticRefs[groupIndex];
         const body = JSON.stringify({ ...chunkBodies[index], semanticRef });
         let result: SignedMap | null = null;
         const maxSteps = 2;
         for (let step = 0; !result && step < maxSteps; step++) {
           for (let retry = 0; retry < 5; retry++) {
             await waitUntilReady();
-            await backpressure.wait(controller.signal);
+            await backpressure.wait(controller.signal, !workVersion);
             try {
               const response = await api<ChunkResult>("/api/ai/chunk", { method: "POST", signal: controller.signal, body });
               if ("pending" in response) {
@@ -430,7 +428,7 @@ export default function ReaderClient({ id }: { id: string }) {
         done: totalSteps, total: totalSteps, committing: true });
       const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
-          summaryProfile: profile, evidenceMode, maps: signed }) });
+          summaryProfile: profile, evidenceMode, assessmentWorkVersion: workVersion, maps: signed }) });
       forgetGeneration(operationKey, ...generationStorage());
       setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
       resourceRequestRef.current++;
@@ -452,7 +450,8 @@ export default function ReaderClient({ id }: { id: string }) {
         try {
           const partial = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
             body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
-              requestedCount, summaryProfile: profile, evidenceMode, maps: signed, partial: true }) });
+              requestedCount, summaryProfile: profile, evidenceMode,
+              assessmentWorkVersion: kind === "quiz" ? ASSESSMENT_WORK_VERSION : undefined, maps: signed, partial: true }) });
           resourceRequestRef.current++;
           activeIdRef.current = partial.artifact.id;
           setActive(partial.artifact); setAnswers([]); setSubmitted(null); setPreviousAttempt(null); setQuizPage(0);

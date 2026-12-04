@@ -1,6 +1,12 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
-## Source-aware local candidate — 4 December 2026
+## System development decision — 4 December 2026
+
+The accepted outcome is useful, source-faithful Vietnamese learning material across the substantive document at practical latency. The approximately 20-minute representative-book objective is a measurement target. Evaluating it requires matched educational quality, provider workload and utilization, then a separately authorized full-book run.
+
+The quiz path will represent ordered source blocks, build reusable section understanding with exact anchors, and construct inference work from the relationships the model discovers. Source transport, assessment assignment, provider attempts and signed page coverage have separate identities. Selected professional methods and public research inform the author while the original PDF governs textbook claims. Google Drive remains the authority for stored progress and artifacts. Compare the new path against a7635f1 through cross-boundary source examples, task-sensitive context and reasoning, provider admission/recovery checks and bounded local inference.
+
+## Historical source-aware local candidate — 4 December 2026
 
 The current assignment keeps MiniMax M3.1 Flash as the sole educational model, direct Vietnamese writing, the existing user-specific Google Drive state, and the clean reading interface. PDF.js extraction now conservatively restores clear two-column pages using geometry; it does not OCR scans or interpret figures and tables. Quiz semantic targets can carry page-verified verbatim excerpts and stable IDs. A generated question may report the target ID it actually used; the stored artifact records this link for coverage inspection, without claiming that the answer is medically validated. The author still receives the original PDF and may reject a wrong prepared target. Clinical calibration is selected only for clinical source/evidence. The shared client work pool starts a quiz part when its semantic dependency is ready, while preserving provider backpressure and existing Drive recovery. See `SYSTEM_REFINEMENT_REPORT.md` for exact checks and limits. Historical instructions below that demand a fixed three-trial campaign or call an unverified local bank clinically accepted remain superseded.
 

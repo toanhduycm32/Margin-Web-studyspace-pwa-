@@ -1,11 +1,11 @@
 import { AppError } from "./errors";
 import { checkpointInference } from "./generation-checkpoints";
 import { aiExecutionPolicy, providerIdleError, type AiExecutionPolicy } from "./execution-policy";
+import { dispatchProvider, inferenceTrace, providerCooldownMs, providerFinished, providerStarted,
+  providerSucceeded, providerThrottled } from "./provider-dispatch";
 
 const endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 const minimax = "minimaxai/minimax-m3.1-flash";
-let inFlightModelRequests = 0;
-let providerCooldownUntil = 0;
 export function retryAfterMilliseconds(value: string | null, now = Date.now()): number | undefined {
   if (!value) return undefined;
   const seconds = Number(value);
@@ -117,15 +117,25 @@ async function readModelStream(response: Response, started: number, maxTokens: n
 
 async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExecutionPolicy,
   reserveCall: () => Promise<void>, signal?: AbortSignal): Promise<string> {
-  const model = body.model;
   const key = process.env.NVIDIA_API_KEY;
   if (!key) throw new AppError(503, "NVIDIA_API_KEY is not configured.", "PROVIDER_CONFIG");
   checkCancellation(signal);
-  if (Date.now() < providerCooldownUntil) throw new ProviderError(429,
+  const cooldown = providerCooldownMs();
+  if (cooldown) throw new ProviderError(429,
     "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
-    providerCooldownUntil - Date.now());
+    cooldown);
   await reserveCall();
+  return dispatchProvider(() => requestAdmittedModel(body, policy, key, signal), signal);
+}
+
+async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, policy: AiExecutionPolicy,
+  key: string, signal?: AbortSignal): Promise<string> {
   checkCancellation(signal);
+  const cooldown = providerCooldownMs();
+  if (cooldown) throw new ProviderError(429,
+    "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
+    cooldown);
+  const model = body.model;
   let response: Response;
   const started = Date.now();
   let outcome = "failed";
@@ -146,7 +156,7 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
   const signals = [idle.signal, ...(signal ? [signal] : []),
     ...(policy.providerTimeoutMs === undefined ? [] : [AbortSignal.timeout(policy.providerTimeoutMs)])];
   resetIdle();
-  observedInFlight = ++inFlightModelRequests;
+  observedInFlight = providerStarted();
   try {
     response = await fetch(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -169,7 +179,7 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
       "NVIDIA rejected the API key or model access.", "PROVIDER_ACCESS");
     if (response.status === 429) {
       const delay = retryAfterMilliseconds(retryAfter) ?? 20_000;
-      providerCooldownUntil = Math.max(providerCooldownUntil, Date.now() + delay);
+      providerThrottled(delay);
       throw new ProviderError(429, "NVIDIA rate limit reached. Retry later.",
         "PROVIDER_THROTTLED", delay);
     }
@@ -195,9 +205,10 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
     const content = choice?.message?.content?.trim();
     if (!content) throw new ProviderError(502, "NVIDIA returned no final answer.");
     outcome = "completed";
+    providerSucceeded();
     return content;
   } catch (error) {
-    failureClass = error instanceof AppError ? `app_${error.status}:${error.message}` :
+    failureClass = error instanceof AppError ? `app_${error.status}:${error.code || "error"}` :
       error instanceof Error ? error.name : "unknown";
     checkCancellation(signal);
     if (idle.signal.aborted) throw providerIdleError();
@@ -208,8 +219,8 @@ async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExe
     throw new ProviderError(502, "NVIDIA returned an unreadable response or could not be reached. Retry shortly.", "PROVIDER_NETWORK");
   } finally {
     clearTimeout(idleTimer);
-    inFlightModelRequests--;
-    console.info("ai_provider", { model, reasoningEffort: body.reasoning_effort, maxTokens: body.max_tokens,
+    providerFinished();
+    console.info("ai_provider", { ...inferenceTrace(), model, reasoningEffort: body.reasoning_effort, maxTokens: body.max_tokens,
       outcome, startedAt: new Date(started).toISOString(), elapsedMs: Date.now() - started, usage,
       upstreamStatus, failureClass, observedInFlight,
       ...(upstreamStatus === 429 ? { retryAfter } : {}),

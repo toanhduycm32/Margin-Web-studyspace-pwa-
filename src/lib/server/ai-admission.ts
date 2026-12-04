@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createAppData, listAppData } from "./google";
 import { AppError } from "./errors";
+import { withInferenceContext, type InferenceContext } from "./provider-dispatch";
 
 type Principal = { sub: string; accessToken: string };
-const activeBySubject = new Map<string, number>();
-const countedBySubject = new Map<string, { day: string; count: number }>();
-const quotaQueueBySubject = new Map<string, Promise<void>>();
-let activeTotal = 0;
+type QuotaState = { countedBySubject: Map<string, { day: string; count: number }>;
+  quotaQueueBySubject: Map<string, Promise<void>> };
+const processGlobals = globalThis as typeof globalThis & { marginAiQuotaV1?: QuotaState };
+const { countedBySubject, quotaQueueBySubject } = processGlobals.marginAiQuotaV1 ??=
+  { countedBySubject: new Map(), quotaQueueBySubject: new Map() };
 
 function positiveLimit(name: string, fallback: number, maximum: number): number {
   const raw = process.env[name];
@@ -62,23 +64,13 @@ async function reserveDailyCall(principal: Principal): Promise<void> {
 
 export async function withAiAdmission<T>(principal: Principal,
   operation: (reserveCall: () => Promise<void>) => Promise<T>,
-  context?: { operationId?: string; phase?: string; part?: number; pages?: string;
-    sourceCharacters?: number; suggestedQuestions?: number }): Promise<T> {
-  const maximum = aiProcessConcurrency();
+  context?: Omit<InferenceContext, "subject" | "account" | "accountLimit" | "processLimit">): Promise<T> {
   const account = createHash("sha256").update(principal.sub).digest("hex").slice(0, 12);
-  if ((activeBySubject.get(principal.sub) || 0) >= aiAccountConcurrency()) {
-    console.info("ai_admission", { category: "account_active", account, ...context });
-    throw new AppError(409, "Another AI request for this account is still running. Wait a moment, then retry.");
-  }
-  if (activeTotal >= maximum) {
-    console.info("ai_admission", { category: "process_saturated", account, ...context });
-    throw new AppError(503, "AI capacity is temporarily full. Your account is ready; retry shortly.", "AI_PROCESS_SATURATED");
-  }
   const started = Date.now();
-  activeTotal += 1;
-  activeBySubject.set(principal.sub, (activeBySubject.get(principal.sub) || 0) + 1);
   try {
-    return await operation(() => serializeQuota(principal.sub, () => reserveDailyCall(principal)));
+    return await withInferenceContext({ subject: principal.sub, account, accountLimit: aiAccountConcurrency(),
+      processLimit: aiProcessConcurrency(), ...context },
+      () => operation(() => serializeQuota(principal.sub, () => reserveDailyCall(principal))));
   } catch (error) {
     if (!(error instanceof AppError) || error.status !== 202) {
       console.warn("ai_admission", { category: error instanceof AppError ? `app_${error.status}` : "unexpected",
@@ -86,11 +78,5 @@ export async function withAiAdmission<T>(principal: Principal,
         account, ...context, elapsedMs: Date.now() - started });
     }
     throw error;
-  } finally {
-    activeTotal -= 1;
-    const remaining = (activeBySubject.get(principal.sub) || 1) - 1;
-    if (remaining) activeBySubject.set(principal.sub, remaining);
-    else activeBySubject.delete(principal.sub);
-    console.info("ai_admission", { category: "released", account, ...context, elapsedMs: Date.now() - started });
   }
 }

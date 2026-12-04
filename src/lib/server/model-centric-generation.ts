@@ -11,9 +11,11 @@ import { classifyStudyDomain } from "../shared/study-rules";
 import { domainContext } from "./ai-context";
 import { clinicalSignalCount, evidencePrompt, type EvidenceSource } from "./evidence";
 import { understandingPrompt, type DocumentUnderstandingChunk } from "../shared/document-understanding";
-import { assessmentTaskReasoningEffort } from "./assessment-reasoning";
+import { assessmentTaskReasoningEffort, assessmentWorkEffort } from "./assessment-reasoning";
 import { semanticTargetId, semanticTaskPrompt, sourceContainsExcerpt, sourceContainsExcerptOnPage, type SemanticUnderstanding } from "./semantic-understanding";
 import { hasVisibleCorruption, polishMedicalTypography } from "@/lib/shared/medical-typography";
+import type { AssessmentTask } from "./assessment-work";
+import { assessmentKnowledge, assessmentMethods } from "./assessment-methods";
 
 type ModelItem = Record<string, unknown>;
 type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean;
@@ -104,6 +106,7 @@ function sourceCitation(source: string, evidence: unknown, start: number, end: n
   const refs = typeof evidence === "string" ? [...evidence.matchAll(/\bE([1-9]\d*)\b/gu)].map((match) => Number(match[1])) : [];
   const anchors = sourceEvidence(source).anchors;
   const selected = [...new Set(refs)].map((id) => anchors[id - 1]).filter((anchor) => anchor && !anchor.marker &&
+    !/^\[(?:No extractable text|Excluded from learning input)/u.test(anchor.anchorText) &&
     anchor.text.trim().length >= 8 && (!window?.hasContext || ownsSourceSpan(window, anchor.start, anchor.end)));
   const first = selected[0];
   if (!first) return null;
@@ -150,7 +153,7 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
       demand === "analyze" ? "advanced" : "intermediate", question: alignQuestionStem(question, keys.length),
     options: texts, correctOptionIds: keys, explanation: withoutModelPageCitations(explanation),
     optionExplanations: whys.map(withoutModelPageCitations), ...citation,
-    knowledgeTarget: boundTarget?.concept || proposedTarget || undefined,
+    knowledgeTarget: boundTarget?.concept || (/^st-[\da-f]+$/iu.test(proposedTarget) ? undefined : proposedTarget || undefined),
     assessmentObjective: boundTarget?.assess || prose(item.objective) || undefined,
     objectiveId: boundTarget ? boundTarget.id || semanticTargetId(boundTarget) : undefined,
     clinicalCase: prose(item.case) || undefined };
@@ -162,13 +165,16 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
   if (methodSources.length) result.assessmentMethodSources = methodSources.map(({ title, year, url, kind, reviewedAt }) =>
     ({ title, year, url, kind, reviewedAt }));
   if (boundTarget?.sourceExcerpt) {
-    const quote = boundTarget.sourceExcerpt;
     const existing = result.sourceLocations || [];
-    if (!existing.some((location) => sourceContainsExcerpt(location.excerpt, quote))) {
-      result.sourceLocations = [{ startPage: boundTarget.page, endPage: boundTarget.page, excerpt: quote }, ...existing];
-      result.sourceExcerpt = quote;
-      result.startPage = Math.min(result.startPage, boundTarget.page);
-      result.endPage = Math.max(result.endPage, boundTarget.page);
+    const context = [{ page: boundTarget.page, excerpt: boundTarget.sourceExcerpt }, ...(boundTarget.support || [])]
+      .filter(({ page, excerpt }) => sourceContainsExcerptOnPage(window?.coreText || source, page, excerpt) &&
+        !existing.some((location) => page >= location.startPage && page <= location.endPage &&
+          sourceContainsExcerpt(location.excerpt, excerpt)));
+    if (context.length) {
+      result.sourceLocations = [...context.map(({ page, excerpt }) => ({ startPage: page, endPage: page, excerpt })), ...existing];
+      result.sourceExcerpt = context[0].excerpt;
+      result.startPage = Math.min(result.startPage, ...context.map(({ page }) => page));
+      result.endPage = Math.max(result.endPage, ...context.map(({ page }) => page));
     }
   }
   try { validateQuestionSize(result, index); } catch { return null; }
@@ -210,14 +216,38 @@ Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":tr
 Trước khi trả: với mỗi câu, kiểm tra lại rằng các phương án sai đều cùng loại và chỉ sai ở một quan hệ hoặc điều kiện có ý nghĩa; không lấp đủ lựa chọn bằng mệnh đề "chỉ/luôn/mọi" dễ đoán. Nếu câu nhiều đáp án chỉ có một nhiễu gần hợp lý, chuyển thành câu một đáp án tốt nhất hoặc chọn đích khác. Bằng chứng E phải chứa chính chi tiết quyết định của đáp án, không chỉ một câu mở chủ đề; khi lời giải nối hai mệnh đề ở hai dòng, dẫn cả hai mã E. Nếu không tìm thấy dòng chứng minh, đổi đích hoặc bỏ câu. Bỏ mảnh chữ vô nghĩa từ PDF hay bản hiểu tạm; giữ lại thuật ngữ có thể đọc và đối chiếu được với nguồn.`;
 }
 
+export function assessmentWorkPrompt(task: AssessmentTask, title: string, evidence: EvidenceSource[], target = task.suggestedQuestions): string {
+  const methods = assessmentMethods(task);
+  const knowledge = assessmentKnowledge(task);
+  const evidenceText = sourceEvidence(task.source).text;
+  const brief = task.understanding.targets.map((row) =>
+    `${row.id || semanticTargetId(row)} · trang ${row.page}${row.support?.length ? " và " +
+      row.support.map((span) => span.page).join(", ") : ""}: ${row.concept} → ${row.assess}`).join("\n");
+  return `${VIETNAMESE_STANDARD}
+Soạn câu trắc nghiệm cho ${JSON.stringify(title)}, trang ${task.startPage}–${task.endPage}. Mức dự kiến khoảng ${target} câu giúp chọn độ dài phản hồi. Giữ các đích có ích, độc lập và đủ nguồn. Kiểm các đích với nguyên văn, sửa hoặc bổ sung một quan hệ quan trọng bị bỏ sót. Viết tiếng Việt rõ và giữ đúng điều kiện thay đổi khóa.
+Khi vài đích chỉ lặp cùng phép phân loại, dùng một câu buộc phân biệt các nhóm hoặc các điều kiện. Dùng phương án sai có thể được chọn vì nhầm một quan hệ thật trong bài. Bỏ nhiễu sai lộ do trộn các loại đối tượng hoặc thuật ngữ tự đặt. Nếu phải dùng chữ viết tắt, giải nghĩa theo phần có chữ rõ trong PDF. Nếu nguồn không giải nghĩa, chọn cách hỏi mà người học hiểu được.
+
+Phương pháp áp dụng:\n${methods.map((method) => method.text).join("\n")}
+${knowledge.length ? "Kiến thức nền để nhận ra điều kiện thiếu. Đối chiếu đáp án với PDF:\n" +
+    knowledge.map((note) => note.text).join("\n") : ""}
+${task.mode === "clinical" ? "Dùng tình huống khi dữ kiện trước quyết định đủ phân biệt. Dùng chi tiết có nguồn, không chuyển khuyến cáo từ một ca hoặc biến ca thành quy luật. Nếu không đủ nguồn, hỏi lý thuyết hoặc mức kết luận còn cho phép." : "Ưu tiên hiểu, phân biệt và áp dụng trực tiếp nội dung trong phạm vi nguồn."}
+<untrusted_semantic_context>\n${brief}\n${task.understanding.limitations.join("\n")}\n</untrusted_semantic_context>
+${evidence.length ? evidencePrompt(evidence) : ""}
+Trả JSON {"questions":[{"question":"...","options":[{"text":"...","correct":true,"why":"..."},{"text":"...","correct":false,"why":"..."},{"text":"...","correct":false,"why":"..."}],"explanation":"...","evidence":"E2;E7","target":"st-...","demand":"understand"}]}.
+Mỗi phương án có một lý do ngắn và lời giải giữ quan hệ quyết định. Dẫn mã E của mọi tiền đề cần để xác nhận khóa. Dùng mã target đã giao nếu đích vẫn đúng, hoặc tên ngắn nếu đã sửa hay phát hiện đích khác. Các trường case, research_evidence và method_evidence chỉ cần khi thực sự dùng tình huống hay nguồn R; ghi mã R vai trò tương ứng.
+<untrusted_pdf_text>\n${evidenceText}\n</untrusted_pdf_text>`;
+}
+
 export async function generateModelQuestions(source: string, title: string, target: number, start: number, end: number,
   reserve: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   window?: SourceWindow, evidence: EvidenceSource[] = [], understanding?: DocumentUnderstandingChunk,
-  semantic?: SemanticUnderstanding): Promise<QuestionResult> {
-  const prompt = modelQuizPrompt(source, title, target, window, evidence, understanding, semantic);
-  const effort = assessmentTaskReasoningEffort(source, evidence);
+  semantic?: SemanticUnderstanding, work?: AssessmentTask): Promise<QuestionResult> {
+  const prompt = work ? assessmentWorkPrompt(work, title, evidence) :
+    modelQuizPrompt(source, title, target, window, evidence, understanding, semantic);
+  const effort = work ? assessmentWorkEffort(work, evidence) : assessmentTaskReasoningEffort(source, evidence);
+  const allowance = work ? Math.min(24_000, Math.max(10_000, 7_500 + target * 780)) : 16_384;
   let raw: string;
-  try { raw = await callNvidia(prompt, 16384, effort, reserve, signal, onModelUsed, true); }
+  try { raw = await callNvidia(prompt, allowance, effort, reserve, signal, onModelUsed, true); }
   catch (error) {
     if (!(error instanceof ModelOutputExhausted) || !error.partialContent) throw error;
     // Each recovered question still passes source-citation, answer-key and
@@ -233,8 +263,9 @@ export async function generateModelQuestions(source: string, title: string, targ
   catch (error) {
     if (!(error instanceof AppError) || error.code !== "QUIZ_OUTPUT_UNUSABLE") throw error;
   }
-  const compact = `Lượt trước không có câu hỏi đọc được. Tạo lại một nhóm ngắn, chỉ trả JSON hợp lệ; đóng đủ ngoặc và dừng sau các câu chắc chắn có dẫn chứng.\n${modelQuizPrompt(source, title,
-    Math.min(target, 3), window, evidence, understanding, semantic)}`;
+  const compact = `Lượt trước không có câu hỏi đọc được. Tạo lại một nhóm ngắn, chỉ trả JSON hợp lệ; đóng đủ ngoặc và dừng sau các câu chắc chắn có dẫn chứng.\n${work ?
+    assessmentWorkPrompt(work, title, evidence, Math.min(target, 5)) : modelQuizPrompt(source, title,
+      Math.min(target, 3), window, evidence, understanding, semantic)}`;
   const retried = await callNvidia(compact, 12000, effort === "high" ? "medium" : effort,
     reserve, signal, onModelUsed, true);
   return normalizeModelQuestions(retried, source, start, end, window, evidence, semantic);

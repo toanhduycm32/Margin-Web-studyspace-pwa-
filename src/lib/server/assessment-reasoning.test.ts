@@ -30,7 +30,7 @@ it("uses medium reasoning only for supported clinical assessment work", () => {
   expect(assessmentTaskReasoningEffort(clinical, caseSource)).toBe("high");
 });
 
-it("keeps semantic reasoning within the measured source-size policy", () => {
-  expect(semanticTaskReasoningEffort("x".repeat(7_000))).toBe("medium");
-  expect(semanticTaskReasoningEffort("x".repeat(7_001))).toBe("low");
+it("allocates preparation reasoning by complexity rather than only length", () => {
+  expect(semanticTaskReasoningEffort("x".repeat(12_000))).toBe("low");
+  expect(semanticTaskReasoningEffort("Nếu có điều kiện. Tuy nhiên phải phân biệt. Đồng thời xét ngoại lệ.")).toBe("medium");
 });
