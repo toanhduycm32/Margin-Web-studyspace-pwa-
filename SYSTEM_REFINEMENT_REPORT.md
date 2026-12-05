@@ -1,5 +1,66 @@
 # Margin system development — 4 December 2026
 
+## Lượt kiểm tra lại quiz 222 trang ngày 5 tháng 12
+
+Lượt tạo mới bắt đầu lúc **00:19:12 giờ Việt Nam** trên `Margin-kiem-thu-Rang-Ham-Mat-2022.pdf`. Bản local `7Ry4HQ46wBamKfMl9b4_a` dùng MiniMax M3.1 Flash qua NVIDIA. Trước khi chạy, thao tác dọn của Reader xác nhận xóa **9 bản hiểu tạm** thuộc lượt thử cũ, còn 0 trong phạm vi dọn. Checkpoint phục hồi, tài liệu và học liệu đã lưu vẫn có thể dùng.
+
+| Điểm đo | Kết quả |
+| --- | --- |
+| Mốc 30 phút | 12/30 nhóm hiểu. Drive xác nhận 77 câu trong 7 nhóm. Chưa đạt mục tiêu hoàn tất một lượt chạy riêng trong 30 phút. |
+| Lỗi giữa lượt | Một yêu cầu nhận 502 trên đường xử lý Drive trước khi gửi NVIDIA. Chưa xác định được lý do cụ thể của 502. Khi bấm tiếp tục lúc 01:28:34, Margin dùng lại 18 bản hiểu đã xác nhận. |
+| Lần xử lý cuối trước khi máy chủ local ngừng | 29/30 nhóm hiểu, 316 câu trong 21 nhóm đã ghi và đọc lại trên Drive. Nhật ký cuối lúc 02:19:57, khoảng 2 giờ 1 phút sau khi bắt đầu, chưa ghi nhận bộ quiz được lưu hoàn chỉnh. |
+| NVIDIA | Ghi nhận 9 lần 429 và 4 lần hết ngân sách đầu ra trong phần trace trước khi máy chủ ngừng. Có lúc năng lực gửi giảm xuống 2–3 lượt đồng thời. Không ghi nhận nguyên nhân máy chủ local ngừng. |
+| So với 9 nhóm trang tương ứng của lượt trước | Việc viết dự kiến giảm từ 31 xuống 19. Đầu ra pha hiểu giảm từ 65.740 xuống 55.709 token. Tổng thời gian provider của pha hiểu ở các nhóm này chỉ giảm từ khoảng 33,10 xuống 32,20 phút-slot. Model đề xuất nhiều mục tiêu hơn; số mục tiêu hoặc số câu chưa đủ để kết luận chất lượng. |
+
+Lượt mới dùng yêu cầu đọc tài liệu ngắn hơn và gom việc viết theo chi phí đầu ra dự kiến. Bộ điều phối dành cơ hội tiến triển cho nhóm hiểu, xếp từng việc viết trong một nhóm, và chỉ giữ quota khi chọn lượt thực sự có thể gửi. Phép đo cho thấy cần khống chế số lượng mục tiêu trùng trước khi viết và giảm chi phí của pha hiểu thì mới có thể tiến gần mốc thời gian. Những quyết định nội dung và cách diễn đạt vẫn nằm trong yêu cầu gửi model. Phần điều phối giữ trách nhiệm gửi, thử lại, lưu và xác nhận kết quả.
+
+Sau khi chuyển trình duyệt, Reader cần tìm lại mã lượt từ Drive. Bản local `CDFMJSSt4PcW9eoZKhD6X` bổ sung tra cứu checkpoint theo tài khoản, tài liệu, checksum và mã lượt. Chrome xác nhận kết nối Drive rồi tiếp tục **cùng mã lượt** sau 07:03. Nhật ký xác nhận Reader đọc lại cả 29 bản hiểu đã lưu. Việc viết tiếp tục trên các phần còn thiếu.
+
+Nhóm trang 219–222 nhận hai phản hồi thành công từ NVIDIA rồi trả mã `RESTART_SECTION` ở Margin. Bản trích PDF cho phép khoanh vùng phần này ở một đoạn học ngắn trên trang 219, các trang 220–222 được bộ đọc loại khỏi đầu vào học tập. Trace cũ chưa phân biệt JSON hỏng và mệnh đề không khớp mã nguồn. Phần sửa bổ sung hai mã chẩn đoán, hướng dẫn thử lại theo lỗi và chấp nhận mã nguồn được viết trong ngoặc vuông nếu mã đó có thật. `q` có thể bỏ trống trong định dạng quiz mới. Kiểm offline tái hiện một phản hồi trỏ vào trang đã loại, xác nhận lượt sau dùng nguồn đúng, rồi đọc lại kết quả từ Drive giả lập.
+
+Lúc **07:29**, Margin xác nhận lưu bản một phần **565 câu, 30/31 phần, tới trang 218/222**. Chrome hiển thị tiếng Việt có dấu ở câu hỏi và phương án mẫu. Có câu trùng nguyên văn trong mẫu đầu sách. Bộ lọc khi ráp quiz theo kế hoạch mới gộp các biến thể có cùng câu dẫn, tình huống, dạng trả lời và nguồn. Giữ một câu khi khóa trùng về nội dung, bỏ nhóm khi có khóa khác nhau và ghi lưu ý. Production build và typecheck đạt. Bộ kiểm offline toàn cây làm việc đạt 290 phép, 9 bỏ qua theo cấu hình.
+
+Sau khi tải lại trang bằng bản `AwllsjOCswtevl5Jg1EN7`, Reader mở lại bộ 565 câu trực tiếp từ Drive. Lượt tiếp tục của chính mã lượt đó ghi nhận `SEMANTIC_NO_GROUNDED_TARGETS` ở phản hồi đầu của nhóm trang 219–222. Sau một lần 429, phản hồi với hướng dẫn thử lại đã qua xác nhận nguồn, được lưu và đọc lại. Bộ điều phối chuyển nhóm cuối sang bước viết.
+
+Lúc **07:48:56**, Drive xác nhận lưu **564 câu sau khi ráp 614 câu nháp**, có 31/31 phần đã xử lý tới trang **222/222** trong 11 bài. Sau một lần tải lại Reader, Chrome mở đúng bộ 564 câu từ Drive và chọn được bài cuối có 14 câu. Nhóm trang 219–222 đã ghi 5 câu trước bước ráp. Bản lưu vẫn có trạng thái `partial` và cho tiếp tục vì ba nhóm trang 96–102, 149–158 và 195–201 còn việc viết chưa đạt. Trên mẫu đầu sách, số câu hiển thị giảm từ 29 xuống 23 và vẫn còn trường hợp câu dẫn giống nhau khi nguồn hoặc tập điều kiện không trùng. Đây là phép kiểm khả năng đọc, tạo và lưu qua Reader trên toàn sách. Chưa thẩm định từng đáp án. Từ lần bấm tạo đến lần xác nhận cuối là khoảng **7 giờ 30 phút theo đồng hồ**, gồm lần máy chủ gián đoạn nhiều giờ và các lần tiếp tục trên cùng mã lượt. Mốc 30 phút đã không đạt ngay từ chặng đầu.
+
+Nhật ký riêng của lượt nằm trong `.git/review-fixtures/coherent-book-quiz-local.log`, `.git/review-fixtures/coherent-book-quiz-local-recovered.log` và `.git/review-fixtures/coherent-book-quiz-local-tail.log`.
+
+## Lượt quiz 222 trang dừng sau 13 phút 21 giây
+
+Lượt tạo mới trên `Margin-kiem-thu-Rang-Ham-Mat-2022.pdf` chạy qua Reader local và Google Drive, với MiniMax M3.1 Flash qua NVIDIA. Build `QO1fOzfbZkJck2GSOu_zj` dựa trên `5c90e88`. Bấm tạo lúc 23:49:43 ngày 4 tháng 12 và bấm dừng lúc 00:03:04 ngày 5 tháng 12, giờ Việt Nam. Ứng dụng thông báo đã dừng, cổng provider kết thúc các yêu cầu đang chạy, và nhật ký không có bước xác nhận bộ quiz cuối. Nhóm trang 34–43 có 12 câu đã được ghi và đọc xác nhận dưới dạng bước xử lý trên Drive. Nhật ký cục bộ `indexed-book-quiz-local.log` và `indexed-book-quiz-local.err.log` ghi các sự kiện không chứa nội dung câu hỏi.
+
+| Điểm đo | Kết quả lúc dừng |
+| --- | --- |
+| Phạm vi đã xử lý | 9/30 nhóm hiểu, 31 việc viết được lập từ 9 nhóm, 1 nhóm viết đã ráp và lưu. Thanh tiến độ hiện 10/61 bước. |
+| NVIDIA | 23 request bắt đầu. 17 trả lời thành công, 1 trả 429 và 5 kết thúc do bấm dừng. Tất cả request thành công dùng MiniMax M3.1 Flash. |
+| Thời gian từng pha | 9 lượt hiểu thành công mất trung vị 3 phút 50 giây. 8 lượt viết thành công mất trung vị 3 phút 17 giây. Tổng thời gian provider của cả 23 lượt tính đến lúc dừng là 62,1 phút-slot, khoảng 93% công suất lý thuyết của 5 slot trong đoạn đo. |
+| Hàng đợi và quota | Các request thực sự được đưa vào cổng đợi trung vị 60 giây. 47 khoản quota của Margin đã được ghi vào Drive, gồm 24 lượt chưa gửi NVIDIA. Trong số 24 lượt đó, 10 nhường chỗ do cooldown và 14 bị hủy khi dừng. |
+| Sự kiện nổi bật | NVIDIA trả 429 lúc 00:00:46, sau khoảng 11 phút, không kèm `Retry-After` hay header rate-limit đã ghi. Margin áp dụng khoảng chờ mặc định, rồi tiếp tục gửi. Từ khi lượt hiểu cuối cùng kết thúc khoảng 23:58:06 đến lúc dừng, không có lượt hiểu mới được gửi. |
+
+Hai cơ chế giải thích tiến độ chậm. Một lượt hiểu hoặc viết thành công đã tốn vài phút chỉ trong thời gian gửi và nhận kết quả từ NVIDIA, kể cả khi các slot được sử dụng gần đầy. Đồng thời, mỗi nhóm sẵn sàng mở đồng loạt 2–5 việc viết vào hàng chờ, còn trình duyệt ưu tiên nhóm viết sẵn sàng trước nhóm hiểu mới. Kết hợp với hàng đợi đến trước chạy trước ở server, cả hai lớp đã dồn công suất sang viết. Một lần 429 tạo thêm khoảng dừng và công việc xếp hàng lại. Sự kiện này đến sau khi đã có chi phí chờ đáng kể. Trace chưa phân biệt được loại hạn mức cụ thể phía NVIDIA. Phần Drive cần sửa riêng là ghi quota trước khi request có thể đi, còn thao tác ghi và đọc xác nhận nhóm có kết quả đã hoàn tất trong khoảng 3,3 giây.
+
+Phép thử xác nhận hiệu năng đầu lượt và khả năng ghi lại một nhóm. Chất lượng chuyên môn của 12 câu và tổng thời gian cho cả sách chưa được đo. Ước lượng minh họa dùng trung vị đã đo cho 21 lượt hiểu còn lại cần khoảng 81 phút-slot, gần toàn bộ công suất tối đa 83 phút-slot còn lại trước phút 30. Mẫu đầu sách có thể khác phần còn lại. Phép đối chiếu tiếp theo nên dùng trace đã lưu để thử giảm số việc viết và giới hạn lượng việc đưa vào hàng đợi, rồi kiểm mức phủ mục tiêu và ảnh hưởng của hai thay đổi trước khi phát sinh thêm lần gọi thật.
+
+## Triển khai theo kế hoạch đã duyệt từ `5c90e88`
+
+| Hạng mục | Thay đổi trong đường chạy thực |
+| --- | --- |
+| Lượt mới và lượt tiếp tục | API nhận ý định rõ ràng. Lượt mới dùng một bản hiểu riêng theo tài khoản, PDF, checksum, mã lượt và yêu cầu model. Lượt tiếp tục giữ định dạng đã lưu của chính nó. Trình duyệt cũ tiếp tục dùng định dạng cũ. Các tra cứu bản hiểu qua lượt đã được bỏ khỏi code. Dọn bản ghi tạm chỉ khi có bản hoàn chỉnh đã được đọc xác nhận trong Drive. Các file bản hiểu dùng chung đã có từ trước vẫn nằm trong Drive cho đến khi có thể rà việc dọn riêng. |
+| Hiểu tài liệu và viết | Cả hai writer dùng mã đoạn nguồn ổn định để giải quyết dẫn chứng. Mã nối trang do bộ đọc cung cấp chỉ dùng cho phần tiếp nối đã nhận diện. Quiz nhóm các đích theo chi phí dự kiến, nhận đúng đoạn cần thiết và có thể yêu cầu đọc thêm một số đoạn lân cận. Tóm tắt giữ thứ tự bài và dẫn nguồn tới đoạn cụ thể. MiniMax M3.1 Flash qua NVIDIA viết tiếng Việt, giữ phần lựa chọn kiến thức và diễn đạt trong prompt. |
+| Điều phối và phục hồi | Một nhóm hiểu lỗi có thể để các nhóm độc lập chạy tiếp và ghi checkpoint. Khi NVIDIA trả 429, các yêu cầu chưa gửi được trả về để chờ bên ngoài lượt HTTP theo đúng thời điểm provider cho phép. Khoản quota đã giữ trước khi xếp hàng vẫn được ghi nhận. Trace ghép quota, chờ slot và lần gọi bằng mã lần gọi, rồi ghép với mã lượt để đo đầu vào, đầu ra và bước ráp. Biên nhận 202 của NVIDIA được nhận diện riêng. API Margin chỉ yêu cầu tiếp tục tự động với 202 do Margin phát hành sau khi đã ghi checkpoint. |
+
+Dữ liệu trích xuất đã lưu của sách 222 trang cho 31 dải bao phủ và 30 nhóm hiểu. Hai phép đối chiếu dưới đây phát lại prompt chuẩn bị và mã hóa lại các đích cũ có toàn bộ trích dẫn khớp chính xác vào các đoạn nguồn của bản mới. Đơn vị là byte UTF-8.
+
+| Trang | Đích đối chiếu được | Prompt trích đoạn cũ → mã đoạn | Đầu ra tái mã hóa trích đoạn cũ → mã đoạn |
+| --- | ---: | ---: | ---: |
+| 159–160 | 4 / 11 | 4.986 → 4.897 | 2.242 → 1.712 |
+| 162–164 | 2 / 15 | 6.956 → 7.349 | 1.885 → 1.467 |
+
+Phần đầu ra tái mã hóa giảm khoảng 22–24% trong sáu đích đối chiếu được. Kích thước prompt thay đổi theo số đoạn cần gắn mã và tăng ở nhóm 162–164. Phần trăm dựa trên byte của dữ liệu đã lưu. Số token, độ bao phủ nội dung mới, chất lượng tiếng Việt và thời gian suy luận vẫn cần đo với MiniMax thật. Kiểm offline gồm quyền đọc lại, lệch checksum, mã nguồn giả, phần nối trang, mất phản hồi, 429 kéo dài, 202 và các checkpoint còn phục hồi được.
+
+Scheduler giữ cấu hình slot và thứ tự ưu tiên hiện tại. Thay đổi thứ tự, điều khiển reasoning hoặc mức chạy song song cần dựa trên trace mới. Điều phối quota còn theo tiến trình Vercel. Polling biên nhận NVIDIA chưa đưa vào đường chạy vì chưa có xác nhận hợp đồng trên luồng Catalog của Margin. Mốc dưới 30 phút áp dụng cho một lượt quiz mới chạy riêng trên toàn bộ sách và kết thúc khi đã đọc xác nhận học liệu từ Drive.
+
 ## Triển khai khôi phục và lắp ngữ cảnh sau `52adf2d`
 
 | Quyết định từ nghiên cứu Fable, Claude Code và Codex | Thay đổi trong đường chạy Margin |

@@ -1,16 +1,19 @@
+import { randomUUID } from "node:crypto";
+import type { ReserveInferenceQuota } from "./ai-admission";
 import { AppError, ModelOutputExhausted } from "./errors";
 import { checkpointInference } from "./generation-checkpoints";
 import { aiExecutionPolicy, providerIdleError, type AiExecutionPolicy } from "./execution-policy";
-import { dispatchProvider, inferenceTrace, providerCooldownMs, providerFinished, providerStarted,
+import { dispatchProvider, inferenceTrace, providerCooldownError, providerFinished, providerStarted,
   providerSucceeded, providerThrottled } from "./provider-dispatch";
 
 const endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 const minimax = "minimaxai/minimax-m3.1-flash";
 export function retryAfterMilliseconds(value: string | null, now = Date.now()): number | undefined {
   if (!value) return undefined;
-  const seconds = Number(value);
-  const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : Date.parse(value) - now;
-  return Number.isFinite(delay) && delay >= 0 ? Math.min(300_000, Math.round(delay)) : undefined;
+  const header = value.trim();
+  const delay = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 :
+    /^[a-z]{3},/i.test(header) ? Date.parse(header) - now : NaN;
+  return Number.isFinite(delay) && delay >= 0 ? Math.min(Number.MAX_SAFE_INTEGER - now, Math.ceil(delay)) : undefined;
 }
 export type ReasoningEffort = "low" | "medium" | "high";
 class ProviderError extends AppError {}
@@ -111,27 +114,40 @@ async function readModelStream(response: Response, started: number, maxTokens: n
 }
 
 async function requestModel(body: ReturnType<typeof modelRequest>, policy: AiExecutionPolicy,
-  reserveCall: () => Promise<void>, signal?: AbortSignal): Promise<string> {
+  reserveCall: ReserveInferenceQuota, signal?: AbortSignal): Promise<string> {
   const key = process.env.NVIDIA_API_KEY;
   if (!key) throw new AppError(503, "NVIDIA_API_KEY is not configured.", "PROVIDER_CONFIG");
   checkCancellation(signal);
-  const cooldown = providerCooldownMs();
-  if (cooldown) throw new ProviderError(429,
-    "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
-    cooldown);
-  const quotaStarted = Date.now();
-  try { await reserveCall(); }
-  finally { console.info("ai_quota", { ...inferenceTrace(), elapsedMs: Date.now() - quotaStarted }); }
-  return dispatchProvider(() => requestAdmittedModel(body, policy, key, signal), signal);
+  const cooldown = providerCooldownError();
+  if (cooldown) throw cooldown;
+  const attemptId = randomUUID();
+  return dispatchProvider(async () => {
+    checkCancellation(signal);
+    const earlyCooldown = providerCooldownError();
+    if (earlyCooldown) throw earlyCooldown;
+    const quotaStarted = Date.now();
+    let release: void | (() => Promise<void>);
+    let reserved = false;
+    try { release = await reserveCall(signal); reserved = true; }
+    finally { console.info("ai_quota", { ...inferenceTrace(), attemptId, reserved, elapsedMs: Date.now() - quotaStarted }); }
+    let sent = false;
+    try { return await requestAdmittedModel(body, policy, key, attemptId, () => { sent = true; }, signal); }
+    finally {
+      if (!sent && release) try {
+        await release();
+        console.info("ai_quota_released", { ...inferenceTrace(), attemptId });
+      } catch {
+        console.warn("ai_quota_release_unconfirmed", { ...inferenceTrace(), attemptId });
+      }
+    }
+  }, signal, attemptId);
 }
 
 async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, policy: AiExecutionPolicy,
-  key: string, signal?: AbortSignal): Promise<string> {
+  key: string, attemptId: string, markSent: () => void, signal?: AbortSignal): Promise<string> {
   checkCancellation(signal);
-  const cooldown = providerCooldownMs();
-  if (cooldown) throw new ProviderError(429,
-    "NVIDIA requests are cooling down after provider throttling.", "PROVIDER_COOLDOWN",
-    cooldown);
+  const cooldown = providerCooldownError();
+  if (cooldown) throw cooldown;
   const model = body.model;
   let response: Response;
   const started = Date.now();
@@ -155,6 +171,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
   resetIdle();
   observedInFlight = providerStarted();
   try {
+    markSent();
     response = await fetch(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify(body), signal: AbortSignal.any(signals), cache: "no-store",
@@ -217,7 +234,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
   } finally {
     clearTimeout(idleTimer);
     providerFinished();
-    console.info("ai_provider", { ...inferenceTrace(), model, reasoningEffort: body.reasoning_effort, maxTokens: body.max_tokens,
+    console.info("ai_provider", { ...inferenceTrace(), attemptId, model, reasoningEffort: body.reasoning_effort, maxTokens: body.max_tokens,
       promptCharacters: body.messages.reduce((total, message) => total + message.content.length, 0),
       outcome, startedAt: new Date(started).toISOString(), elapsedMs: Date.now() - started, usage,
       upstreamStatus, failureClass, observedInFlight,
@@ -228,7 +245,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
 }
 
 export async function callNvidia(prompt: string, maxTokens: number, reasoningEffort: ReasoningEffort,
-  reserveCall: () => Promise<void>, signal?: AbortSignal, onModelUsed?: (model: string) => void,
+  reserveCall: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   structured = true, schema?: Record<string, unknown>, selectedModel = modelName(), schemaName = "learning_output"): Promise<string> {
   if (selectedModel !== minimax) throw new AppError(503, `Unsupported model: ${selectedModel}.`);
   const policy = aiExecutionPolicy();

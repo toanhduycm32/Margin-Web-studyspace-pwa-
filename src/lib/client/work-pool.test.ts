@@ -72,6 +72,28 @@ describe("bounded learning work pool", () => {
 });
 
 describe("dependency-aware learning work", () => {
+  it("keeps preparing later groups while earlier question authors are ready", async () => {
+    const started: number[] = [], release: Array<() => void> = [];
+    const jobs = [
+      { dependencies: [], priority: 1, preparesSource: true }, { dependencies: [], priority: 1, preparesSource: true },
+      { dependencies: [], priority: 1, preparesSource: true }, { dependencies: [], priority: 1, preparesSource: true },
+      { dependencies: [0], priority: 0 }, { dependencies: [0], priority: 0 },
+    ];
+    const run = runDependentWorkPool(jobs, 2, async (index) => {
+      started.push(index);
+      await new Promise<void>((resolve) => { release[index] = resolve; });
+    }, () => {});
+    const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual([0, 1]);
+    release[0](); await turn();
+    expect(started).toEqual([0, 1, 4]);
+    release[1](); await turn();
+    expect(started).toEqual([0, 1, 4, 2]);
+    release[2](); await turn(); release[3](); await turn();
+    release[4](); release[5]();
+    expect((await run).completed).toBe(6);
+  });
+
   it("uses a freed slot for a ready question rather than waiting for an unrelated semantic map", async () => {
     const started: number[] = [], release: Array<() => void> = [];
     const jobs = [
@@ -100,5 +122,18 @@ describe("dependency-aware learning work", () => {
     expect(started).toEqual([0]);
     expect(result.error).toBeInstanceOf(Error);
     expect(result.completed).toBe(0);
+  });
+
+  it("keeps working on independent sections when one section needs explicit recovery", async () => {
+    const needsRecovery = new Error("section needs recovery");
+    const started: number[] = [];
+    const jobs = [{ dependencies: [] }, { dependencies: [0] }, { dependencies: [] }, { dependencies: [2] }];
+    const result = await runDependentWorkPool(jobs, 2, async (index) => {
+      started.push(index);
+      if (index === 0) throw needsRecovery;
+      return index;
+    }, () => {}, undefined, (error) => error === needsRecovery);
+    expect(started).toEqual([0, 2, 3]);
+    expect(result).toEqual({ results: [undefined, undefined, 2, 3], completed: 2, error: needsRecovery });
   });
 });

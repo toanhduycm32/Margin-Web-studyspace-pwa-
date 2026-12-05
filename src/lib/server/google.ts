@@ -193,6 +193,16 @@ export async function deleteTemporaryAppData(accessToken: string, meta: AppDataM
   catch (error) { if (!(error instanceof AppError) || error.status !== 404) throw error; }
 }
 
+export async function markAiUsageUnsent(accessToken: string, meta: AppDataMeta, day: string): Promise<void> {
+  const props = meta.appProperties;
+  if (!/^[A-Za-z0-9_-]{8,160}$/.test(meta.id) || props?.app !== "margin-v1" ||
+      props.kind !== "ai-usage" || props.quotaDay !== day) throw new AppError(502, "Bản giữ hạn mức AI không khớp.");
+  await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ appProperties: { ...props, kind: "ai-usage-unsent" } }), signal: AbortSignal.timeout(12_000),
+  });
+}
+
 export async function updateAppData(accessToken: string, id: string, value: unknown): Promise<void> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
   const body = JSON.stringify(value);

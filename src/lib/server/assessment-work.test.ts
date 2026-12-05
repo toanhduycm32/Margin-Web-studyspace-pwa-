@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 import { indexDocumentSource } from "../shared/document-source";
 import { assessmentSource, constructAssessmentWork } from "./assessment-work";
 import { sourceEvidence } from "../shared/source-evidence";
+import { sourceCatalog } from "../shared/source-catalog";
+import { QUIZ_PLAN_REVISION } from "../shared/limits";
 import { assessmentResearchRoute } from "./evidence";
 import { assessmentKnowledge, assessmentMethods } from "./assessment-methods";
 import { parseSemantic } from "./semantic-understanding";
@@ -67,4 +69,27 @@ it("projects dense briefs using their original E anchors and retains the cross-p
     for (const view of views.filter((view) => view.refs?.has(anchor.id))) expect(view.text).toContain(`[${anchor.id}] ${anchor.anchorText}`);
   }
   expect(views.reduce((total, view) => total + view.text.length, 0)).toBeLessThan(sourceEvidence(full).text.length * 1.1);
+});
+
+it("packs indexed targets without losing source spans and expands only to visible neighboring choices", () => {
+  const parts = Array.from({ length: 18 }, (_, i) => `Mục ${i + 1} mô tả điều kiện ${i + 1} và tác động tương ứng.`);
+  const text = `Page 1\n${parts.join("\n\n")}\n\nPage 2\nĐối chiếu giới hạn trước khi áp dụng bước cuối.`;
+  const catalog = sourceCatalog(text);
+  const targets = parts.map((_, i) => ({ k: `Điều kiện ${i + 1}`, q: `Phân biệt tác động ${i + 1}`, e: `p1b${i + 1}`,
+    ...(i === 17 ? { s: ["p2b1"] } : {}) }));
+  const understood = parseSemantic(JSON.stringify({ targets }), { ...inputs, text }, catalog);
+  const briefs = constructAssessmentWork(text, understood);
+  expect(briefs.map((brief) => brief.understanding.targets.length)).toEqual([12, 6]);
+  const views = briefs.map((brief) => assessmentSource(brief));
+  expect(new Set(views.flatMap((view) => [...(view.spans?.keys() || [])]))).toEqual(new Set(catalog.spans.keys()));
+  expect(views[0].text).not.toContain(parts[17]);
+  expect(views[1].spans?.has("p2b1")).toBe(true);
+  const expanded = assessmentSource(briefs[0], ["p1b13", "p2b1", "p99b1"]);
+  expect(expanded.spans?.get("p1b13")).toEqual(catalog.spans.get("p1b13"));
+  expect(expanded.spans?.has("p2b1")).toBe(false);
+  expect(expanded.spans?.has("p99b1")).toBe(false);
+  const packed = constructAssessmentWork(text, understood, undefined, QUIZ_PLAN_REVISION);
+  expect(packed).toHaveLength(1);
+  expect(packed[0].understanding.targets.map((target) => target.id)).toEqual(understood.targets.map((target) => target.id));
+  expect(assessmentSource(packed[0]).spans?.get("p2b1")).toEqual(catalog.spans.get("p2b1"));
 });

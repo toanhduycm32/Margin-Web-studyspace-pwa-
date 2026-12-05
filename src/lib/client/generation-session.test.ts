@@ -19,6 +19,18 @@ it("migrates a tab continuation and ignores malformed identifiers", () => {
   expect(rememberedGeneration("key", disk, tab)).toBe(id); expect(disk.getItem("key")).toBe(id);
   disk.setItem("bad", "not-an-id"); expect(rememberedGeneration("bad", disk, tab)).toBeNull();
 });
+it("keeps the previous local operation until the new run is confirmed complete", () => {
+  const disk = storage(), tab = storage();
+  const next = "12345678-1234-4234-8234-123456789abd";
+  rememberGeneration("key", id, disk, tab);
+  rememberGeneration("key", next, disk, tab);
+  expect(rememberedGeneration("key", disk, storage())).toBe(next);
+  forgetGeneration("key", disk, tab, next);
+  expect(rememberedGeneration("key", disk, tab)).toBe(id);
+  rememberGeneration("key", next, disk, tab);
+  forgetGeneration("key", disk, tab, next, true);
+  expect(rememberedGeneration("key", disk, tab)).toBeNull();
+});
 it("keeps current-tab recovery usable when persistent storage is denied", () => {
   const denied = { getItem: () => { throw Error(); }, setItem: () => { throw Error(); }, removeItem: () => { throw Error(); } };
   const tab = storage(); rememberGeneration("key", id, denied, tab);

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { processChunk, finalize, type ChunkInput } from "./pipeline";
-import { getMap, saveMap, saveArtifact } from "./store";
+import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
 import { verifyMap } from "./crypto";
 import type { SignedMap } from "../shared/types";
-import type { CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { GenerationContinuation, type CheckpointValue } from "./generation-checkpoints";
+import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
 
@@ -45,6 +45,83 @@ function mockDriveMaps() {
 const modelReply = (value: unknown, finish = "stop") =>
   Response.json({ choices: [{ finish_reason: finish, message: { content: JSON.stringify(value) } }] });
 
+it("uses grounded feedback for the short quiz group repair and reuses the accepted Drive map", async () => {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Điều kiện áp dụng", source: "heading" as const, startPage: 1, endPage: 2 };
+  const text = "Page 1\nMẫu chỉ được đo khi thiết bị đã hiệu chuẩn.\n\nPage 2\n[Excluded from learning input]";
+  const semantic = { operationId: "00000000-0000-4000-8000-000000000072", documentId: "short-quiz-source-pdf",
+    sourceMd5: "a".repeat(32), kind: "quiz" as const, groupIndex: 0, section, startPage: 1, endPage: 2, text };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind: semantic.kind,
+    id: semantic.operationId, sourceMd5: semantic.sourceMd5, documentId: semantic.documentId,
+    startedAt: "2026-11-27T01:00:00.000Z", understandingFormat: "source-spans-v1", quizPlan: QUIZ_PLAN_REVISION });
+  const claim = "Mẫu chỉ được đo sau khi thiết bị đã hiệu chuẩn";
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({ targets: [{ k: claim, e: "p2b1" }] }))
+    .mockResolvedValueOnce(modelReply({ targets: [{ k: claim, e: "[p1b1]", q: "" }] }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(prepareSemantic(principal, semantic)).rejects.toBeInstanceOf(GenerationContinuation);
+  const saved = await prepareSemantic(principal, semantic);
+  const feedback = JSON.parse(fetch.mock.calls[1][1].body).messages[1].content;
+  expect(feedback).toContain("Kết quả trước chưa có mệnh đề dùng được với mã đoạn nguồn chính");
+  expect(feedback).toContain('"e":"p1b1"');
+  expect(saved.understanding.targets).toMatchObject([{ concept: claim, assess: claim, spanId: "p1b1" }]);
+  await expect(prepareSemantic(principal, semantic)).resolves.toMatchObject({ ref: saved.ref, reused: true });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each(["summary", "quiz"] as const)("binds indexed %s evidence to the visible source and the same operation", async (kind) => {
+  const principal = mockDriveMaps();
+  const first = "Phương pháp đo này chỉ áp dụng cho mẫu còn kín khi";
+  const second = "đã xác minh trạng thái của mẫu.";
+  const section = { id: "section-1", title: "Điều kiện áp dụng", source: "heading" as const, startPage: 1, endPage: 2 };
+  const semantic = { operationId: "00000000-0000-4000-8000-000000000071", documentId: "indexed-source-pdf",
+    sourceMd5: "a".repeat(32), kind, groupIndex: 0, section, startPage: 1, endPage: 1, text: `Page 1\n${first}`,
+    boundaryContext: { after: { page: 2, text: `${second}\nBài 9 Các phép đo khác\nĐoạn khác ngoài ngữ cảnh.` } } };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind, id: semantic.operationId,
+    sourceMd5: semantic.sourceMd5, documentId: semantic.documentId, startedAt: "2026-11-27T01:00:00.000Z",
+    understandingFormat: "source-spans-v1" });
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({ targets: [{ k: "Điều kiện của phép đo",
+    r: "Áp dụng cho mẫu còn kín đã xác minh trạng thái", q: "Phân biệt khi nào áp dụng", i: "compare",
+    e: "p1b1", s: ["p2b1"] }] }));
+  vi.stubGlobal("fetch", fetch);
+  const [prep, joined] = await Promise.all([prepareSemantic(principal, semantic), prepareSemantic(principal, semantic)]);
+  expect(joined).toMatchObject({ reused: true, ref: prep.ref });
+  expect(prep.understanding).toMatchObject({ format: "source-spans-v1", targets: [{ spanId: "p1b1", sourceExcerpt: first,
+    support: [{ page: 2, spanId: "p2b1", excerpt: second }] }] });
+  expect(await prepareSemantic(principal, semantic)).toMatchObject({ reused: true, ref: prep.ref });
+  semanticRecords.delete(`${principal.accessToken}:${prep.ref}`);
+  expect(await prepareSemantic(principal, semantic)).toMatchObject({ ref: prep.ref, understanding: prep.understanding, reused: false });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const input: ChunkInput = { ...semantic, chunkIndex: 0, chunkCount: 2, pageCount: 2, requestedCount: 0,
+    emptyPages: [], semanticRef: prep.ref, ...(kind === "summary" ? { summaryWorkVersion: SUMMARY_WORK_VERSION,
+      summaryProfile: "medical", wordTarget: 100 } : { assessmentWorkVersion: ASSESSMENT_WORK_VERSION }) };
+  await expect(processChunk(principal, { ...input, boundaryContext: { after: { page: 2, text: second } } }))
+    .rejects.toMatchObject({ status: 502 });
+  await expect(processChunk({ sub: "bob", accessToken: "bob-token" }, input)).rejects.toMatchObject({ status: 409 });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const body = "Phép đo áp dụng cho mẫu còn kín khi trạng thái mẫu đã được xác minh.";
+  const quiz = { question: "Khi nào có thể áp dụng phép đo?", explanation: body, target: prep.understanding.targets[0].id,
+    options: [{ text: "Khi mẫu còn kín và đã xác minh trạng thái", correct: true, why: "Đủ hai điều kiện." },
+      { text: "Khi mẫu đã mở và được kiểm tra", correct: false, why: "Mẫu phải còn kín." },
+      { text: "Khi mẫu kín mà chưa cần xác minh", correct: false, why: "Phải xác minh trạng thái." }],
+    evidence: ["p1b1", "p2b1"] };
+  const result = { [kind === "quiz" ? "questions" : "blocks"]: kind === "quiz" ? [quiz] :
+    [{ text: body, sources: ["p1b1", "p2b1"] }] };
+  fetch.mockResolvedValueOnce(modelReply(result));
+  const saved = await processChunk(principal, input);
+  if ("pending" in saved) throw new Error("Expected a signed result");
+  if (kind === "summary") expect(saved.map.summaryBlocks?.[0]).toMatchObject({ text: body,
+    sources: [{ page: 1, spanId: "p1b1" }, { page: 2, spanId: "p2b1" }] });
+  else expect(saved.map.questions?.[0]).toMatchObject({ objectiveId: prep.understanding.targets[0].id,
+    sourceLocations: [{ startPage: 1, spanId: "p1b1", excerpt: first }, { startPage: 2, spanId: "p2b1", excerpt: second }] });
+  expect(verifyMap(saved.map, saved.signature)).toBe(true);
+  expect(await processChunk(principal, input)).toEqual(saved);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const prompt = JSON.parse(fetch.mock.calls.at(-1)![1].body).messages[1].content;
+  expect(prompt).toContain("[p2b1]");
+  expect(prompt).not.toContain("Đoạn khác ngoài ngữ cảnh.");
+});
+
 it("stores useful model prose in one call and reuses its signed Drive map", async () => {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 7).toString("base64"));
@@ -75,7 +152,7 @@ it("stores useful model prose in one call and reuses its signed Drive map", asyn
   expect(vi.mocked(saveArtifact).mock.calls[0][1].payload).toMatchObject({ text: expect.stringContaining(fixed) });
 });
 
-it("shares exact document understanding across quiz and summary with independent signed operations", async () => {
+it("prepares quiz and summary independently and reuses only the same signed operation", async () => {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 7).toString("base64"));
   const maps = new Map<string, SignedMap>();
@@ -120,10 +197,13 @@ it("shares exact document understanding across quiz and summary with independent
     assessedObjectiveIds: [understood.understanding.targets[0].id], coveredThroughPage: 2 });
 
   const summaryOperation = { ...semantic, kind: "summary" as const, operationId: "01234567-1234-1234-1234-123456789abc" };
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
-  const summaryContext = await prepareSemantic(principal, summaryOperation).finally(() => clock.mockRestore());
-  expect(summaryContext).toMatchObject({ reused: true, understanding: understood.understanding });
+  model.mockResolvedValueOnce(modelReply({ targets: [{ p: 1, e: p1, k: "Quan hệ giữa men và ngà", q: "Phân biệt vị trí các mô răng",
+    i: "compare", s: [{ p: 2, e: p2 }] }] }));
+  const summaryContext = await prepareSemantic(principal, summaryOperation);
+  expect(summaryContext).toMatchObject({ reused: false, understanding: understood.understanding });
   expect(summaryContext.ref).not.toBe(understood.ref);
+  expect(await prepareSemantic(principal, summaryOperation)).toMatchObject({ ref: summaryContext.ref, reused: true });
+  expect([...semanticRecords.keys()].some((key) => key.includes("source-context-"))).toBe(false);
   const summary: ChunkInput = { ...summaryOperation, chunkIndex: 0, chunkCount: 1, pageCount: 2,
     requestedCount: 0, emptyPages: [], semanticRef: summaryContext.ref, summaryWorkVersion: SUMMARY_WORK_VERSION,
     summaryProfile: "medical", wordTarget: 65 };
@@ -140,7 +220,7 @@ it("shares exact document understanding across quiz and summary with independent
     .toContain(understood.understanding.targets[0].concept);
   maps.clear();
   expect(await processChunk(principal, summary)).toEqual(digest);
-  expect(model).toHaveBeenCalledTimes(3);
+  expect(model).toHaveBeenCalledTimes(4);
   await finalize(principal, { ...summary, maps: [JSON.parse(JSON.stringify(digest))] });
   expect(vi.mocked(saveArtifact).mock.calls.at(-1)?.[1]).toMatchObject({ completion: "complete",
     payload: { text: expect.stringContaining(body), studySections: [{ sectionId: section.id, blocks: digest.map.summaryBlocks }] } });

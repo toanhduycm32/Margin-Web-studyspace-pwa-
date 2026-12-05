@@ -10,7 +10,7 @@ export function assembleStudySummary(sections: DocumentSection[], maps: MapRecor
         const previous = blocks.get(key);
         if (!previous) { blocks.set(key, { ...block }); continue; }
         previous.sources = [...new Map([...previous.sources, ...block.sources]
-          .map((source) => [source.blockId, source])).values()];
+          .map((source) => [source.spanId || source.blockId, source])).values()];
       }
     }
     return { sectionId: section.id, blocks: [...blocks.values()] };

@@ -1,15 +1,34 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanupAbandonedOperations, cleanupCompletedOperation } from "./temporary-cleanup";
-import { getArtifact } from "./store";
+import { createHash } from "node:crypto";
+import { cleanupPublishedOperations, cleanupCompletedOperation, clearQuizUnderstanding } from "./temporary-cleanup";
+import { generationOperation, getArtifact } from "./store";
 import { deleteTemporaryAppData, listAppData } from "./google";
 
-vi.mock("./store", () => ({ getArtifact: vi.fn() }));
+vi.mock("./store", () => ({ generationOperation: vi.fn(), getArtifact: vi.fn() }));
 vi.mock("./google", () => ({ deleteTemporaryAppData: vi.fn(), listAppData: vi.fn() }));
 afterEach(() => vi.resetAllMocks());
 
 const input = { artifactId: "11111111-1111-1111-1111-111111111111",
   operationId: "22222222-2222-2222-2222-222222222222", documentId: "pdf1",
   sourceMd5: "a".repeat(32) };
+
+it("clears only recoverable semantic records of the authenticated quiz operation", async () => {
+  const props = { operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5 };
+  const name = `semantic-${input.operationId}-2-${"a".repeat(20)}.json`;
+  const safe = { id: "safe-semantic", name, appProperties: { ...props, kind: "semantic-understanding" } };
+  const orphan = { ...safe, id: "orphan-semantic", name: name.replace("-2-", "-3-") };
+  const checkpoint = { id: "raw-model", name: `checkpoint-${createHash("sha256").update(name).digest("hex")}-response.json`,
+    appProperties: { ...props, kind: "generation-checkpoint" } };
+  const map = { id: "signed-map", name: "map", appProperties: { ...props, kind: "map" } };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, kind: "quiz", subject: "alice", id: input.operationId,
+    documentId: input.documentId, sourceMd5: input.sourceMd5, startedAt: "2026-12-05T00:00:00Z", understandingFormat: "source-spans-v1" });
+  vi.mocked(listAppData).mockResolvedValueOnce({ files: [safe, orphan, checkpoint, map] })
+    .mockResolvedValueOnce({ files: [orphan, checkpoint, map] });
+  await expect(clearQuizUnderstanding({ sub: "alice", accessToken: "alice-token" }, props))
+    .resolves.toEqual({ deleted: 1, failed: 0, remaining: 1 });
+  expect(generationOperation).toHaveBeenCalledWith("alice", "alice-token", expect.objectContaining({ id: input.operationId, kind: "quiz" }));
+  expect(deleteTemporaryAppData).toHaveBeenCalledExactlyOnceWith("alice-token", safe, props);
+});
 
 it("requires the exact completed Drive artifact before deleting temporary records", async () => {
   vi.mocked(getArtifact).mockResolvedValue({ completion: "partial", generation: { operationId: input.operationId },
@@ -45,48 +64,30 @@ it("scopes cleanup to matching operation and leaves artifacts, attempts and othe
     .toEqual(["temporary_map_1", "semantic_1"]);
 });
 
-it("expires only idle, account-scoped temporary operations and preserves recent work", async () => {
-  const now = Date.parse("2026-12-01T00:00:00Z");
+it("retires a previously published operation and leaves an old resumable one alone", async () => {
+  const pending = "33333333-3333-3333-3333-333333333333";
+  const active = "44444444-4444-4444-4444-444444444444";
   const old = "2026-10-01T00:00:00Z";
-  const fresh = "2026-11-30T00:00:00Z";
-  const staleId = "33333333-3333-3333-3333-333333333333";
-  const activeId = "44444444-4444-4444-4444-444444444444";
-  const recentId = "55555555-5555-5555-5555-555555555555";
-  const props = (operationId: string, kind: string) => ({ app: "margin-v1", kind,
-    documentId: input.documentId, sourceMd5: input.sourceMd5, operationId });
+  const metadata = (operationId: string, kind: string) => ({ app: "margin-v1", kind, operationId,
+    documentId: input.documentId, sourceMd5: input.sourceMd5 });
+  vi.mocked(getArtifact).mockResolvedValue({ completion: "complete", generation: { operationId: input.operationId },
+    documentId: input.documentId, sourceMd5: input.sourceMd5, coveredThroughPage: 222,
+    pageCount: 222 } as Awaited<ReturnType<typeof getArtifact>>);
   vi.mocked(listAppData).mockImplementation(async (_token, filter) => {
-    if (filter?.kind === "generation") return { files: [
-      { id: "stale_generation", name: "stale", modifiedTime: old, appProperties: props(staleId, "generation") },
-      { id: "active_generation", name: "active", modifiedTime: old, appProperties: props(activeId, "generation") },
-      { id: "recent_generation", name: "recent", modifiedTime: fresh, appProperties: props(recentId, "generation") },
+    if (filter?.kind === "generation") return { files: [pending, active, input.operationId].map((id) =>
+      ({ id, name: "generation", modifiedTime: old, appProperties: metadata(id, "generation") })) };
+    if (filter?.kind === "artifact") return { files: [
+      { id: "complete-record", name: "complete", appProperties: { ...metadata(input.operationId, "artifact"), completion: "complete", artifactId: input.artifactId } },
+      { id: "partial-record", name: "partial", appProperties: { ...metadata(pending, "artifact"), completion: "partial", artifactId: active } },
     ] };
+    expect(filter?.operationId).toBe(input.operationId);
     return { files: [
-      { id: "stale_generation", name: "stale", modifiedTime: old, appProperties: props(staleId, "generation") },
-      { id: "stale_map", name: "map", modifiedTime: old, appProperties: props(staleId, "map") },
-      { id: "stale_semantic", name: "semantic", modifiedTime: old,
-        appProperties: props(staleId, "semantic-understanding") },
-      { id: "old_artifact", name: "artifact", modifiedTime: old, appProperties: props(staleId, "artifact") },
-      { id: "unrelated_map", name: "other", modifiedTime: old, appProperties: props(activeId, "map") },
+      { id: "completed_checkpoints", name: "checkpoint", appProperties: metadata(input.operationId, "generation-checkpoint") },
+      { id: "legacy_source_cache", name: "source-context", appProperties: metadata(input.operationId, "source-context") },
+      { id: "pending_checkpoint", name: "checkpoint", appProperties: metadata(pending, "generation-checkpoint") },
     ] };
   });
-  expect(await cleanupAbandonedOperations("alice-token", input.documentId, activeId, now))
-    .toEqual({ deleted: 3, failed: 0 });
-  expect(vi.mocked(deleteTemporaryAppData).mock.calls.map((call) => call[1].id))
-    .toEqual(["stale_generation", "stale_map", "stale_semantic"]);
-});
-
-it("keeps an old operation when any checkpoint was updated recently", async () => {
-  const now = Date.parse("2026-12-01T00:00:00Z");
-  const operationId = "33333333-3333-3333-3333-333333333333";
-  const props = (kind: string) => ({ app: "margin-v1", kind, documentId: input.documentId,
-    sourceMd5: input.sourceMd5, operationId });
-  vi.mocked(listAppData).mockImplementation(async (_token, filter) => filter?.kind === "generation"
-    ? { files: [{ id: "old_operation", name: "old", modifiedTime: "2026-10-01T00:00:00Z", appProperties: props("generation") }] }
-    : { files: [
-      { id: "old_operation", name: "old", modifiedTime: "2026-10-01T00:00:00Z", appProperties: props("generation") },
-      { id: "recent_checkpoint", name: "checkpoint", modifiedTime: "2026-11-30T00:00:00Z", appProperties: props("generation-checkpoint") },
-    ] });
-  expect(await cleanupAbandonedOperations("alice-token", input.documentId, input.operationId, now))
-    .toEqual({ deleted: 0, failed: 0 });
-  expect(deleteTemporaryAppData).not.toHaveBeenCalled();
+  expect(await cleanupPublishedOperations("alice-token", input.documentId, active)).toEqual({ deleted: 1, failed: 0 });
+  expect(getArtifact).toHaveBeenCalledExactlyOnceWith("alice-token", input.artifactId);
+  expect(vi.mocked(deleteTemporaryAppData).mock.calls.map((call) => call[1].id)).toEqual(["completed_checkpoints"]);
 });

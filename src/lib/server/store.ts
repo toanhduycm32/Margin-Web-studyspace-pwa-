@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { AppDataMeta } from "./google";
 import { createAppData, deleteAppData, driveFile, findAppData, listAppData, readAppData, updateAppData } from "./google";
 import { AppError } from "./errors";
-import type { ArtifactRecord, AttemptRecord, DocumentRecord, DriveFile, GenerationOperation, LibraryItem, SignedMap } from "@/lib/shared/types";
+import type { ArtifactRecord, AttemptRecord, DocumentRecord, DriveFile, GenerationOperation, LibraryItem, RecoverableGeneration, SignedMap } from "@/lib/shared/types";
+import { QUIZ_PLAN_REVISION } from "@/lib/shared/limits";
 
 const PDF_MIME = "application/pdf";
 const MAX_PDF_SIZE = 250 * 1024 * 1024;
@@ -150,7 +151,10 @@ export function artifactOrder(meta: AppDataMeta): string {
 }
 
 export async function listArtifacts(accessToken: string, documentId: string) {
-  const files = await artifactFiles(accessToken, documentId);
+  return artifactItems(await artifactFiles(accessToken, documentId));
+}
+
+function artifactItems(files: AppDataMeta[]) {
   return files.filter((meta) => ["summary", "quiz"].includes(meta.appProperties?.artifactKind || "") &&
     /^[0-9a-f-]{36}$/i.test(meta.appProperties?.artifactId || "")).sort((a, b) =>
     (a.appProperties?.completion === "partial" ? 1 : 0) - (b.appProperties?.completion === "partial" ? 1 : 0) ||
@@ -170,6 +174,39 @@ export async function listArtifacts(accessToken: string, documentId: string) {
         ...(resumable ? { resumeOperationId: props.operationId } : {}) };
     })
     .filter((item) => /^[0-9a-f-]{36}$/i.test(item.id));
+}
+
+export async function readerLearningResources(principal: { accessToken: string; sub: string }, documentId: string) {
+  const files = await artifactFiles(principal.accessToken, documentId);
+  const artifacts = artifactItems(files);
+  const recoverable: RecoverableGeneration[] = [];
+  const seen = new Set<string>();
+  try {
+    const { files: operations = [] } = await listAppData(principal.accessToken, { kind: "generation", documentId,
+      pageSize: 12, orderBy: "createdTime desc" });
+    for (const meta of operations) {
+      const props = meta.appProperties;
+      const id = props?.operationId, sourceMd5 = props?.sourceMd5;
+      if (!id || !sourceMd5 || !/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{32}$/i.test(sourceMd5) ||
+          props?.documentId !== documentId || !meta.createdTime || meta.name !== `generation-${id}.json`) continue;
+      const operation = await readAppData<GenerationOperation>(principal.accessToken, meta.id);
+      if (operation?.schema !== 1 || operation.subject !== principal.sub || operation.id !== id ||
+          operation.documentId !== documentId || operation.sourceMd5 !== sourceMd5 || !["quiz", "summary"].includes(operation.kind)) continue;
+      const scope = `${sourceMd5}:${operation.kind}`;
+      if (seen.has(scope) || files.some((artifact) => {
+        const stored = artifact.appProperties;
+        return stored?.sourceMd5 === sourceMd5 && stored.artifactKind === operation.kind &&
+          (stored.operationId === id && (stored.completion !== "partial" || stored.resumable === "false") ||
+            stored.completion !== "partial" && artifactOrder(artifact) >= `${meta.createdTime}|${id}`);
+      })) continue;
+      const { files: maps = [] } = await listAppData(principal.accessToken, { kind: "map", documentId, operationId: id, pageSize: 1 });
+      if (!maps.some(({ appProperties }) => appProperties?.kind === "map" && appProperties.operationId === id &&
+          appProperties.documentId === documentId && appProperties.sourceMd5 === sourceMd5)) continue;
+      recoverable.push({ id, kind: operation.kind, sourceMd5 });
+      seen.add(scope);
+    }
+  } catch { console.warn("ai_generation_discovery_deferred"); }
+  return { artifacts, recoverable };
 }
 
 export async function publishedGeneration(accessToken: string,
@@ -215,7 +252,8 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
 }
 
 export async function beginGeneration(subject: string, accessToken: string,
-  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false): Promise<GenerationOperation> {
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false,
+  understandingFormat?: GenerationOperation["understandingFormat"]): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
@@ -224,7 +262,9 @@ export async function beginGeneration(subject: string, accessToken: string,
   if (!meta) {
     if (requireExisting) throw new AppError(409, "Phiên này không còn bước xử lý để tiếp tục. Các học liệu đã lưu vẫn mở được.", "GENERATION_EXPIRED");
     const { id, documentId, sourceMd5, kind } = input;
-    const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject, startedAt: new Date().toISOString() };
+    const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject,
+      ...(understandingFormat ? { understandingFormat } : {}),
+      ...(understandingFormat && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}), startedAt: new Date().toISOString() };
     meta = await createAppData(accessToken, `generation-${input.id}.json`, record,
       { kind: "generation", documentId: input.documentId, sourceMd5: input.sourceMd5, operationId: input.id });
   }

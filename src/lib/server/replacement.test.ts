@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ArtifactRecord } from "../shared/types";
+import type { ArtifactRecord, GenerationOperation } from "../shared/types";
 import type { AppDataMeta } from "./google";
 
 const drive = vi.hoisted(() => ({ files: new Map<string, Array<{ meta: AppDataMeta; value: unknown }>>(),
@@ -12,8 +12,10 @@ vi.mock("./google", () => ({
   },
   listAppData: async (token: string, query: Record<string, unknown>) => {
     if (drive.failList) throw new Error("Drive temporarily unavailable");
-    return { files: (drive.files.get(token) || []).filter(({ meta }) =>
-      ["kind", "documentId", "artifactId"].every((key) => !query[key] || meta.appProperties?.[key] === query[key])).map(({ meta }) => meta) };
+    const files = (drive.files.get(token) || []).filter(({ meta }) =>
+      ["kind", "documentId", "artifactId", "operationId"].every((key) => !query[key] || meta.appProperties?.[key] === query[key])).map(({ meta }) => meta);
+    if (query.orderBy === "createdTime desc") files.sort((a, b) => (b.createdTime || "").localeCompare(a.createdTime || ""));
+    return { files };
   },
   createAppData: async (token: string, name: string, value: unknown, properties: Record<string, string>) => {
     if (drive.failCreate) throw new Error("Write failed before acceptance");
@@ -28,7 +30,7 @@ vi.mock("./google", () => ({
   },
   driveFile: vi.fn(), updateAppData: vi.fn(),
 }));
-import { listArtifacts, saveArtifact, saveAttempt } from "./store";
+import { listArtifacts, readerLearningResources, saveArtifact, saveAttempt } from "./store";
 
 beforeEach(() => { drive.files.clear(); drive.failCreate = false; drive.failDelete = false;
   drive.failList = false; drive.failRead = false; drive.sequence = 0; });
@@ -43,6 +45,32 @@ function artifact(kind: "summary" | "quiz", number: number, documentId = "docume
 const save = (token: string, kind: "summary" | "quiz", number: number, documentId?: string) => {
   const item = artifact(kind, number, documentId); return saveArtifact(token, item.data, item.operationId);
 };
+
+it("discovers an earlier quiz checkpoint from the same Drive without browser state or a published quiz", async () => {
+  function seedGeneration(token: string, subject: string, number: number, map: boolean) {
+    const { operationId, data: { documentId, sourceMd5, generation: { startedAt } } } = artifact("quiz", number);
+    const operation: GenerationOperation = { schema: 1, id: operationId, subject, documentId, sourceMd5, kind: "quiz", startedAt };
+    const properties = { app: "margin-v1", documentId, sourceMd5, operationId };
+    const records = [{ meta: { id: `generationFile${number}`, name: `generation-${operationId}.json`, createdTime: startedAt,
+      appProperties: { ...properties, kind: "generation" } }, value: operation }];
+    if (map) records.push({ meta: { id: `checkpointFile${number}`, name: `map-${number}.json`, createdTime: startedAt,
+      appProperties: { ...properties, kind: "map" } }, value: operation });
+    drive.files.set(token, [...drive.files.get(token) || [], ...records]);
+    return operation;
+  }
+
+  const { id, documentId, sourceMd5 } = seedGeneration("A", "subject-a", 2, true);
+  seedGeneration("A", "subject-a", 3, false);
+  seedGeneration("A", "subject-b", 4, true);
+  const other = seedGeneration("B", "subject-b", 5, true);
+  const principal = { accessToken: "A", sub: "subject-a" };
+  await expect(readerLearningResources(principal, documentId)).resolves.toEqual({ artifacts: [], recoverable: [{ id, kind: "quiz", sourceMd5 }] });
+  await expect(readerLearningResources({ accessToken: "B", sub: "subject-b" }, documentId))
+    .resolves.toEqual({ artifacts: [], recoverable: [{ id: other.id, kind: "quiz", sourceMd5 }] });
+
+  const newer = await save("A", "quiz", 6);
+  await expect(readerLearningResources(principal, documentId)).resolves.toMatchObject({ artifacts: [{ id: newer.id }], recoverable: [] });
+});
 
 describe("Drive artifact replacement", () => {
   it("confirms the existing artifact after a lost readback without publishing a second copy", async () => {

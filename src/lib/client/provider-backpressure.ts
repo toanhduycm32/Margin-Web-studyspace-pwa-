@@ -10,7 +10,8 @@ export class ProviderBackpressure {
   get limit() { return this.capacity; }
   get readyAt() { return this.cooledUntil; }
   pause(retryAfterMs = 20_000, at = Date.now()): void {
-    this.cooledUntil = Math.max(this.cooledUntil, at + Math.max(1000, Math.min(300_000, retryAfterMs)));
+    const delay = Number.isFinite(retryAfterMs) ? retryAfterMs : 20_000;
+    this.cooledUntil = Math.max(this.cooledUntil, at + Math.max(1000, delay));
     // Stagger the requests released by a shared cooldown instead of sending
     // the entire waiting pool back to the provider in one burst.
     this.paced = true;

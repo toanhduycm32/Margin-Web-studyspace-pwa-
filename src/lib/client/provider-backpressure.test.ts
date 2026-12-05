@@ -21,3 +21,18 @@ it("releases waiting requests gradually after provider throttling and restores c
   for (let i = 0; i < 6; i++) pressure.success();
   expect(pressure.limit).toBe(5);
 });
+
+it("retains a cooldown longer than five minutes until the stated expiry", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const pressure = new ProviderBackpressure(5);
+  pressure.pause(360_000);
+  const ready = vi.fn();
+  const pending = pressure.wait(new AbortController().signal, false).then(ready);
+  expect(pressure.readyAt).toBe(360_000);
+  await vi.advanceTimersByTimeAsync(359_999);
+  expect(ready).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(ready).toHaveBeenCalledTimes(1);
+});

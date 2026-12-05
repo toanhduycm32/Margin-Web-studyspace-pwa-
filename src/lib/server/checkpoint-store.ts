@@ -16,7 +16,9 @@ export function driveCheckpointStore(principal: { sub: string; accessToken: stri
       const meta = await findAppData(principal.accessToken, name(key));
       if (!meta) return null;
       if (meta.appProperties?.kind !== "generation-checkpoint" || meta.appProperties.documentId !== documentId ||
-          meta.appProperties.sourceMd5 !== sourceMd5) throw new AppError(502, "Bước xử lý đã lưu không khớp tài liệu.");
+          meta.appProperties.sourceMd5 !== sourceMd5 ||
+          (meta.appProperties.operationId !== undefined && meta.appProperties.operationId !== operationId))
+        throw new AppError(502, "Bước xử lý đã lưu không khớp tài liệu hoặc lượt tạo.");
       const saved = await readAppData<{ record: Record; signature: string }>(principal.accessToken, meta.id);
       const record = saved?.record;
       if (!record || typeof saved.signature !== "string" || !verifyMap(record, saved.signature) ||

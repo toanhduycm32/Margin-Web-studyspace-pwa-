@@ -51,7 +51,7 @@ export type QuizQuestionV2 = {
   knowledgeTarget?: string;
   assessmentObjective?: string;
   clinicalCase?: string;
-  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related" }>;
+  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related"; spanId?: string }>;
   grounding?: "pdf" | "clinical_research";
   externalSources?: EvidenceReference[];
   assessmentMethodSources?: EvidenceReference[];
@@ -82,7 +82,12 @@ export type LearningPlan = { objectives: LearningObjective[]; limitations: strin
 export type GenerationOperation = {
   schema: 1; id: string; subject: string; documentId: string; sourceMd5: string;
   kind: "summary" | "quiz"; startedAt: string;
+  understandingFormat?: "source-spans-v1";
+  quizPlan?: "coherent-quiz-v1";
 };
+
+export type GenerationIntent = "fresh" | "resume";
+export type RecoverableGeneration = Pick<GenerationOperation, "id" | "kind" | "sourceMd5">;
 
 export type ArtifactRecord = {
   schema: 1 | 2;
@@ -174,7 +179,7 @@ export type MapRecord = {
 export type SummaryStudyBlock = {
   heading?: string;
   text: string;
-  sources: Array<{ page: number; blockId: string }>;
+  sources: Array<{ page: number; blockId: string; spanId?: string }>;
 };
 
 export type SummaryStudySection = {

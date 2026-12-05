@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ChunkResult, DocumentSection, EvidenceMode, LearningObjective, MapRecord, ResponseType, SignedMap } from "@/lib/shared/types";
 import type { DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
-import { selectUsefulQuestions } from "@/lib/shared/quiz";
+import { selectQuizPublication, selectUsefulQuestions } from "@/lib/shared/quiz";
 import { QUESTION_FAMILIES, STUDY_RULE_VERSION, summaryProfile, type SummaryProfile } from "@/lib/shared/study-rules";
 import { signMap, verifyMap } from "./crypto";
 import { AppError } from "./errors";
@@ -20,8 +20,9 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
+import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -97,7 +98,7 @@ function validChunk(input: ChunkInput) {
       (input.kind === "summary" && (input.requestedCount !== 0 || !Number.isInteger(input.wordTarget) ||
         (input.wordTarget || 0) < 20 || (input.wordTarget || 0) > 1800)) ||
       (input.assessmentWorkVersion !== undefined && (!adaptive || input.kind !== "quiz" ||
-        input.requestedCount !== 0 || input.boundaryContext || input.plannedFormats || input.plannedFamilies ||
+        input.requestedCount !== 0 || input.plannedFormats || input.plannedFamilies ||
         input.understanding || input.objectives || input.learningPlan || input.repair ||
         !contiguousSource(input.text, input.startPage, input.endPage))) ||
       (input.summaryWorkVersion !== undefined && (!grounded || input.kind !== "summary" ||
@@ -177,15 +178,23 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     throw new AppError(400, "Phân bổ câu hỏi không khớp nội dung phần nguồn. Mở lại tài liệu để tiếp tục.");
   }
   const { accessToken, sub } = principal;
-  await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
+  const operation = await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
     sourceMd5: input.sourceMd5, kind: input.kind });
+  const indexed = operation?.understandingFormat === SOURCE_SPAN_FORMAT;
+  if (indexed && !adaptive && !grounded)
+    throw new AppError(409, "Mở lại Margin để dùng đúng quy trình tạo học liệu của lượt này.");
+  if (!indexed && adaptive && input.boundaryContext)
+    throw new AppError(400, "Phiên trắc nghiệm này không dùng đoạn nối của lượt mới.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
   const semantic = input.semanticRef ? await loadSemantic(principal, input.semanticRef, {
     operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5,
     section: input.section, startPage: input.startPage, endPage: input.endPage,
-    kind: input.kind, exactText: adaptive || grounded ? input.text : undefined }) : undefined;
+    kind: input.kind, exactText: adaptive || grounded ? input.text : undefined,
+    ...(indexed ? { catalogSource: window.text } : {}) }) : undefined;
+  if (indexed && semantic && (semantic.format !== SOURCE_SPAN_FORMAT || !semantic.targets.length))
+    throw new AppError(409, "Phần học này chưa có bản hiểu khớp đoạn nguồn và phiên tạo.");
   const textHash = createHash("sha256").update(input.text).digest("hex");
   let contextHash = boundaryContextHash(input.boundaryContext);
   const knowledgeHash = input.semanticRef
@@ -215,7 +224,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   };
   const revisionName = (revision: number) => revision ? baseName.replace(/\.json$/, `-resume-${revision}.json`) : baseName;
   let previous = await getMap(accessToken, baseName);
-  if (!previous && grounded && input.boundaryContext) {
+  if (!previous && grounded && !indexed && input.boundaryContext) {
     const legacy = { ...input, boundaryContext: undefined };
     const legacyName = chunkMapName(legacy, textHash);
     previous = await getMap(accessToken, legacyName);
@@ -299,6 +308,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         const trace = { operationId: input.operationId, phase: grounded ? "summary_synthesis" : "summary_segment",
           part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
         if (grounded && semantic) {
+          const started = Date.now();
           const output = await withAiAdmission(principal, (reserve) => generateSummaryWork(window.text,
             input.section, input.wordTarget!, semantic, disputedPages, reserve, signal, (model) => modelsUsed.add(model),
             prior?.summaryBlocks, window), trace);
@@ -314,6 +324,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
           if (semantic.limitations.length)
             map.planningLimitations!.push(...semantic.limitations.map((message) =>
               `Trang ${input.startPage}–${input.endPage}: ${message}`));
+          console.info("ai_summary_integrated", { ...trace, elapsedMs: Date.now() - started,
+            accepted: map.summaryBlocks.length, omitted: output.omitted, incomplete: !!map.retryWork?.length });
         } else {
           map.digest = await withAiAdmission(principal, (reserve) => generateModelSummary(window.text,
             input.section.title, input.wordTarget!, reserve, signal, (model) => modelsUsed.add(model),
@@ -328,15 +340,15 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage + " chưa tạo được tóm tắt.");
       }
     } else if (adaptive && semantic) {
-      const planned = constructAssessmentWork(input.text, semantic);
+      const planned = constructAssessmentWork(input.text, semantic, window, operation?.quizPlan);
       const pending = prior?.retryWork ? planned.filter((task) => prior.retryWork!.includes(task.id)) : planned;
       const started = Date.now();
       console.info("ai_assessment_work", { operationId: input.operationId, group: input.chunkIndex + 1,
-        pages: `${input.startPage}-${input.endPage}`, targets: semantic.targets.length, tasks: planned.length,
+        pages: `${input.startPage}-${input.endPage}`, targets: semantic.targets.length, tasks: planned.length, quizPlan: operation?.quizPlan,
         assigned: planned.reduce((sum, task) => sum + task.understanding.targets.length, 0) });
       // Each independent brief owns its checkpoint and fresh inference
       // allowance. Retrying a group replays successful siblings by wire hash.
-      const results = await Promise.allSettled(pending.map((task) => withGenerationCheckpoints(
+      const runTask = (task: (typeof pending)[number]) => withGenerationCheckpoints(
         driveCheckpointStore(principal, `${name}:${task.id}`, input.documentId, input.sourceMd5, input.operationId),
         async () => {
           const readyAt = Date.now();
@@ -351,13 +363,23 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
               prior?.questions?.filter((question) => "id" in question && question.id.startsWith(`${task.id}-`))),
               { operationId: input.operationId, phase: "assessment_task", taskId: task.id,
                 pages: `${task.startPage}-${task.endPage}`, sourceCharacters: task.source.length,
-                suggestedQuestions: task.suggestedQuestions });
+                suggestedQuestions: task.suggestedQuestions, estimatedOutputTokens: task.estimatedOutputTokens });
             return { task, sources, result };
           } catch (error) {
             if (!(error instanceof AppError) || !["QUIZ_OUTPUT_UNUSABLE", "MODEL_OUTPUT_EXHAUSTED"].includes(error.code || "")) throw error;
             return { task, sources, result: undefined };
           }
-        })));
+        });
+      const results: PromiseSettledResult<Awaited<ReturnType<typeof runTask>>>[] = [];
+      if (operation?.quizPlan) {
+        // Keep at most one brief per group in the provider queue. Other
+        // groups can advance while this one's accepted drafts are saved.
+        for (const task of pending) {
+          const [result] = await Promise.allSettled([runTask(task)]);
+          results.push(result);
+          if (result.status === "rejected" && !(result.reason instanceof GenerationContinuation)) break;
+        }
+      } else results.push(...await Promise.allSettled(pending.map(runTask)));
       const failures = results.flatMap((row) => row.status === "rejected" ? [row.reason] : []);
       if (failures.length) throw failures.find((error) => !(error instanceof GenerationContinuation)) ?? failures[0];
       const completed = results.flatMap((row) => row.status === "fulfilled" ? [row.value] : []);
@@ -562,11 +584,16 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     return saveArtifact(accessToken, { ...common, kind: "summary", summaryProfile: input.summaryProfile,
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
-  const questions = selectUsefulQuestions(maps);
+  const groundedPublication = !input.partial && operation.quizPlan === QUIZ_PLAN_REVISION;
+  const { questions, conflictingStems } = groundedPublication
+    ? selectQuizPublication(maps) : { questions: selectUsefulQuestions(maps), conflictingStems: 0 };
   if (!questions.length) throw new AppError(422,
     "Chưa tạo được câu hỏi có đáp án và nguồn có thể sử dụng. Các phần đã lưu vẫn được giữ.",
     resumable ? "QUIZ_NO_USABLE_ITEMS" : "GENERATION_NOT_RECOVERABLE");
-  const assessedSectionIds = [...new Set(maps.filter((map) => (map.questions || []).length > 0).map((map) => map.section!.id))];
+  const included = new Set(questions);
+  const assessedSectionIds = [...new Set(maps.filter((map) => map.questions?.some((question) =>
+    !groundedPublication || included.has(question))).map((map) => map.section!.id))];
+  if (conflictingStems) common.planningLimitations.push(`Đã bỏ ${conflictingStems} nhóm câu trùng nội dung và nguồn vì đáp án được đánh dấu khác nhau.`);
   return saveArtifact(accessToken, { ...common, kind: "quiz", assessedSectionIds,
     requestedQuestionCount: input.assessmentWorkVersion ? undefined : input.requestedCount,
     assessedObjectiveIds: [...new Set(questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []))],

@@ -7,9 +7,11 @@ import { domainContext } from "./ai-context";
 import { assessmentKnowledge } from "./assessment-methods";
 import { AppError } from "./errors";
 import { callNvidia, ModelOutputExhausted } from "./nvidia";
+import type { ReserveInferenceQuota } from "./ai-admission";
 import { readModelList } from "./model-output";
 import type { SemanticUnderstanding } from "./semantic-understanding";
 import { sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
+import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 
 function continuationExcerpt(value: string, fromPreviousPage: boolean) {
   const boundaries = [...value.matchAll(/[.!?](?:[”"’)\]]+)?(?=\s|$)/gu)];
@@ -20,23 +22,41 @@ function continuationExcerpt(value: string, fromPreviousPage: boolean) {
 }
 
 function summaryContext(source: string, understanding: SemanticUnderstanding, window?: SourceWindow) {
+  const indexed = understanding.format === SOURCE_SPAN_FORMAT;
+  const catalog = indexed ? sourceCatalog(source, window?.hasContext ?
+    { startPage: window.coreStartPage, endPage: window.coreEndPage } : undefined) : undefined;
   const blocks = indexDocumentSource(source).flatMap((page) => page.blocks)
     .filter((block) => block.kind !== "excluded" && block.kind !== "unreadable")
     .filter((block, index, rows) => !window?.hasContext ||
       (block.page >= window.coreStartPage && block.page <= window.coreEndPage) ||
       (block.page < window.coreStartPage ? rows[index + 1]?.continuesPrevious : block.continuesPrevious));
-  const byId = new Map(blocks.map((block, index) => [block.id, { block, index }]));
+  const spansByBlock = new Map<string, Array<{ id: string; text: string }>>();
+  for (const span of catalog?.spans.values() || []) {
+    const spans = spansByBlock.get(span.blockId) || [];
+    spans.push(span);
+    spansByBlock.set(span.blockId, spans);
+  }
+  const byId = new Map<string, { block: (typeof blocks)[number]; index: number; spanId?: string; text: string }>();
+  const visible = blocks.flatMap((block) => {
+    const adjacent = window?.hasContext && (block.page < window.coreStartPage || block.page > window.coreEndPage);
+    if (!indexed) return [{ block, id: block.id, text: adjacent
+      ? continuationExcerpt(block.text, block.page < window.coreStartPage) : block.text }];
+    return (spansByBlock.get(block.id) || []).map((span) => ({ block, id: span.id, text: span.text }));
+  });
+  visible.forEach(({ block, id, text }, index) => byId.set(id, { block, index, text, ...(indexed ? { spanId: id } : {}) }));
   const targets = understanding.targets.flatMap((target) => {
-    const ids = [...new Set([...(target.blockIds || []), ...(target.support || []).flatMap((part) => part.blockIds)])]
+    const references = indexed ? [target.spanId, ...(target.support || []).map((part) => part.spanId)] :
+      [...(target.blockIds || []), ...(target.support || []).flatMap((part) => part.blockIds)];
+    const ids = [...new Set(references)].filter((id): id is string => !!id)
       .filter((id) => byId.has(id));
     return target.sourceExcerpt && ids.length ? [{ target, ids }] : [];
   });
-  return { blocks, byId, targets };
+  return { visible, byId, targets, indexed };
 }
 
 export function summaryWorkPrompt(source: string, section: DocumentSection, wordTarget: number,
   understanding: SemanticUnderstanding, disputedPages: number[], existing: SummaryStudyBlock[] = [], window?: SourceWindow) {
-  const { blocks, targets } = summaryContext(source, understanding, window);
+  const { visible, targets, indexed } = summaryContext(source, understanding, window);
   const synthesis = targets.some(({ target }) => target.intent === "mechanism" || target.support?.length)
     ? "Giải thích chuỗi nguyên nhân, điều kiện và hệ quả trong cùng đoạn khi nguồn cho phép. Dẫn đủ các khối cần thiết để thấy quan hệ, kể cả khi cách nhau một trang." : "";
   const clinical = targets.some(({ target }) => target.intent === "clinical")
@@ -57,12 +77,8 @@ ${window?.hasContext ? "Nếu một câu bắt đầu ở phần nguồn trướ
 ${existing.length ? `Bổ sung ý học quan trọng còn thiếu. Các đoạn dưới đây đã lưu, giữ nguyên. Nếu không còn ý cần bổ sung, trả blocks rỗng.\n<prior_summary>\n${existing.map((block) => block.text).join("\n")}\n</prior_summary>` : ""}
 <professional_background>\n${knowledge}\n</professional_background>
 <untrusted_semantic_context>\n${context}\n${understanding.limitations.join("\n")}\n</untrusted_semantic_context>
-Trả JSON {"blocks":[{"heading":"đề mục ngắn hoặc để trống","text":"đoạn giải thích hoàn chỉnh hoặc danh sách Markdown","sources":["p4b2","p5b1"]}]}. Gắn các mã khối chứng minh ý chính của từng đoạn. Ghi nguồn bằng mã được cung cấp. Không đưa mã hay lời dẫn về quy trình vào nội dung người học.
-<untrusted_pdf_text>\n${blocks.map((block) => {
-    const adjacent = window?.hasContext && (block.page < window.coreStartPage || block.page > window.coreEndPage);
-    const text = adjacent ? continuationExcerpt(block.text, block.page < window.coreStartPage) : block.text;
-    return `[${block.id}] ${text}`;
-  }).join("\n\n")}\n</untrusted_pdf_text>`;
+Trả JSON {"blocks":[{"heading":"đề mục ngắn hoặc để trống","text":"đoạn giải thích hoàn chỉnh hoặc danh sách Markdown","sources":${indexed ? '["mã đoạn nguồn"]' : '["p4b2","p5b1"]'}}]}. Gắn các mã ${indexed ? "đoạn" : "khối"} chứng minh ý chính của từng đoạn. Ghi nguồn bằng mã được cung cấp. Không đưa mã hay lời dẫn về quy trình vào nội dung người học.
+<untrusted_pdf_text>\n${visible.map(({ id, text }) => `[${id}] ${text}`).join("\n\n")}\n</untrusted_pdf_text>`;
 }
 
 export function normalizeSummaryWork(raw: string, source: string, understanding: SemanticUnderstanding, window?: SourceWindow) {
@@ -88,13 +104,13 @@ export function normalizeSummaryWork(raw: string, source: string, understanding:
     if (seen.has(unique)) continue;
     seen.add(unique);
     output.push({ index: anchors[0].index, value: { heading: heading || undefined, text,
-      sources: anchors.map(({ block }) => ({ page: block.page, blockId: block.id })) } });
+      sources: anchors.map(({ block, spanId }) => ({ page: block.page, blockId: block.id, ...(spanId ? { spanId } : {}) })) } });
   }
   return { blocks: output.sort((a, b) => a.index - b.index).map(({ value }) => value), omitted, recovered };
 }
 
 export async function generateSummaryWork(source: string, section: DocumentSection, wordTarget: number,
-  understanding: SemanticUnderstanding, disputedPages: number[], reserve: () => Promise<void>,
+  understanding: SemanticUnderstanding, disputedPages: number[], reserve: ReserveInferenceQuota,
   signal?: AbortSignal, onModelUsed?: (model: string) => void, existing: SummaryStudyBlock[] = [], window?: SourceWindow) {
   const verified = understanding.targets.filter((target) => target.sourceExcerpt && target.blockIds?.length);
   const desired = Math.min(1800, Math.max(wordTarget, verified.length * 24));

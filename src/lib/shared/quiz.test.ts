@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scoreQuiz, selectCoveredQuestions, validateQuestions, validateAuthoredClinicalDetails } from "./quiz";
+import { scoreQuiz, selectCoveredQuestions, selectQuizPublication, validateQuestions, validateAuthoredClinicalDetails } from "./quiz";
 import type { MapRecord } from "./types";
 
 const source = "Learning requires spaced practice and timely feedback about mistakes.";
@@ -30,6 +30,16 @@ describe("source-backed quiz", () => {
     expect(() => selectCoveredQuestions([{ schema: 3, questions: [first, sameTask] }] as MapRecord[], 2)).toThrow(/Repeated/);
     const otherCase = { ...first, clinicalCase: "A different source-backed case changes the question's conditions." };
     expect(selectCoveredQuestions([{ schema: 3, questions: [first, otherCase] }] as MapRecord[], 2)).toHaveLength(2);
+  });
+  it("collapses same-source question variants and withholds conflicting answer keys", () => {
+    const first = validateQuestions([question(1)], source, 1, 1, 2)[0];
+    const variant = { ...first, options: ["Guessing", "Spaced practice", "One attempt", "No feedback"] as typeof first.options, answer: 1 };
+    const differentSource = { ...variant, sourceExcerpt: "timely feedback", answer: 2 };
+    const maps = [{ chunkIndex: 0, questions: [first, variant, differentSource] }] as MapRecord[];
+    expect(selectQuizPublication(maps)).toEqual({ questions: [first, differentSource], conflictingStems: 0 });
+    const otherKey = { ...first, answer: 2 };
+    expect(selectQuizPublication([{ ...maps[0], questions: [...maps[0].questions!, otherKey] }]))
+      .toEqual({ questions: [differentSource], conflictingStems: 1 });
   });
 });
 

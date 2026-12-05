@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { importPdf } from "./store";
+import { beginGeneration, importPdf } from "./store";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,4 +31,50 @@ describe("Drive-only PDF library records", () => {
       mimeType: "text/plain", size: "1000", md5Checksum: "a".repeat(32) })));
     await expect(importPdf("access-token", "file12345678")).rejects.toMatchObject({ status: 415 });
   });
+});
+
+it("reopens the same Drive generation after a lost response and starts fresh generations separately", async () => {
+  const input = { id: "00000000-0000-4000-8000-000000000001", documentId: "file12345678",
+    sourceMd5: "a".repeat(32), kind: "quiz" as const };
+  let checksum = input.sourceMd5;
+  const createdTime = "2026-12-04T00:00:00.000Z";
+  const documentMeta = { id: "document-record", name: `document-${input.documentId}.json`,
+    appProperties: { kind: "document", documentId: input.documentId } };
+  const records = new Map<string, { meta: typeof documentMeta; body: unknown }>();
+  const fetchMock = vi.fn(async (url: string | URL, options?: RequestInit) => {
+    const target = new URL(url);
+    const token = new Headers(options?.headers).get("Authorization");
+    if (target.pathname.startsWith("/upload/")) {
+      const [, metadata, record] = String(options?.body).split("\r\n\r\n");
+      const meta = { ...JSON.parse(metadata.split("\r\n")[0]), id: `generation-record-${records.size}`, createdTime };
+      records.set(`${token}:${meta.name}`, { meta, body: JSON.parse(record.split("\r\n")[0]) });
+      return Response.json(meta);
+    }
+    if (target.pathname.endsWith(`/${input.documentId}`)) return Response.json({ id: input.documentId,
+      mimeType: "application/pdf", size: "2000", md5Checksum: checksum });
+    if (target.pathname.endsWith(`/${documentMeta.id}`)) return Response.json({ schema: 1, sourceId: input.documentId });
+    if (target.pathname.endsWith("/files")) {
+      const name = target.searchParams.get("q")?.match(/name = '([^']+)'/u)?.[1];
+      const meta = name === documentMeta.name ? documentMeta : records.get(`${token}:${name}`)?.meta;
+      return Response.json({ files: meta ? [meta] : [] });
+    }
+    const saved = [...records].find(([key, value]) => key.startsWith(`${token}:`) && target.pathname.endsWith(`/${value.meta.id}`));
+    if (!saved) throw new Error("Unexpected fake Drive request");
+    return Response.json(saved[1].body);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(beginGeneration("alice", "alice-token", input, true)).rejects.toMatchObject({ code: "GENERATION_EXPIRED" });
+  expect(records.size).toBe(0);
+  const original = await beginGeneration("alice", "alice-token", input, false, "source-spans-v1");
+  expect(original).toMatchObject({ id: input.id, understandingFormat: "source-spans-v1", startedAt: createdTime });
+  expect(await beginGeneration("alice", "alice-token", input, true)).toEqual(original);
+  expect(await beginGeneration("alice", "alice-token", input, false, "source-spans-v1")).toEqual(original);
+  expect(records.size).toBe(1);
+  await expect(beginGeneration("bob", "bob-token", input, true)).rejects.toMatchObject({ code: "GENERATION_EXPIRED" });
+  const fresh = { ...input, id: "00000000-0000-4000-8000-000000000002" };
+  expect(await beginGeneration("alice", "alice-token", fresh)).not.toHaveProperty("understandingFormat");
+  expect(records.size).toBe(2);
+  checksum = "b".repeat(32);
+  await expect(beginGeneration("alice", "alice-token", input, true)).rejects.toMatchObject({ status: 409 });
+  expect(records.size).toBe(2);
 });

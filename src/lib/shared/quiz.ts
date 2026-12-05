@@ -235,6 +235,26 @@ export function selectUsefulQuestions(maps: MapRecord[]): QuizQuestion[] {
     })).sort((a, b) => a.startPage - b.startPage);
 }
 
+export function selectQuizPublication(maps: MapRecord[]) {
+  const ordered = [...maps].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((map) => map.questions || []);
+  const groups = new Map<string, { question: QuizQuestion; answer: string; conflict: boolean }>();
+  for (const question of ordered) {
+    const clinicalCase = "clinicalCase" in question ? question.clinicalCase || "" : "";
+    const primary = "sourceLocations" in question ? question.sourceLocations?.filter((item) => item.role !== "related") : undefined;
+    const anchors = primary?.length ? [...new Set(primary.map((item) => item.spanId || normalized(item.excerpt)))].sort()
+      : [normalized(question.sourceExcerpt)];
+    const key = JSON.stringify([normalized(question.question), normalized(clinicalCase), responseType(question),
+      question.startPage, question.endPage, anchors]);
+    const answer = JSON.stringify(correctOptionIds(question).map((index) => normalized(question.options[index])).sort());
+    const existing = groups.get(key);
+    if (!existing) groups.set(key, { question, answer, conflict: false });
+    else if (existing.answer !== answer) existing.conflict = true;
+  }
+  const selected = [...groups.values()];
+  return { questions: selected.filter((item) => !item.conflict).map((item) => item.question).sort((a, b) => a.startPage - b.startPage),
+    conflictingStems: selected.filter((item) => item.conflict).length };
+}
+
 export function normalizedAnswers(questions: QuizQuestion[], answers: unknown): number[][] {
   if (!Array.isArray(answers) || answers.length !== questions.length) throw new Error("Answer every question before submitting.");
   return questions.map((question, index) => {

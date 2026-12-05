@@ -16,24 +16,46 @@ export function generationKey(email: string, rule: string, documentId: string, m
 
 // Store only the opaque operation identifier. Model responses and learning data
 // remain in account-bound Drive records; every resumed server call reauthorizes.
+function storedGenerations(key: string, storage: StorageLike): string[] {
+  try {
+    const value = storage.getItem(key);
+    if (!value) return [];
+    if (operationIdPattern.test(value)) return [value];
+    const ids: unknown = JSON.parse(value);
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && operationIdPattern.test(id)) : [];
+  } catch { return []; }
+}
+
+function saveGenerations(key: string, ids: string[], storage: StorageLike) {
+  try {
+    if (ids.length) storage.setItem(key, ids.length === 1 ? ids[0] : JSON.stringify(ids));
+    else storage.removeItem(key);
+  } catch { /* Browser storage can be disabled. Drive checkpoints still exist. */ }
+}
+
 export function rememberedGeneration(key: string, persistent: StorageLike, tab: StorageLike): string | null {
-  let value: string | null = null;
-  try { value = persistent.getItem(key); } catch { /* Storage can be disabled. */ }
-  if (!value) { try { value = tab.getItem(key); } catch { /* No stored continuation. */ } }
-  if (!value || !operationIdPattern.test(value)) return null;
-  rememberGeneration(key, value, persistent, tab);
-  return value;
+  const saved = storedGenerations(key, persistent);
+  if (saved.length) return saved[0];
+  const fallback = storedGenerations(key, tab);
+  if (fallback.length) saveGenerations(key, fallback, persistent);
+  return fallback[0] || null;
 }
 
 export function rememberGeneration(key: string, id: string, persistent: StorageLike, tab: StorageLike) {
   if (!operationIdPattern.test(id)) throw Error("Invalid generation identifier");
-  try { persistent.setItem(key, id); } catch { /* Current-tab recovery remains available. */ }
-  try { tab.setItem(key, id); } catch { /* Server checkpoints remain safe. */ }
+  const saved = storedGenerations(key, persistent);
+  const ids = [...new Set([id, ...(saved.length ? saved : storedGenerations(key, tab))])];
+  saveGenerations(key, ids, persistent);
+  saveGenerations(key, ids, tab);
 }
 
-export function forgetGeneration(key: string, persistent: StorageLike, tab: StorageLike) {
-  try { persistent.removeItem(key); } catch { /* No storage access. */ }
-  try { tab.removeItem(key); } catch { /* No storage access. */ }
+export function forgetGeneration(key: string, persistent: StorageLike, tab: StorageLike, id?: string, supersedesEarlier = false) {
+  for (const storage of [persistent, tab]) {
+    const saved = storedGenerations(key, storage);
+    const index = id ? saved.indexOf(id) : -1;
+    const remaining = !id ? [] : supersedesEarlier && index >= 0 ? saved.slice(0, index) : saved.filter((item) => item !== id);
+    saveGenerations(key, remaining, storage);
+  }
 }
 
 // A foreground reader can continue with its learning panel closed. Hidden/offline

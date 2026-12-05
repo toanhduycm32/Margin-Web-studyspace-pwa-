@@ -10,24 +10,25 @@ import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
 import { learningSource, summaryBoundaryContext } from "@/lib/client/learning-source";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
-import type { ArtifactRecord, AttemptRecord, ChunkProgress, DocumentRecord, DriveFile, QuizQuestion, SignedMap, SummaryStudySection } from "@/lib/shared/types";
+import type { ArtifactRecord, AttemptRecord, ChunkProgress, DocumentRecord, DriveFile, GenerationIntent, GenerationOperation, QuizQuestion, RecoverableGeneration, SignedMap, SummaryStudySection } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
 import SummaryContent from "./summary-content";
 
 type ArtifactItem = { id: string; kind: string; sourceMd5: string; createdAt: string; completion?: "complete" | "partial";
   resumeOperationId?: string };
+type ReaderLearningResources = { artifacts: ArtifactItem[]; recoverable?: RecoverableGeneration[] };
 type Running = { stage: string; done: number; total: number; detail?: string; committing?: boolean; paused?: boolean };
 
 function retryableAiRequest(error: unknown): error is ApiError {
   return error instanceof ApiError && (["PROVIDER_THROTTLED", "PROVIDER_COOLDOWN",
-    "PROVIDER_PENDING", "PROVIDER_UPSTREAM", "PROVIDER_NETWORK", "PROVIDER_TIMEOUT",
+    "PROVIDER_UPSTREAM", "PROVIDER_NETWORK", "PROVIDER_TIMEOUT",
     "AI_PROCESS_SATURATED"].includes(error.code || "") || error.status === 504);
 }
 
@@ -84,6 +85,7 @@ export default function ReaderClient({ id }: { id: string }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const recoverableRef = useRef<RecoverableGeneration[]>([]);
   const [active, setActive] = useState<ArtifactRecord | null>(null);
   const [answers, setAnswers] = useState<number[][]>([]);
   const [optionOrders, setOptionOrders] = useState<number[][]>([]);
@@ -122,10 +124,11 @@ export default function ReaderClient({ id }: { id: string }) {
       try {
         const [document, saved] = await Promise.all([
           api<{ record: DocumentRecord; file: DriveFile; changed: boolean }>(`/api/library/${encodeURIComponent(id)}`),
-          api<{ artifacts: ArtifactItem[] }>(`/api/library/${encodeURIComponent(id)}/artifacts`),
+          api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`),
         ]);
         if (cancelled) return;
         setRecord(document.record); setFile(document.file); setArtifacts(saved.artifacts);
+        recoverableRef.current = saved.recoverable || [];
         setCurrentPage(document.record.progress.page);
         positionRef.current = { page: document.record.progress.page, offset: document.record.progress.offset };
         if (document.changed) setNotice("PDF đã thay đổi trong Drive. Học liệu cũ thuộc phiên bản trước của tài liệu.");
@@ -133,7 +136,8 @@ export default function ReaderClient({ id }: { id: string }) {
         if (!cancelled) accountRef.current = account.email;
         if (!cancelled && document.file.md5Checksum) setResumable(new Set((["summary", "quiz"] as const).filter((kind) =>
           rememberedGeneration(generationKey(account.email, workRevision(kind),
-            id, document.file.md5Checksum!, kind), ...generationStorage()) || saved.artifacts.some((item) =>
+            id, document.file.md5Checksum!, kind), ...generationStorage()) ||
+          recoverableRef.current.some((item) => item.kind === kind && item.sourceMd5 === document.file.md5Checksum) || saved.artifacts.some((item) =>
             item.kind === kind && item.sourceMd5 === document.file.md5Checksum && item.resumeOperationId))));
       } catch (caught) { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not open this PDF."); }
     }
@@ -268,8 +272,14 @@ export default function ReaderClient({ id }: { id: string }) {
   }, [pdf, record?.sourceId, id]);
 
   async function refreshArtifacts() {
-    const result = await api<{ artifacts: ArtifactItem[] }>(`/api/library/${encodeURIComponent(id)}/artifacts`);
+    const result = await api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`);
     setArtifacts(result.artifacts);
+    recoverableRef.current = result.recoverable || [];
+  }
+
+  function recoverableOperation(kind: "quiz" | "summary", sourceMd5: string) {
+    return recoverableRef.current.find((item) => item.kind === kind && item.sourceMd5 === sourceMd5 &&
+      !expiredOperations.current.has(item.id))?.id;
   }
 
   async function openArtifact(artifactId: string) {
@@ -294,7 +304,7 @@ export default function ReaderClient({ id }: { id: string }) {
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not open saved resource."); }
   }
 
-  async function run(kind: "summary" | "quiz") {
+  async function run(kind: "summary" | "quiz", intent: GenerationIntent) {
     if (!pdf || !file?.md5Checksum || abortRef.current) return;
     const controller = new AbortController(); abortRef.current = controller;
     processingStartedRef.current = Date.now();
@@ -328,9 +338,17 @@ export default function ReaderClient({ id }: { id: string }) {
       const remembered = rememberedGeneration(operationKey, ...generationStorage());
       const savedOperation = artifacts.find((item) => item.kind === kind && item.sourceMd5 === file.md5Checksum &&
         item.resumeOperationId && !expiredOperations.current.has(item.resumeOperationId))?.resumeOperationId;
-      const continuing = remembered || savedOperation;
+      const previousOperation = remembered || recoverableOperation(kind, file.md5Checksum) || savedOperation;
+      if (intent === "resume" && !previousOperation) {
+        setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
+        setNotice("Không còn lượt đang dở cho tài liệu này. Bạn có thể bắt đầu lượt tạo mới.");
+        return;
+      }
+      const continuing = intent === "resume" ? previousOperation : undefined;
       const resumeId = continuing ? crypto.randomUUID() : undefined;
       operationId = continuing || crypto.randomUUID();
+      console.info("ai_source_ready", { operationId, kind, intent, pages: pdf.numPages,
+        elapsedMs: Date.now() - processingStartedRef.current });
       rememberGeneration(operationKey, operationId, ...generationStorage());
       setResumable((old) => new Set(old).add(kind));
       const waitUntilReady = async () => {
@@ -340,12 +358,11 @@ export default function ReaderClient({ id }: { id: string }) {
         setRunning((old) => old?.paused ? { ...old, paused: false } : old);
       };
       await waitUntilReady();
-      const opened = await api<{ artifact?: ArtifactRecord }>("/api/ai/begin", { method: "POST", signal: controller.signal,
-        body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind,
-          continuing: !!continuing, resumeSaved: !!continuing }) });
+      const opened = await api<{ artifact?: ArtifactRecord; operation?: GenerationOperation }>("/api/ai/begin", { method: "POST", signal: controller.signal,
+        body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind, intent }) });
       if (opened.artifact) {
-        forgetGeneration(operationKey, ...generationStorage());
-        setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
+        forgetGeneration(operationKey, ...generationStorage(), operationId, true);
+        setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
         await openArtifact(opened.artifact.id);
         await refreshArtifacts().catch(() => {});
         setNotice("Đã mở học liệu đã lưu vào Google Drive.");
@@ -355,15 +372,19 @@ export default function ReaderClient({ id }: { id: string }) {
       }
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
+      const indexed = opened.operation?.understandingFormat === "source-spans-v1";
+      const boundaries = new Map<number, ReturnType<typeof summaryBoundaryContext>>();
       totalChunks = chunks.length;
       const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
         const wordTarget = profile ? Math.min(1800, Math.max(20, Math.round(sectionWordTarget(profile, sectionSize) * chunk.text.length / sectionSize))) : undefined;
+        const boundaryContext = kind === "summary" || indexed ? summaryBoundaryContext(chunks, index) : undefined;
+        if (indexed && chunk.groupIndex !== null && boundaryContext) boundaries.set(chunk.groupIndex, boundaryContext);
         return { kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
           pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
-          boundaryContext: kind === "summary" ? summaryBoundaryContext(chunks, index) : undefined,
+          boundaryContext,
           ...contracts };
       });
       const stage = kind === "summary" ? "Đang hiểu tài liệu và tổng hợp bài học" : "Đang hiểu tài liệu và tạo câu hỏi";
@@ -404,8 +425,9 @@ export default function ReaderClient({ id }: { id: string }) {
         throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
       }
       const semanticTotal = semanticPlan.groups.length;
+      const balancedQuiz = opened.operation?.quizPlan === QUIZ_PLAN_REVISION;
       const jobs = [
-        ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1 })),
+        ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1, preparesSource: balancedQuiz })),
         ...chunks.map((chunk) => ({ dependencies: chunk.groupIndex === null ? [] :
           [chunk.groupIndex], priority: chunk.excluded ? 2 : 0 })),
       ];
@@ -415,7 +437,8 @@ export default function ReaderClient({ id }: { id: string }) {
           const group = semanticPlan.groups[jobIndex];
           const { ref } = await learningStep<{ ref: string }>("/api/ai/understand",
             { kind, operationId, documentId: id, sourceMd5: file.md5Checksum, groupIndex: jobIndex,
-              section: group.section, startPage: group.startPage, endPage: group.endPage, text: group.text }, group.section.title);
+              section: group.section, startPage: group.startPage, endPage: group.endPage, text: group.text,
+              boundaryContext: boundaries.get(jobIndex) }, group.section.title);
           if (typeof ref !== "string") throw new Error("Chưa xác nhận được bản hiểu tài liệu đã lưu.");
           semanticRefs[jobIndex] = ref;
           return ref;
@@ -428,7 +451,9 @@ export default function ReaderClient({ id }: { id: string }) {
         if (!response.map || typeof response.signature !== "string")
           throw new Error("Phần học liệu trả về thiếu xác nhận đã lưu.");
         return response;
-      }, (jobIndex) => { if (jobIndex < semanticTotal) semanticDone++; else chunkDone++; updateProgress(); }, controller.signal);
+      }, (jobIndex) => { if (jobIndex < semanticTotal) semanticDone++; else chunkDone++; updateProgress(); }, controller.signal,
+      (error, jobIndex) => jobIndex < semanticTotal && error instanceof ApiError &&
+        ["RESTART_SECTION", "GENERATION_REVIEW_REQUIRED"].includes(error.code || ""));
       signed.push(...completedPrefix(pool.results.slice(semanticTotal) as Array<SignedMap | undefined>));
       if (pool.error) throw pool.error;
       await waitUntilReady();
@@ -438,8 +463,8 @@ export default function ReaderClient({ id }: { id: string }) {
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
           summaryProfile: profile, evidenceMode, ...contracts, maps: signed }) });
       if (!result.artifact.resumable) {
-        forgetGeneration(operationKey, ...generationStorage());
-        setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
+        forgetGeneration(operationKey, ...generationStorage(), operationId, result.artifact.completion === "complete");
+        setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
       }
       resourceRequestRef.current++;
       activeIdRef.current = result.artifact.id;
@@ -475,12 +500,38 @@ export default function ReaderClient({ id }: { id: string }) {
       if (operationKey && caught instanceof ApiError &&
           ["GENERATION_SUPERSEDED", "GENERATION_EXPIRED", "GENERATION_NOT_RECOVERABLE"].includes(caught.code || "")) {
         expiredOperations.current.add(operationId);
-        forgetGeneration(operationKey, ...generationStorage());
-        setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
+        forgetGeneration(operationKey, ...generationStorage(), operationId);
+        setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
       }
       setError(controller.signal.aborted ? "Đã dừng. Bản hiện hành vẫn được giữ; bạn có thể tiếp tục phần đang tạo." :
       caught instanceof Error ? caught.message : "Whole-PDF processing failed."); }
     finally { abortRef.current = null; setRunning(null); }
+  }
+
+  async function clearPendingQuizUnderstanding() {
+    if (abortRef.current || !file?.md5Checksum) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    processingStartedRef.current = Date.now();
+    setError(""); setNotice("");
+    setRunning({ stage: "Đang dọn bản hiểu tạm của lượt trắc nghiệm", done: 0, total: 1, committing: true });
+    try {
+      const account = await api<{ email: string }>("/api/auth/me", { signal: controller.signal });
+      const operationKey = generationKey(account.email, workRevision("quiz"), id, file.md5Checksum, "quiz");
+      const operationId = rememberedGeneration(operationKey, ...generationStorage()) || recoverableOperation("quiz", file.md5Checksum) || artifacts.find((item) =>
+        item.kind === "quiz" && item.sourceMd5 === file.md5Checksum && item.resumeOperationId &&
+        !expiredOperations.current.has(item.resumeOperationId))?.resumeOperationId;
+      if (!operationId) { setNotice("Không tìm thấy lượt trắc nghiệm đang dở của PDF này."); return; }
+      const result = await api<{ deleted: number; remaining: number; failed: number }>("/api/ai/cleanup", {
+        method: "POST", signal: controller.signal,
+        body: JSON.stringify({ kind: "quiz-understanding", operationId, documentId: id, sourceMd5: file.md5Checksum }),
+      });
+      setNotice(result.remaining || result.failed ? `Đã dọn ${result.deleted} bản hiểu tạm. Drive còn ${result.remaining} bản cần giữ hoặc kiểm tra lại.` :
+        result.deleted ? `Đã xóa ${result.deleted} bản hiểu tạm của lượt trước. Học liệu và các bước phục hồi vẫn được giữ.` :
+          "Lượt này không còn bản hiểu tạm trên Drive.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Chưa xác nhận được việc dọn bản hiểu tạm.");
+    } finally { abortRef.current = null; setRunning(null); }
   }
 
   async function submitQuiz() {
@@ -558,7 +609,7 @@ export default function ReaderClient({ id }: { id: string }) {
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang và tạo ${(active.payload as { questions: QuizQuestion[] }).questions.length} câu (mục tiêu gợi ý: ${active.requestedQuestionCount || "không đặt"}). Các câu đã lưu có thể sử dụng; xem lưu ý về nguồn bên dưới. ` :
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang; một số phần chưa tạo được tóm tắt. `}Bản hoàn chỉnh trước đó, nếu có, vẫn được giữ trong Drive.
           {resumable.has(active.kind) && active.sourceMd5 === file.md5Checksum && <button className="text-link" disabled={!!running || !pdf}
-            onClick={() => void run(active.kind)}>Tiếp tục phần còn thiếu</button>}</div>}
+            onClick={() => void run(active.kind, "resume")}>Tiếp tục phần còn thiếu</button>}</div>}
         {active.evidenceMode !== "research" && <p className="resource-meta">{active.kind === "quiz"
           ? "Câu hỏi chọn lọc từ PDF; không thay thế việc đọc toàn bộ tài liệu."
           : "Tóm tắt từ văn bản PDF; chưa đối chiếu nguồn ngoài."}</p>}
@@ -622,7 +673,15 @@ export default function ReaderClient({ id }: { id: string }) {
             artifacts.find((item) => item.kind === kind);
           const partial = artifacts.find((item) => item.kind === kind && item.completion === "partial" && item.id !== saved?.id);
           return <div className="resource-action" key={kind}><button className="study-action" disabled={!pdf || !!running && !saved}
-            onClick={() => saved ? void openArtifact(saved.id) : void run(kind)}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{saved?.completion === "partial" ? "Xem phần đã tạo" : kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>{partial && <button className="text-link regenerate" onClick={() => void openArtifact(partial.id)}>Xem bản một phần</button>}{saved && <button className="text-link regenerate" disabled={!!running || !pdf} onClick={() => void run(kind)}>{resumable.has(kind) ? "Tiếp tục phần đang tạo" : kind === "summary" ? "Tạo lại tóm tắt" : "Tạo lại trắc nghiệm"}</button>}</div>;
+            onClick={() => saved ? void openArtifact(saved.id) : void run(kind, resumable.has(kind) ? "resume" : "fresh")}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{saved?.completion === "partial" ? "Xem phần đã tạo" : kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>
+            {partial && <button className="text-link regenerate" onClick={() => void openArtifact(partial.id)}>Xem bản một phần</button>}
+            {saved && resumable.has(kind) && <button className="text-link regenerate" disabled={!!running || !pdf}
+              onClick={() => void run(kind, "resume")}>Tiếp tục phần đang tạo</button>}
+            {(saved || resumable.has(kind)) && <button className="text-link regenerate" disabled={!!running || !pdf}
+              onClick={() => void run(kind, "fresh")}>{kind === "summary" ? "Tạo tóm tắt mới" : "Tạo trắc nghiệm mới"}</button>}
+            {kind === "quiz" && resumable.has(kind) && <button className="text-link regenerate" disabled={!!running || !pdf}
+              onClick={() => void clearPendingQuizUnderstanding()}>Xóa bản hiểu tạm của lượt dở</button>}
+          </div>;
         })}</div>{olderArtifacts.length > 0 && <details className="resource-history-panel"><summary>Các bản học liệu trước · {olderArtifacts.length}</summary><div className="resource-history">{olderArtifacts.map((item) => <button key={item.id} className="text-link" onClick={() => void openArtifact(item.id)}>{item.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · {humanDate(item.createdAt)}{item.completion === "partial" ? " · một phần" : ""}</button>)}</div></details>}<p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
     </div></aside></>}
   </div>;

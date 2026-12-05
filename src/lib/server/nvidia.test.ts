@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { callNvidia, modelName, nvidiaRequestIdentity } from "./nvidia";
 import { GENERATION_RECOVERY_REVISION, withGenerationCheckpoints } from "./generation-checkpoints";
+import { withInferenceContext } from "./provider-dispatch";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -83,6 +84,64 @@ describe("local long inference", () => {
     configure();
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status })));
     await expect(callNvidia("Source", 8500, "low", async () => {})).rejects.toMatchObject({ code });
+  });
+
+  it("correlates quota and fetch for a provider receipt without publishing an answer", async () => {
+    configure();
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetch);
+    const write = vi.fn();
+    const operationId = "receipt-probe";
+    await expect(withInferenceContext({ operationId, subject: "alice", account: "account-hash", accountLimit: 1, processLimit: 1 },
+      () => withGenerationCheckpoints({ read: async () => null, write },
+        () => callNvidia("Source", 8500, "low", async () => {})))).rejects.toMatchObject({ code: "PROVIDER_PENDING" });
+    const quota = info.mock.calls.find(([name]) => name === "ai_quota")?.[1];
+    expect(quota).toMatchObject({ operationId, reserved: true, attemptId: expect.any(String) });
+    expect(info.mock.calls.find(([name]) => name === "ai_dispatch")?.[1])
+      .toMatchObject({ operationId, attemptId: quota.attemptId, outcome: "started" });
+    expect(info.mock.calls.find(([name]) => name === "ai_provider")?.[1])
+      .toMatchObject({ operationId, attemptId: quota.attemptId, upstreamStatus: 202, outcome: "failed" });
+    expect(write).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases queued HTTP work during throttling without dispatching it early", async () => {
+    configure();
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    let finishFirst!: (response: Response) => void;
+    const firstReply = new Promise<Response>((resolve) => { finishFirst = resolve; });
+    const fetch = vi.fn().mockReturnValue(firstReply);
+    vi.stubGlobal("fetch", fetch);
+    const reserve = vi.fn(async () => {});
+    const infer = (subject: string) => withInferenceContext({ subject, account: `${subject}-hash`, accountLimit: 1, processLimit: 1 },
+      () => callNvidia("Source", 8500, "low", reserve));
+    const throttled = expect(infer("alice")).rejects.toMatchObject({ code: "PROVIDER_THROTTLED", retryAfterMs: 360_000 });
+    const waiting = expect(infer("bob")).rejects.toMatchObject({ code: "PROVIDER_COOLDOWN", retryAfterMs: 360_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    finishFirst(new Response(null, { status: 429, headers: { "Retry-After": "360" } }));
+    await Promise.all([throttled, waiting]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(info.mock.calls.find(([name, event]) => name === "ai_dispatch" && event.account === "bob-hash")?.[1])
+      .toMatchObject({ outcome: "deferred", retryAfterMs: 360_000 });
+  });
+
+  it("releases quota if a selected attempt is cancelled during reservation before fetch", async () => {
+    configure();
+    const controller = new AbortController();
+    const release = vi.fn(async () => {});
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(callNvidia("Source", 8500, "low", async () => {
+      controller.abort();
+      return release;
+    }, controller.signal)).rejects.toMatchObject({ status: 499 });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it.each([

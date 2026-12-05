@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createAppData, listAppData } from "./google";
+import { createAppData, listAppData, markAiUsageUnsent } from "./google";
 import { AppError } from "./errors";
 import { withInferenceContext, type InferenceContext } from "./provider-dispatch";
 
 type Principal = { sub: string; accessToken: string };
+export type ReserveInferenceQuota = (signal?: AbortSignal) => Promise<void | (() => Promise<void>)>;
 type QuotaState = { countedBySubject: Map<string, { day: string; count: number }>;
   quotaQueueBySubject: Map<string, Promise<void>> };
 const processGlobals = globalThis as typeof globalThis & { marginAiQuotaV1?: QuotaState };
@@ -37,7 +38,12 @@ async function serializeQuota<T>(subject: string, work: () => Promise<T>): Promi
   }
 }
 
-async function reserveDailyCall(principal: Principal): Promise<void> {
+function checkQuotaSignal(signal?: AbortSignal) {
+  if (signal?.aborted) throw new AppError(signal.reason?.name === "TimeoutError" ? 504 : 499, "AI request stopped before sending.");
+}
+
+async function reserveDailyCall(principal: Principal, signal?: AbortSignal): Promise<() => Promise<void>> {
+  checkQuotaSignal(signal);
   const day = new Date().toISOString().slice(0, 10);
   const limit = aiDailyCallLimit();
   let count = 0;
@@ -56,21 +62,27 @@ async function reserveDailyCall(principal: Principal): Promise<void> {
   }
   const known = countedBySubject.get(principal.sub);
   count = Math.max(count, known?.day === day ? known.count : 0);
-  // Each reservation is a separate file in this user's own Drive; failed inference still counts.
-  await createAppData(principal.accessToken, `ai-usage-${day}-${randomUUID()}.json`,
+  // Failures after sending still count. Only release a confirmed unsent attempt.
+  checkQuotaSignal(signal);
+  const meta = await createAppData(principal.accessToken, `ai-usage-${day}-${randomUUID()}.json`,
     { schema: 1, day, createdAt: new Date().toISOString() }, { kind: "ai-usage", quotaDay: day });
   countedBySubject.set(principal.sub, { day, count: count + 1 });
+  return () => serializeQuota(principal.sub, async () => {
+    await markAiUsageUnsent(principal.accessToken, meta, day);
+    const current = countedBySubject.get(principal.sub);
+    if (current?.day === day) countedBySubject.set(principal.sub, { day, count: Math.max(0, current.count - 1) });
+  });
 }
 
 export async function withAiAdmission<T>(principal: Principal,
-  operation: (reserveCall: () => Promise<void>) => Promise<T>,
+  operation: (reserveCall: ReserveInferenceQuota) => Promise<T>,
   context?: Omit<InferenceContext, "subject" | "account" | "accountLimit" | "processLimit">): Promise<T> {
   const account = createHash("sha256").update(principal.sub).digest("hex").slice(0, 12);
   const started = Date.now();
   try {
     return await withInferenceContext({ subject: principal.sub, account, accountLimit: aiAccountConcurrency(),
       processLimit: aiProcessConcurrency(), ...context },
-      () => operation(() => serializeQuota(principal.sub, () => reserveDailyCall(principal))));
+      () => operation((signal) => serializeQuota(principal.sub, () => reserveDailyCall(principal, signal))));
   } catch (error) {
     if (!(error instanceof AppError) || error.status !== 202) {
       console.warn("ai_admission", { category: error instanceof AppError ? `app_${error.status}` : "unexpected",
