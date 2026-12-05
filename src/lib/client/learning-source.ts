@@ -2,6 +2,8 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
+import { NEMOTRON_LEARNING_PLAN } from "../shared/limits";
+import type { GenerationOperation } from "../shared/types";
 
 type LearningSource = {
   section: DocumentSection;
@@ -18,7 +20,12 @@ const CONTINUATION_BUDGET = 18_000;
 // This layer groups original pages directly by lesson and source capacity.
 // Both learning actions use the same windows. Each writer chooses its work
 // after the server prepares an understanding of the source.
-export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[]) {
+export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[],
+  executionPlan?: GenerationOperation["executionPlan"]) {
+  const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
+  const sourceBudget = combined ? 22_000 : SOURCE_BUDGET;
+  const continuationBudget = combined ? 25_000 : CONTINUATION_BUDGET;
+  const headingBoundary = combined ? 16_000 : 10_000;
   const coverage: LearningSource[] = [], groups: LearningSource[] = [];
   let nextPage = 1;
   for (const section of sections) {
@@ -44,14 +51,14 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
       const unreadable = !row.text.trim();
       const rendered = `Page ${nextPage}\n${text || (unreadable ? "[No extractable text]" : "[Excluded from learning input]")}`;
       if (rendered.length > MAX_CHUNK_CHARACTERS) throw new Error(`Trang ${nextPage} chứa quá nhiều chữ để xử lý an toàn.`);
-      const beginsHeading = current && current.text.length >= 10_000 &&
+      const beginsHeading = current && current.text.length >= headingBoundary &&
         indexDocumentSource(rendered)[0]?.blocks.slice(0, 2).some((block) => block.kind === "heading");
       if (current) {
         const size = current.text.length + rendered.length + 2;
         const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
-        const continuation = size > SOURCE_BUDGET && size <= CONTINUATION_BUDGET &&
+        const continuation = size > sourceBudget && size <= continuationBudget &&
           indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;
-        if (beginsHeading || (size > SOURCE_BUDGET && !continuation)) flush();
+        if (beginsHeading || (size > sourceBudget && !continuation)) flush();
       }
       current ||= { section, startPage: nextPage, endPage: nextPage, text: "", emptyPages: [], excluded: true, groupIndex: null };
       current.endPage = nextPage;

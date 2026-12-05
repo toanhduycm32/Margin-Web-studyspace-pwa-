@@ -1,5 +1,13 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Owner model decision and learning method — 5 December 2026
+
+The current candidate uses NVIDIA-hosted Nemotron 3.5 Super VL for fresh learning operations. MiniMax and its measurements are historical, with the original model retained when explicitly continuing a saved legacy run. Cloud trial access, account isolation, Google Drive resources, Vietnamese-first authoring and source fidelity remain requirements.
+
+For each lesson window, the model identifies a compact set of source-anchored relationships and creates the requested summary or quiz in one response. The underlying PDF governs textbook facts. Important concepts, mechanisms, measurements, comparisons and exceptions must retain their scope. The text of an item needs a single clear decision criterion, plausible alternatives and a useful rationale. A separate model-written relation list for every PDF fact is unnecessary. The application verifies structure, account and page ownership, source links, reproducible recovery and persistence. Whole-book speed and sampled answer quality are assessed independently. [Current engineering evidence](SYSTEM_REFINEMENT_REPORT.md#nemotron-35-super-vl-migration--research-and-plan-5-december-2026)
+
+For a single-best-answer item, the task and decisive evidence should be apparent before reading its options. A clinical vignette must supply data used to solve the question. Three options are sufficient when the model can build two plausible distractors. Public case reports or methods can inform a clinically relevant question and keep their own references. The textbook's claims remain anchored to the PDF. [NBME item-writing guidance](https://www.nbme.org/wp-content/uploads/2022/10/NBME_Item-Writing_Guide_Spanish-2d8.pdf#page=11) · [Randomized distractor study](https://pubmed.ncbi.nlm.nih.gov/42039672/)
+
 ## Shared document understanding decision — 4 December 2026
 
 The owner clarified that this system development applies to summaries and assessment together. Both learning actions use the same ordered source, signed document understanding and operation recovery. Each output has its own relationship to that understanding. Summary synthesis explains the source's concepts, mechanisms, conditions and exceptions in lesson order. Assessment creates decisions the learner can practice and score. A summary remains a separate resource and quiz generation can use the PDF without waiting for a summary.

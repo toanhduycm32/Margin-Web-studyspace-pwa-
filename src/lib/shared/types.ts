@@ -84,6 +84,7 @@ export type GenerationOperation = {
   kind: "summary" | "quiz"; startedAt: string;
   understandingFormat?: "source-spans-v1";
   quizPlan?: "coherent-quiz-v1";
+  executionPlan?: typeof import("./limits").NEMOTRON_LEARNING_PLAN;
 };
 
 export type GenerationIntent = "fresh" | "resume";
@@ -132,6 +133,7 @@ export type AttemptRecord = {
 };
 
 export type MapRecord = {
+  executionPlan?: GenerationOperation["executionPlan"];
   assessmentWorkVersion?: string;
   summaryWorkVersion?: string;
   schema: 2 | 3;

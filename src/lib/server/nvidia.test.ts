@@ -1,14 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { callNvidia, modelName, nvidiaRequestIdentity } from "./nvidia";
+import { callNvidia, modelName, NEMOTRON_MODEL, nvidiaRequestIdentity } from "./nvidia";
 import { GENERATION_RECOVERY_REVISION, withGenerationCheckpoints } from "./generation-checkpoints";
 import { withInferenceContext } from "./provider-dispatch";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
-it("keeps MiniMax as the only active model even with a stale deployment override", () => {
+it("keeps the historical MiniMax wire unchanged by a stale deployment override", () => {
   vi.stubEnv("NVIDIA_MODEL", "mistralai/mistral-large-4-1t-a52b");
   expect(modelName()).toBe("minimaxai/minimax-m3.1-flash");
+});
+it("pins Nemotron JSON and supported reasoning controls in the effective wire", () => {
+  const draft = nvidiaRequestIdentity("Nguồn tiếng Việt", 6000, "none", true, undefined, NEMOTRON_MODEL);
+  const repair = nvidiaRequestIdentity("Nguồn tiếng Việt", 6000, "low", true, undefined, NEMOTRON_MODEL);
+  expect(draft.request).toMatchObject({ model: NEMOTRON_MODEL, reasoning_effort: "none", temperature: 0.6,
+    top_p: 0.95, response_format: { type: "json_object" } });
+  expect(repair.request.reasoning_effort).toBe("low");
+  expect(() => nvidiaRequestIdentity("Nguồn", 6000, "medium", true, undefined, NEMOTRON_MODEL)).toThrow("Unsupported");
+  expect(nvidiaRequestIdentity("Nguồn", 6000, "low").request).not.toHaveProperty("response_format");
 });
 it("puts explicit reasoning effort in the effective request and checkpoint identity", () => {
   const low = nvidiaRequestIdentity("same source", 16384, "low");

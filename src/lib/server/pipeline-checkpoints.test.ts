@@ -4,7 +4,8 @@ import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
 import { verifyMap } from "./crypto";
 import type { SignedMap } from "../shared/types";
 import { GenerationContinuation, type CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { NEMOTRON_MODEL } from "./nvidia";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
 
@@ -44,6 +45,66 @@ function mockDriveMaps() {
 
 const modelReply = (value: unknown, finish = "stop") =>
   Response.json({ choices: [{ finish_reason: finish, message: { content: JSON.stringify(value) } }] });
+
+it.each([
+  { kind: "summary", recover: false, missing: false },
+  { kind: "quiz", recover: false, missing: false },
+  { kind: "quiz", recover: true, missing: false },
+  { kind: "quiz", recover: true, missing: true },
+] as const)("publishes a grounded Nemotron $kind (recovery $recover, no initial items $missing)", async ({ kind, recover, missing }) => {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Điều kiện đo mẫu", source: "heading" as const, startPage: 1, endPage: 1 };
+  const excerpt = "Chỉ đo mẫu A sau khi thiết bị đã được hiệu chuẩn.";
+  const explanation = "Thiết bị phải được hiệu chuẩn trước khi đo mẫu A.";
+  const continuation = "Mẫu B dùng quy trình đo độc lập.";
+  const input: ChunkInput = { operationId: "00000000-0000-4000-8000-000000000073", documentId: "nemotron-learning-pdf",
+    sourceMd5: "a".repeat(32), kind, section, startPage: 1, endPage: 1, text: "Page 1\n" + excerpt + "\n\n" + continuation,
+    chunkIndex: 0, chunkCount: 1, pageCount: 1, requestedCount: 0, emptyPages: [],
+    ...(kind === "quiz" ? { assessmentWorkVersion: ASSESSMENT_WORK_VERSION } :
+      { summaryWorkVersion: SUMMARY_WORK_VERSION, summaryProfile: "medical", wordTarget: 100 }) };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind,
+    id: input.operationId, sourceMd5: input.sourceMd5, documentId: input.documentId,
+    startedAt: "2026-12-05T01:00:00.000Z", understandingFormat: "source-spans-v1", executionPlan: NEMOTRON_LEARNING_PLAN });
+  const draft = { question: "Khi nào có thể đo mẫu A?", explanation, evidence: ["[p1b1–p1b2]"],
+    options: [{ text: "Sau hiệu chuẩn", correct: true, why: "Đáp ứng điều kiện đo." },
+      { text: "Trước hiệu chuẩn", correct: false, why: "Đảo thứ tự được nêu." },
+      { text: "Đo mà bỏ hiệu chuẩn", correct: false, why: "Bỏ điều kiện cần." }] };
+  const targets = [{ k: explanation, e: "p1b1-p1b2" }];
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({ targets,
+    ...(kind === "quiz" ? { questions: missing ? [] : [draft, { ...draft, evidence: ["p1b1-p7b1"] }] } :
+      { blocks: [{ text: explanation, sources: ["p1b1", "p1b2"] }, { text: explanation, sources: ["p7b1"] }] }) },
+  recover && !missing ? "length" : "stop"));
+  vi.stubGlobal("fetch", fetch);
+
+  const saved = await processChunk(principal, input);
+  if ("pending" in saved) throw new Error("Expected accepted source window");
+  expect(saved.map.executionPlan).toBe(NEMOTRON_LEARNING_PLAN);
+  expect(saved.map.segmentStatus).toBe(recover ? "partial" : undefined);
+  expect(saved.map.modelsUsed).toEqual([NEMOTRON_MODEL]);
+  const groundedQuestions = [{ sourceLocations: [{ spanId: "p1b1", startPage: 1 }, { spanId: "p1b2", startPage: 1 }] }];
+  if (kind === "quiz") expect(saved.map.questions).toMatchObject(missing ? [] : groundedQuestions);
+  else expect(saved.map.summaryBlocks).toMatchObject([{ sources: [{ spanId: "p1b1", page: 1 }, { spanId: "p1b2", page: 1 }] }]);
+  await expect(processChunk(principal, input)).resolves.toEqual(saved);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ model: NEMOTRON_MODEL, reasoning_effort: "none" });
+  let publishable = saved;
+  if (recover) {
+    fetch.mockResolvedValueOnce(modelReply({ targets, questions: missing ? [draft] : [] }));
+    const resumed = await processChunk(principal, { ...input, resumeId: "00000000-0000-4000-8000-000000000074" });
+    if ("pending" in resumed) throw new Error("Expected accepted repaired window");
+    if (missing) expect(resumed.map.questions).toMatchObject(groundedQuestions);
+    else expect(resumed.map.questions).toEqual(saved.map.questions);
+    expect(resumed.map.segmentStatus).toBeUndefined();
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ model: NEMOTRON_MODEL,
+      ...(missing ? { reasoning_effort: "high", max_tokens: 16_000 } : { reasoning_effort: "none" }) });
+    expect(JSON.parse(fetch.mock.calls[1][1].body).messages[1].content).toContain("Đây là lượt bổ sung");
+    publishable = resumed;
+    expect(fetch).toHaveBeenCalledTimes(2);
+  }
+  await finalize(principal, { ...input, maps: [publishable] });
+  expect(vi.mocked(saveArtifact).mock.calls[0][1]).toMatchObject({ completion: "complete", model: NEMOTRON_MODEL, coveredThroughPage: 1 });
+  await expect(prepareSemantic(principal, { ...input, groupIndex: 0 })).rejects.toMatchObject({ status: 409 });
+});
 
 it("uses grounded feedback for the short quiz group repair and reuses the accepted Drive map", async () => {
   const principal = mockDriveMaps();

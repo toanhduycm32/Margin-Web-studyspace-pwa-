@@ -1,9 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "./generation-session";
+import { artifactResumeOperation, generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "./generation-session";
 afterEach(() => vi.unstubAllGlobals());
 function storage() { const map = new Map<string, string>(); return { getItem: (k: string) => map.get(k) || null,
   setItem: (k: string, v: string) => { map.set(k, v); }, removeItem: (k: string) => { map.delete(k); } }; }
 const id = "12345678-1234-4234-8234-123456789abc";
+it("offers continuation only for the exact partial artifact and current PDF", () => {
+  const current = { id: "chosen-quiz", completion: "partial" as const, resumable: true, sourceMd5: "checksum",
+    generation: { operationId: id, startedAt: "2026-12-05T16:00:00Z" } };
+  const another = { id: "other-quiz", resumeOperationId: "12345678-1234-4234-8234-123456789abd" };
+  expect(artifactResumeOperation(current, [another], "checksum")).toBe(id);
+  expect(artifactResumeOperation({ ...current, resumable: false }, [another], "checksum")).toBeUndefined();
+  expect(artifactResumeOperation(current, [another, { id: current.id }], "checksum")).toBeUndefined();
+  expect(artifactResumeOperation(current, [another], "different")).toBeUndefined();
+});
 it("recovers after tab closure while separating account, revision, source and action", () => {
   const disk = storage(); const tab = storage(); const key = generationKey("a", "r", "d", "m", "quiz");
   rememberGeneration(key, id, disk, tab);

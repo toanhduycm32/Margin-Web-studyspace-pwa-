@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import type { ChunkResult, DocumentSection, EvidenceMode, LearningObjective, MapRecord, ResponseType, SignedMap } from "@/lib/shared/types";
+import type { ChunkResult, DocumentSection, EvidenceMode, GenerationOperation, LearningObjective, MapRecord, ResponseType, SignedMap } from "@/lib/shared/types";
 import type { DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
 import { selectQuizPublication, selectUsefulQuestions } from "@/lib/shared/quiz";
 import { QUESTION_FAMILIES, STUDY_RULE_VERSION, summaryProfile, type SummaryProfile } from "@/lib/shared/study-rules";
 import { signMap, verifyMap } from "./crypto";
 import { AppError } from "./errors";
-import { modelName } from "./nvidia";
+import { modelName, NEMOTRON_MODEL } from "./nvidia";
 import { checkedPdf, generationOperation, getDocumentRecord, getMap, saveArtifact, saveMap } from "./store";
 import { withAiAdmission } from "./ai-admission";
 import { checkpointEvidence, GenerationContinuation, withGenerationCheckpoints } from "./generation-checkpoints";
@@ -20,9 +20,10 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
+import { generateNemotronWindow } from "./nemotron-learning";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -138,8 +139,9 @@ function understandingHash(understanding?: DocumentUnderstandingChunk): string |
   return understanding ? createHash("sha256").update(JSON.stringify(understanding)).digest("hex") : undefined;
 }
 
-function mapIdentity(input: ChunkInput, textHash: string): string {
+function mapIdentity(input: ChunkInput, textHash: string, executionPlan?: GenerationOperation["executionPlan"]): string {
   return createHash("sha256").update(JSON.stringify({ operationId: input.operationId, textHash, rule: STUDY_RULE_VERSION, kind: input.kind,
+    executionPlan,
     quizGenerationRevision: input.kind === "quiz" ? "2026-12-04-source-target-and-evidence-v1" : undefined,
     summarySelectionRevision: input.kind === "summary" ?
       (/^(?:mục tiêu(?: học tập)?|sau khi học xong\b|sau bài học\b)/imu.test(input.text)
@@ -158,8 +160,8 @@ function mapIdentity(input: ChunkInput, textHash: string): string {
     understandingHash: understandingHash(input.understanding), semanticRef: input.semanticRef })).digest("hex").slice(0, 20);
 }
 
-function chunkMapName(input: ChunkInput, textHash = createHash("sha256").update(input.text).digest("hex")) {
-  return `map-v3-${input.kind}-${input.documentId}-${input.sourceMd5}-${input.requestedCount}-${input.chunkIndex}-${mapIdentity(input, textHash)}.json`;
+function chunkMapName(input: ChunkInput, textHash: string, executionPlan?: GenerationOperation["executionPlan"]) {
+  return `map-v3-${input.kind}-${input.documentId}-${input.sourceMd5}-${input.requestedCount}-${input.chunkIndex}-${mapIdentity(input, textHash, executionPlan)}.json`;
 }
 
 
@@ -170,16 +172,20 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   const sourceText = input.text.replace(/^Page \d+\n/gm, "")
     .replace(/\[(?:No extractable text|Excluded from learning input[^\]]*)\]/gu, "").trim();
   const readableCharacters = sourceText.split(/\n{2,}/u).reduce((sum, page) => sum + page.trim().length, 0);
+  const { accessToken, sub } = principal;
+  const operation = await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
+    sourceMd5: input.sourceMd5, kind: input.kind });
+  const executionPlan = operation?.executionPlan;
+  const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
   if ((adaptive || grounded) && input.section.role !== "front_matter" &&
-      ((readableCharacters >= 40 && !input.semanticRef) || (input.excluded && readableCharacters > 0)))
+      ((!combined && readableCharacters >= 40 && !input.semanticRef) || (input.excluded && readableCharacters > 0)))
     throw new AppError(400, "Phần học tập cần bản hiểu tài liệu khớp nguồn.");
   if (input.kind === "quiz" && !adaptive && (input.objectives || input.learningPlan || JSON.stringify(input.plannedFormats) !==
       JSON.stringify(sectionQuestionFormats(input.text, input.excluded || input.section.role === "front_matter", input.understanding)))) {
     throw new AppError(400, "Phân bổ câu hỏi không khớp nội dung phần nguồn. Mở lại tài liệu để tiếp tục.");
   }
-  const { accessToken, sub } = principal;
-  const operation = await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
-    sourceMd5: input.sourceMd5, kind: input.kind });
+  if (combined && (input.semanticRef || (!adaptive && !grounded)))
+    throw new AppError(409, "Mở lại Margin để tiếp tục với đúng cấu hình của lượt này.");
   const indexed = operation?.understandingFormat === SOURCE_SPAN_FORMAT;
   if (indexed && !adaptive && !grounded)
     throw new AppError(409, "Mở lại Margin để dùng đúng quy trình tạo học liệu của lượt này.");
@@ -201,12 +207,12 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     ? createHash("sha256").update(JSON.stringify({ lexical: input.understanding,
       semanticRef: input.semanticRef, semantic })).digest("hex")
     : understandingHash(input.understanding);
-  let baseName = chunkMapName(input, textHash);
+  let baseName = chunkMapName(input, textHash, executionPlan);
   const checkSaved = (previous: SignedMap): SignedMap => {
     const map = previous.map;
     if (!verifyMap(map, previous.signature) || map.schema !== 3 || map.subject !== sub || map.operationId !== input.operationId ||
         map.textHash !== textHash || map.boundaryContextHash !== contextHash ||
-        map.understandingHash !== knowledgeHash || map.ruleVersion !== STUDY_RULE_VERSION ||
+        map.understandingHash !== knowledgeHash || map.ruleVersion !== STUDY_RULE_VERSION || map.executionPlan !== executionPlan ||
         map.kind !== input.kind || map.documentId !== input.documentId || map.sourceMd5 !== input.sourceMd5 ||
         map.chunkIndex !== input.chunkIndex || map.chunkCount !== input.chunkCount ||
         map.startPage !== input.startPage || map.endPage !== input.endPage || map.pageCount !== input.pageCount ||
@@ -262,6 +268,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     const sourcePages = locatedSummaryLines(input.text, input.startPage);
     const disputedPages = [...new Set(disputedAges.map((number) => sourcePages[number - 1]?.page).filter((page): page is number => !!page))];
     const map: MapRecord = { schema: 3, assessmentWorkVersion: input.assessmentWorkVersion,
+      ...(executionPlan ? { executionPlan } : {}),
       summaryWorkVersion: input.summaryWorkVersion,
       subject: sub, kind: input.kind, documentId: input.documentId,
       sourceMd5: input.sourceMd5, chunkIndex: input.chunkIndex, chunkCount: input.chunkCount,
@@ -287,7 +294,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         concept: [target.concept, target.relation, target.condition].filter(Boolean).join(" · "),
         objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation" }));
     const modelsUsed = new Set(prior?.modelsUsed);
-    const evidence = !adaptive && input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
+    const evidence = (combined || !adaptive) && input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
       ? await checkpointEvidence(() => retrieveAssessmentEvidence(sourceText,
         classifyStudyDomain(`${input.section.title}\n${sourceText}`), input.section.title)) : [];
     if (evidence.length) map.evidenceReferences = evidence.map(({ title, year, url, kind, reviewedAt, license, pmcid }) =>
@@ -303,6 +310,41 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       else map.questions = [];
       map.segmentStatus = "partial";
       map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage + " thiếu nội dung đọc được.");
+    } else if (combined) {
+      const trace = { operationId: input.operationId, phase: input.kind === "quiz" ? "nemotron_quiz" : "nemotron_summary",
+        part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
+      const started = Date.now();
+      const output = await withAiAdmission(principal, (reserve) => generateNemotronWindow(
+        { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages },
+        { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision },
+        reserve, signal, (model) => modelsUsed.add(model)), trace);
+      const understanding = output.understanding;
+      if (input.kind === "quiz") {
+        const additions = output.questions.map((question) => ({ ...question, sectionId: input.section.id,
+          id: revision ? `r${revision}-${question.id}` : question.id }));
+        map.questions = [...(prior?.questions || []), ...additions];
+        map.objectives = [...new Map([...(prior?.objectives || []), ...(understanding?.targets || []).map((target) => ({
+          id: target.id || semanticTargetId(target), concept: [target.concept, target.condition].filter(Boolean).join(" · "),
+          objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation",
+        }))].map((objective) => [objective.id, objective])).values()];
+      } else {
+        map.summaryBlocks = assembleStudySummary([input.section], [{ ...map,
+          summaryBlocks: [...(prior?.summaryBlocks || []), ...output.blocks] }])[0].blocks;
+        map.digest = renderSummaryBlocks(map.summaryBlocks) || "Phần này chưa có đoạn tóm tắt gắn được với nguồn PDF.";
+      }
+      map.evidenceReferences = [...new Map([...(prior?.evidenceReferences || []), ...(map.evidenceReferences || [])]
+        .map((reference) => [reference.url, reference])).values()];
+      const accepted = input.kind === "quiz" ? map.questions!.length : map.summaryBlocks!.length;
+      if (output.recovered || !accepted) {
+        map.segmentStatus = "partial";
+        map.retryWork!.push("nemotron-window");
+        map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có phần chưa tạo đủ học liệu có nguồn.`);
+      }
+      if (output.omitted) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} đã bỏ ${output.omitted} mục thiếu cấu trúc hoặc dẫn chứng.`);
+      map.planningLimitations!.push(...(understanding?.limitations || []).map((message) =>
+        `Trang ${input.startPage}–${input.endPage} · ${message}`));
+      console.info("ai_nemotron_integrated", { ...trace, elapsedMs: Date.now() - started, accepted,
+        targets: understanding?.targets.length || 0, omitted: output.omitted, incomplete: !!map.retryWork?.length });
     } else if (input.kind === "summary") {
       try {
         const trace = { operationId: input.operationId, phase: grounded ? "summary_synthesis" : "summary_segment",
@@ -506,7 +548,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
         map.kind !== input.kind || map.documentId !== input.documentId || map.sourceMd5 !== input.sourceMd5 ||
         map.requestedCount !== input.requestedCount || map.summaryProfile !== input.summaryProfile ||
         map.assessmentWorkVersion !== input.assessmentWorkVersion ||
-        map.summaryWorkVersion !== input.summaryWorkVersion ||
+        map.summaryWorkVersion !== input.summaryWorkVersion || map.executionPlan !== operation?.executionPlan ||
         (map.evidenceMode || "pdf") !== (input.evidenceMode || "pdf") ||
         map.chunkIndex !== index || map.chunkCount !== plannedChunkCount || map.pageCount !== pageCount ||
         (index > 0 && map.startPage !== maps[index - 1].endPage + 1) ||
@@ -543,7 +585,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const fingerprint = completion === "partial" ? signMap(maps).slice(0, 24) : undefined;
   const artifactKey = fingerprint ? `${input.operationId}:partial:${maps.length}:${fingerprint}` : input.operationId;
   const common = { schema: 2 as const, documentId: input.documentId, sourceMd5: input.sourceMd5,
-    model: usedModels.join(" + ") || modelName(), modelsUsed: usedModels,
+    model: usedModels.join(" + ") || (operation?.executionPlan === NEMOTRON_LEARNING_PLAN ? NEMOTRON_MODEL : modelName()), modelsUsed: usedModels,
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
     completion, ...(resumable === undefined ? {} : { resumable }),
@@ -584,7 +626,8 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     return saveArtifact(accessToken, { ...common, kind: "summary", summaryProfile: input.summaryProfile,
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
-  const groundedPublication = !input.partial && operation.quizPlan === QUIZ_PLAN_REVISION;
+  const groundedPublication = !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION ||
+    operation.executionPlan === NEMOTRON_LEARNING_PLAN);
   const { questions, conflictingStems } = groundedPublication
     ? selectQuizPublication(maps) : { questions: selectUsefulQuestions(maps), conflictingStems: 0 };
   if (!questions.length) throw new AppError(422,

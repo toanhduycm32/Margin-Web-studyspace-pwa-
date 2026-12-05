@@ -1,5 +1,13 @@
 # Architecture and operating limits
 
+## Nemotron source-first learning path — 5 December 2026
+
+A fresh quiz or summary operation pins `nemotron-source-v1` in the authenticated Drive generation record. The Reader extracts the PDF using the existing reader, then groups neighboring material within lessons. Each substantive window can run independently. A single NVIDIA Catalog request selects important source-anchored relationships and writes the requested learning resource in Vietnamese. Earlier explicit continuations use their original layout, provider wire and checkpoint identities. The application displays the historical model while resuming a MiniMax operation.
+
+The compact understanding remains in an operation-scoped response checkpoint. Validated targets may inform quiz objectives. Both writers use stable span references and can use the limited preceding or following source only for true continuations. The prompt owns educational choices, meaning and wording. The server verifies citation addresses, scope, answer shape, signed coverage, cancellation and Drive readback. A retry addresses an unfinished window and keeps accepted work. The first quiz retry can use Nemotron `high` with a 16,000-token completion budget when the window has no accepted questions and the full prompt is at most 8,000 characters. Other windows use `none`. Accepted artifacts and attempts stay separate from temporary AI records.
+
+The published architecture below describes the previous revision where it differs. The new path is for local qualification using the Catalog trial access. See the [migration evidence and plans](SYSTEM_REFINEMENT_REPORT.md#nemotron-35-super-vl-migration--research-and-plan-5-december-2026).
+
 ## Shared document intelligence for both learning resources — 4 December 2026
 
 The reader extracts a PDF once per open revision. Its source plan serves summary and quiz. Coverage ranges follow lessons and can keep an obvious sentence continuation intact. Each range produces a signed understanding with relationships and exact source anchors. An authorized learning operation can reuse matching understanding still in the same process's short-lived cache. Each operation receives its own Drive record for durable continuation.

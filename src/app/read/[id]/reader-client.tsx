@@ -5,18 +5,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
-import { extractTextPages } from "@/lib/client/extract";
+import { extractTextPages, type TextPage } from "@/lib/client/extract";
 import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
 import { learningSource, summaryBoundaryContext } from "@/lib/client/learning-source";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
-import { generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
+import { artifactResumeOperation, generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkProgress, DocumentRecord, DriveFile, GenerationIntent, GenerationOperation, QuizQuestion, RecoverableGeneration, SignedMap, SummaryStudySection } from "@/lib/shared/types";
 import PageSurface from "./page-surface";
 import SummaryContent from "./summary-content";
@@ -116,7 +116,7 @@ export default function ReaderClient({ id }: { id: string }) {
   const measuredWidthRef = useRef(760);
   const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
     sections: Awaited<ReturnType<typeof documentSections>>;
-    source: ReturnType<typeof learningSource> } | null>(null);
+    pages: TextPage[]; learningPages: TextPage[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -304,7 +304,7 @@ export default function ReaderClient({ id }: { id: string }) {
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not open saved resource."); }
   }
 
-  async function run(kind: "summary" | "quiz", intent: GenerationIntent) {
+  async function run(kind: "summary" | "quiz", intent: GenerationIntent, targetOperationId?: string) {
     if (!pdf || !file?.md5Checksum || abortRef.current) return;
     const controller = new AbortController(); abortRef.current = controller;
     processingStartedRef.current = Date.now();
@@ -329,16 +329,14 @@ export default function ReaderClient({ id }: { id: string }) {
         const pages = await extractTextPages(pdf, (done, total) => setRunning({ stage: "Đang đọc toàn bộ tài liệu", done, total }), controller.signal);
         const sections = await documentSections(pdf, pages);
         const learningPages = sectionLearningText(pages, sections);
-        preparedRef.current = { key: preparedKey, pdf, sections, source: learningSource(pages, learningPages, sections) };
+        preparedRef.current = { key: preparedKey, pdf, sections, pages, learningPages };
       }
-      const { sections, source: semanticPlan } = preparedRef.current;
-      const chunks = semanticPlan.coverage;
-      if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
+      const { sections, pages, learningPages } = preparedRef.current;
       operationKey = generationKey(account.email, workRevision(kind), id, file.md5Checksum, kind);
       const remembered = rememberedGeneration(operationKey, ...generationStorage());
       const savedOperation = artifacts.find((item) => item.kind === kind && item.sourceMd5 === file.md5Checksum &&
         item.resumeOperationId && !expiredOperations.current.has(item.resumeOperationId))?.resumeOperationId;
-      const previousOperation = remembered || recoverableOperation(kind, file.md5Checksum) || savedOperation;
+      const previousOperation = targetOperationId || remembered || recoverableOperation(kind, file.md5Checksum) || savedOperation;
       if (intent === "resume" && !previousOperation) {
         setResumable((old) => { const next = new Set(old); next.delete(kind); return next; });
         setNotice("Không còn lượt đang dở cho tài liệu này. Bạn có thể bắt đầu lượt tạo mới.");
@@ -370,6 +368,11 @@ export default function ReaderClient({ id }: { id: string }) {
           operationId, documentId: id, sourceMd5: file.md5Checksum }) }).catch(() => {});
         return;
       }
+      const executionPlan = opened.operation?.executionPlan;
+      const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
+      const semanticPlan = learningSource(pages, learningPages, sections, executionPlan);
+      const chunks = semanticPlan.coverage;
+      if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
       const indexed = opened.operation?.understandingFormat === "source-spans-v1";
@@ -387,8 +390,10 @@ export default function ReaderClient({ id }: { id: string }) {
           boundaryContext,
           ...contracts };
       });
-      const stage = kind === "summary" ? "Đang hiểu tài liệu và tổng hợp bài học" : "Đang hiểu tài liệu và tạo câu hỏi";
-      const totalSteps = chunks.length + semanticPlan.groups.length;
+      const stage = !combined && intent === "resume" ? "Đang tiếp tục lượt cũ với MiniMax" :
+        kind === "summary" ? "Đang đọc và tổng hợp từng phần" : "Đang đọc và tạo câu hỏi theo bài";
+      const semanticTotal = combined ? 0 : semanticPlan.groups.length;
+      const totalSteps = chunks.length + semanticTotal;
       let semanticDone = 0, chunkDone = 0;
       const updateProgress = () => setRunning((old) => old && ({ ...old, stage,
         done: semanticDone + chunkDone, total: totalSteps }));
@@ -424,11 +429,10 @@ export default function ReaderClient({ id }: { id: string }) {
         }
         throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
       }
-      const semanticTotal = semanticPlan.groups.length;
       const balancedQuiz = opened.operation?.quizPlan === QUIZ_PLAN_REVISION;
       const jobs = [
         ...Array.from({ length: semanticTotal }, () => ({ dependencies: [] as number[], priority: 1, preparesSource: balancedQuiz })),
-        ...chunks.map((chunk) => ({ dependencies: chunk.groupIndex === null ? [] :
+        ...chunks.map((chunk) => ({ dependencies: combined || chunk.groupIndex === null ? [] :
           [chunk.groupIndex], priority: chunk.excluded ? 2 : 0 })),
       ];
       const pool = await runDependentWorkPool<string | SignedMap>(jobs,
@@ -463,6 +467,7 @@ export default function ReaderClient({ id }: { id: string }) {
         body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
           summaryProfile: profile, evidenceMode, ...contracts, maps: signed }) });
       if (!result.artifact.resumable) {
+        expiredOperations.current.add(operationId);
         forgetGeneration(operationKey, ...generationStorage(), operationId, result.artifact.completion === "complete");
         setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
       }
@@ -556,6 +561,7 @@ export default function ReaderClient({ id }: { id: string }) {
   }
 
   if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
+  const activeResumeOperation = artifactResumeOperation(active, artifacts, file.md5Checksum);
   const questions = active?.kind === "quiz" ? (active.payload as { questions: QuizQuestion[] }).questions : [];
   const olderArtifacts = artifacts.filter((item, index) => artifacts.findIndex((candidate) =>
     candidate.kind === item.kind && candidate.completion === item.completion) !== index);
@@ -608,8 +614,8 @@ export default function ReaderClient({ id }: { id: string }) {
         {active.completion === "partial" && <div className="coverage-warning">{active.kind === "quiz" ?
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang và tạo ${(active.payload as { questions: QuizQuestion[] }).questions.length} câu (mục tiêu gợi ý: ${active.requestedQuestionCount || "không đặt"}). Các câu đã lưu có thể sử dụng; xem lưu ý về nguồn bên dưới. ` :
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang; một số phần chưa tạo được tóm tắt. `}Bản hoàn chỉnh trước đó, nếu có, vẫn được giữ trong Drive.
-          {resumable.has(active.kind) && active.sourceMd5 === file.md5Checksum && <button className="text-link" disabled={!!running || !pdf}
-            onClick={() => void run(active.kind, "resume")}>Tiếp tục phần còn thiếu</button>}</div>}
+          {activeResumeOperation && <button className="text-link" disabled={!!running || !pdf}
+            onClick={() => void run(active.kind, "resume", activeResumeOperation)}>Tiếp tục phần còn thiếu</button>}</div>}
         {active.evidenceMode !== "research" && <p className="resource-meta">{active.kind === "quiz"
           ? "Câu hỏi chọn lọc từ PDF; không thay thế việc đọc toàn bộ tài liệu."
           : "Tóm tắt từ văn bản PDF; chưa đối chiếu nguồn ngoài."}</p>}

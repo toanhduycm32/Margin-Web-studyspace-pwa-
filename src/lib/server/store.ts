@@ -253,7 +253,8 @@ async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): 
 
 export async function beginGeneration(subject: string, accessToken: string,
   input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false,
-  understandingFormat?: GenerationOperation["understandingFormat"]): Promise<GenerationOperation> {
+  understandingFormat?: GenerationOperation["understandingFormat"],
+  executionPlan?: GenerationOperation["executionPlan"]): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
@@ -264,7 +265,9 @@ export async function beginGeneration(subject: string, accessToken: string,
     const { id, documentId, sourceMd5, kind } = input;
     const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject,
       ...(understandingFormat ? { understandingFormat } : {}),
-      ...(understandingFormat && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}), startedAt: new Date().toISOString() };
+      ...(executionPlan ? { executionPlan } : {}),
+      ...(understandingFormat && !executionPlan && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}),
+      startedAt: new Date().toISOString() };
     meta = await createAppData(accessToken, `generation-${input.id}.json`, record,
       { kind: "generation", documentId: input.documentId, sourceMd5: input.sourceMd5, operationId: input.id });
   }

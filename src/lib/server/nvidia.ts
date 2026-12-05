@@ -8,6 +8,7 @@ import { dispatchProvider, inferenceTrace, providerCooldownError, providerFinish
 
 const endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
 const minimax = "minimaxai/minimax-m3.1-flash";
+export const NEMOTRON_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 export function retryAfterMilliseconds(value: string | null, now = Date.now()): number | undefined {
   if (!value) return undefined;
   const header = value.trim();
@@ -15,7 +16,7 @@ export function retryAfterMilliseconds(value: string | null, now = Date.now()): 
     /^[a-z]{3},/i.test(header) ? Date.parse(header) - now : NaN;
   return Number.isFinite(delay) && delay >= 0 ? Math.min(Number.MAX_SAFE_INTEGER - now, Math.ceil(delay)) : undefined;
 }
-export type ReasoningEffort = "low" | "medium" | "high";
+export type ReasoningEffort = "none" | "low" | "medium" | "high";
 class ProviderError extends AppError {}
 export { ModelOutputExhausted } from "./errors";
 
@@ -26,17 +27,19 @@ function checkCancellation(signal?: AbortSignal): void {
 }
 
 export function modelName(): string {
-  // The learning path has one owner-selected foundation model. A stale
-  // deployment override must not silently switch models between sections.
+  // The original wire for saved operations without an explicit execution plan.
   return minimax;
 }
 
 export function inferenceControls(model: string, reasoningEffort: ReasoningEffort):
   { reasoning_effort: ReasoningEffort; temperature: number; top_p: number } {
-  if (model === minimax) return {
+  if (model === minimax && reasoningEffort !== "none") return {
     reasoning_effort: reasoningEffort, temperature: 1, top_p: 0.95,
   };
-  throw new AppError(503, `Unsupported model: ${model}.`);
+  if (model === NEMOTRON_MODEL && reasoningEffort !== "medium") return {
+    reasoning_effort: reasoningEffort, temperature: 0.6, top_p: 0.95,
+  };
+  throw new AppError(503, "Unsupported NVIDIA model or reasoning mode.", "PROVIDER_CONFIG");
 }
 
 function modelRequest(model: string, prompt: string, maxTokens: number, reasoningEffort: ReasoningEffort,
@@ -46,6 +49,7 @@ function modelRequest(model: string, prompt: string, maxTokens: number, reasonin
     { role: "user", content: prompt },
   ], max_tokens: maxTokens, stream,
     ...(stream ? { stream_options: { include_usage: true } } : {}),
+    ...(model === NEMOTRON_MODEL && _structured ? { response_format: { type: "json_object" } } : {}),
     ...inferenceControls(model, reasoningEffort) };
 }
 
@@ -247,7 +251,6 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
 export async function callNvidia(prompt: string, maxTokens: number, reasoningEffort: ReasoningEffort,
   reserveCall: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   structured = true, schema?: Record<string, unknown>, selectedModel = modelName(), schemaName = "learning_output"): Promise<string> {
-  if (selectedModel !== minimax) throw new AppError(503, `Unsupported model: ${selectedModel}.`);
   const policy = aiExecutionPolicy();
   const { request } = nvidiaRequestIdentity(prompt, maxTokens, reasoningEffort, structured, schema, selectedModel, schemaName);
   // Hash the effective wire request, including system prompt, sampling and schema.

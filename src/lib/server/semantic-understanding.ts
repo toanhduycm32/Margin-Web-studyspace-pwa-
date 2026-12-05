@@ -15,7 +15,7 @@ import { indexDocumentSource, locateSourceQuote } from "../shared/document-sourc
 import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { sourcePreview } from "../shared/source-evidence";
 import { sourceWindow, type BoundaryContext } from "../shared/source-context";
-import { QUIZ_PLAN_REVISION } from "../shared/limits";
+import { NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION } from "../shared/limits";
 
 export type SemanticTarget = { page: number; concept: string; relation: string; condition: string; assess: string;
   sourceExcerpt?: string; id?: string; blockIds?: string[]; spanId?: string;
@@ -205,6 +205,8 @@ export async function prepareSemantic(principal: Principal, input: Input, signal
   const kind = input.kind || "quiz";
   const operation = await generationOperation(principal.sub, principal.accessToken, { id: input.operationId,
     documentId: input.documentId, sourceMd5: input.sourceMd5, kind });
+  if (operation?.executionPlan === NEMOTRON_LEARNING_PLAN)
+    throw new AppError(409, "Lượt này đọc và viết trong cùng một bước. Tải lại Margin để tiếp tục.");
   await getDocumentRecord(principal.accessToken, input.documentId);
   const file = await checkedPdf(principal.accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF đã thay đổi trong khi chuẩn bị tài liệu.");

@@ -1,6 +1,6 @@
 // Each complete object is still validated by its consumer. Salvage completed
 // siblings when a streamed structured answer ends before closing its list.
-export function readModelList(raw: string, key: "questions" | "blocks"): {
+export function readModelList(raw: string, key: "questions" | "blocks" | "targets"): {
   items: unknown[]; recovered: boolean; needsContext?: boolean; contextIds?: string[];
 } {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```\s*$/u, "");

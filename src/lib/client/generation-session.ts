@@ -1,3 +1,5 @@
+import type { ArtifactRecord } from "../shared/types";
+
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,6 +14,14 @@ export function generationStorage(): [StorageLike, StorageLike] {
 
 export function generationKey(email: string, rule: string, documentId: string, md5: string, kind: string) {
   return `margin-ai-${email}-${rule}-${documentId}-${md5}-${kind}`;
+}
+
+export function artifactResumeOperation(
+  artifact: Pick<ArtifactRecord, "id" | "sourceMd5" | "completion" | "resumable" | "generation"> | null,
+  listed: { id: string; resumeOperationId?: string }[], sourceMd5: string | undefined) {
+  if (!artifact || artifact.completion !== "partial" || artifact.resumable === false || artifact.sourceMd5 !== sourceMd5) return;
+  const item = listed.find(({ id }) => id === artifact.id);
+  return item ? item.resumeOperationId : artifact.resumable ? artifact.generation?.operationId : undefined;
 }
 
 // Store only the opaque operation identifier. Model responses and learning data
