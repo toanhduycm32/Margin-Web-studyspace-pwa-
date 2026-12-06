@@ -1,7 +1,7 @@
 # Margin — current checkpoint
 
-**Ngày 5 tháng 12 năm 2026. Bản `oo454wpcuGnVVukh0XKm_` đang chạy tại localhost:3000.** Một lượt quiz mới với Nemotron 3.5 Super VL xử lý đủ 222 trang, lưu 205 câu sau 4 phút 55 giây, rồi đạt **241 câu, 11/11 bài, trạng thái hoàn chỉnh** sau hai lần tiếp tục, tổng 9 phút 58 giây. Đã tải lại trang, mở đúng bộ từ Google Drive và dùng liên kết câu đầu nhảy về trang nguồn 10.
+**Ngày 6 tháng 12 năm 2026.** V3 local đã tạo xong trắc nghiệm từ 222/222 trang qua một lượt và hai lần tiếp tục. Tải lại Reader và mở bản hoàn chỉnh từ Drive được **198 câu thuộc 11 bài**. Từ lúc bấm tạo đến lúc Drive xác nhận mất **17 phút 38 giây**, gồm **14 phút 42 giây xử lý** và thời gian chờ thao tác tiếp tục. Ba dải cũ 104–113, 183–201, 210–222 có lần lượt 14, 17, 8 câu tính theo trang nguồn chính.
 
-**Bốn dải từng thiếu.** 9–26 có 13 câu, 49–59 có 16, 71–79 có 13 và 80–84 có 6. Dải 169–182 là phần cuối cần phục hồi. Có 30 lượt gọi, 5 lần chạm giới hạn đầu ra, 0 HTTP 429. Nhánh `high` chưa được kích hoạt trong lượt này vì các prompt phục hồi đủ điều kiện về số câu đều vượt độ dài cho phép.
+**Reasoning.** Build đo `g8FOI7KM_dwdcOauDOi9y` dùng `high` cho 22/27 yêu cầu đầu và bị cắt đầu ra ở sáu yêu cầu. Lần tiếp tục dùng `none`. Kế hoạch kiểm tiếp thu hẹp `high` vào đoạn có quan hệ chuyên môn rõ, tách đoạn phục hồi có đầu ra dài và đo đối chứng `low` trước khi đưa vào bộ chọn.
 
-**Chất lượng còn thiếu.** Tiếng Việt hiển thị dấu đúng khi đọc lại. Rà mẫu 15 câu thấy lỗi diễn đạt và trộn tiếng Anh. Quét toàn bộ thấy 44 lời giải và 10 câu dẫn còn lẫn mã đoạn. Dải 9–26 thiếu câu gắn nguồn trang 19–24 dù quy trình đã hoàn chỉnh. Giữ kết quả thử này làm mốc cho lần chỉnh prompt và kiểm độ phủ tiếp theo. [Báo cáo và số liệu](SYSTEM_REFINEMENT_REPORT.md#local-full-book-trial-after-the-prompt-update)
+**Tiếng Việt.** Build local `yE-V4oGu1R9ZwbLA-4Ag9` sửa bốn mẫu trộn từ đã thấy trong bản Drive ở bước tạo và khi hiển thị. Dẫn chứng ở một số câu vẫn thiếu tiền đề quyết định. Build, typecheck và 273 phép kiểm offline đạt. [Kết quả và hướng điều chỉnh](AI_QUALITY_DECISIONS.md#v3-full-book-acceptance-and-reasoning-diagnosis)

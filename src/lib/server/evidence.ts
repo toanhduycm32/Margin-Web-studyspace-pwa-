@@ -1,4 +1,6 @@
 import type { StudyDomain } from "@/lib/shared/study-rules";
+import { clinicalSignalCount } from "../shared/education";
+export { clinicalSignalCount } from "../shared/education";
 
 export type EvidenceSource = { title: string; year: string; url: string; abstract: string;
   kind?: "curated_guideline_note" | "research_abstract" | "case_report" | "assessment_pattern";
@@ -131,14 +133,6 @@ const assessmentPatterns: Record<string, EvidenceSource> = {
     abstract: "Mẫu đánh giá chọn một quyết định từ dấu hiệu tổn thương được mô tả rõ và phân biệt các hành động gần nhau. Khi thích nghi, điều kiện quyết định và đáp án phải được giáo trình hiện tại hỗ trợ; không mượn dữ kiện tổn thương, lựa chọn điều trị hoặc khóa từ câu mẫu.",
   },
 };
-export function clinicalSignalCount(source: string): number {
-  return [
-    /chẩn đoán phân biệt|differential diagnos/iu,
-    /thử lạnh|thử điện|gõ ngang|x-quang|radiograph|percussion/iu,
-    /(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:lâm sàng|điều trị|chẩn đoán|clinical|treatment|diagnosis)\b/imu,
-    /triệu chứng|bệnh nhân|người bệnh|dấu hiệu lâm sàng|sưng|chảy máu|đau|sốt|áp xe|symptom|patient|clinical sign|abscess/iu,
-  ].filter((expression) => expression.test(source)).length;
-}
 export function clearPublicEvidenceCache(): void { publicResearch.clear(); publicCases.clear(); }
 async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
   const started = Date.now();

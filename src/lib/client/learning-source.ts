@@ -2,7 +2,8 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
-import { NEMOTRON_LEARNING_PLAN } from "../shared/limits";
+import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN } from "../shared/limits";
+import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
 
 type LearningSource = {
@@ -16,13 +17,17 @@ type LearningSource = {
 };
 const SOURCE_BUDGET = 14_000;
 const CONTINUATION_BUDGET = 18_000;
+const COMPLEX_SOURCE_BUDGET = 12_000;
+const COMPLEX_CONTINUATION_BUDGET = 14_000;
 
 // This layer groups original pages directly by lesson and source capacity.
-// Both learning actions use the same windows. Each writer chooses its work
-// after the server prepares an understanding of the source.
+// Both actions preserve lesson order. Dense professional work can use
+// smaller windows so the writer can finish within its reasoning budget.
 export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[],
-  executionPlan?: GenerationOperation["executionPlan"]) {
-  const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
+  executionPlan?: GenerationOperation["executionPlan"], kind?: GenerationOperation["kind"]) {
+  const combined = isNemotronLearningPlan(executionPlan);
+  const splitComplex = kind !== undefined && (executionPlan === NEMOTRON_COMPACT_PLAN ||
+    (kind === "summary" && executionPlan === NEMOTRON_PROFESSIONAL_PLAN));
   const sourceBudget = combined ? 22_000 : SOURCE_BUDGET;
   const continuationBudget = combined ? 25_000 : CONTINUATION_BUDGET;
   const headingBoundary = combined ? 16_000 : 10_000;
@@ -55,10 +60,16 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
         indexDocumentSource(rendered)[0]?.blocks.slice(0, 2).some((block) => block.kind === "heading");
       if (current) {
         const size = current.text.length + rendered.length + 2;
+        // Dense work can consume the full reasoning budget before its
+        // first final token. Separate it at a page boundary and keep continuations.
+        const complex = splitComplex && size > COMPLEX_SOURCE_BUDGET &&
+          sourceLearningDemands(current.text + "\n\n" + rendered).reasoning;
+        const pageBudget = complex ? COMPLEX_SOURCE_BUDGET : sourceBudget;
+        const pageContinuationBudget = complex ? COMPLEX_CONTINUATION_BUDGET : continuationBudget;
         const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
-        const continuation = size > sourceBudget && size <= continuationBudget &&
+        const continuation = size > pageBudget && size <= pageContinuationBudget &&
           indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;
-        if (beginsHeading || (size > sourceBudget && !continuation)) flush();
+        if (beginsHeading || (size > pageBudget && !continuation)) flush();
       }
       current ||= { section, startPage: nextPage, endPage: nextPage, text: "", emptyPages: [], excluded: true, groupIndex: null };
       current.endPage = nextPage;
@@ -68,6 +79,8 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
     }
     flush();
   }
+  if (splitComplex && coverage.length > MAX_CHUNKS)
+    return learningSource(original, learning, sections, executionPlan);
   if (nextPage !== original.length + 1 || !coverage.length || coverage.length > MAX_CHUNKS)
     throw new Error("Tài liệu vượt phạm vi xử lý theo bài hiện tại.");
   return { coverage, groups };

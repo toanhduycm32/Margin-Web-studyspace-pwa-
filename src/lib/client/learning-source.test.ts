@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, type NemotronLearningPlan } from "../shared/limits";
 import { learningSource, summaryBoundaryContext } from "./learning-source";
 
 it("keeps an obvious page continuation in one source window for either learning output", () => {
@@ -21,4 +22,17 @@ it("supplies a split continuation as support while preserving the two owned rang
   expect(coverage.map(({ startPage, endPage }) => [startPage, endPage])).toEqual([[1, 1], [2, 2]]);
   expect(summaryBoundaryContext(coverage, 0)?.after).toMatchObject({ page: 2, text: expect.stringContaining("khi mẫu còn kín") });
   expect(summaryBoundaryContext(coverage, 1)?.before).toMatchObject({ page: 1, text: expect.stringContaining("Phép đo chỉ dùng") });
+});
+
+it("splits dense professional work while keeping the saved baseline and V2 layouts", () => {
+  const section = { id: "lesson", title: "Phản ứng viêm", startPage: 1, endPage: 4, source: "heading" as const };
+  const text = "Cơ chế dùng hai bước: kích hoạt chất trung gian dẫn đến đáp ứng ở mô. ".repeat(60);
+  const pages = [1, 2, 3, 4].map((page) => ({ page, text }));
+  const ranges = (plan: NemotronLearningPlan, kind: "quiz" | "summary") =>
+    learningSource(pages, pages, [section], plan, kind).coverage.map(({ startPage, endPage }) => [startPage, endPage]);
+  expect(ranges(NEMOTRON_PROFESSIONAL_PLAN, "summary")).toEqual([[1, 2], [3, 4]]);
+  expect(ranges(NEMOTRON_PROFESSIONAL_PLAN, "quiz")).toEqual([[1, 4]]);
+  expect(ranges(NEMOTRON_LEARNING_PLAN, "summary")).toEqual([[1, 4]]);
+  expect(ranges(NEMOTRON_COMPACT_PLAN, "summary")).toEqual([[1, 2], [3, 4]]);
+  expect(ranges(NEMOTRON_COMPACT_PLAN, "quiz")).toEqual([[1, 2], [3, 4]]);
 });

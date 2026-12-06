@@ -57,5 +57,9 @@ const professionalKnowledge = [
 export function assessmentKnowledge(task: Pick<AssessmentTask, "understanding">) {
   const evidence = task.understanding.targets.map((target) =>
     [target.sourceExcerpt, ...(target.support || []).map((span) => span.excerpt)].join(" ")).join(" ");
-  return professionalKnowledge.filter((note) => note.relevance.test(evidence)).slice(0, 2);
+  return professionalBackground(evidence).slice(0, 2);
+}
+
+export function professionalBackground(source: string) {
+  return professionalKnowledge.filter((note) => note.relevance.test(source));
 }

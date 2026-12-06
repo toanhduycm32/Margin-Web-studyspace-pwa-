@@ -1,5 +1,6 @@
 import type { DocumentSection, QuizQuestion } from "./types";
 import { citationSourceSpans, sourceEvidence, sourcePreview, type SourceCitationSpan } from "./source-evidence";
+import { repairVietnameseWordMixups } from "./medical-typography";
 
 // Page links come from cited source anchors. A model-added parenthetical page
 // citation is not provenance and can disagree with the actual supporting page.
@@ -17,7 +18,7 @@ const labelledEvidence = new RegExp(String.raw`(^|[^\p{L}\p{N}_])((?:Nguồn|Sou
 // replace explicit citation wording at display time; bare/parenthetical E codes
 // may be medical identifiers. Stored answers, excerpts and page links stay intact.
 export function displayQuestionExplanation(text: string): string {
-  return text.replace(accordingToEvidence, (_match, before: string, word: string) =>
+  return repairVietnameseWordMixups(text).replace(accordingToEvidence, (_match, before: string, word: string) =>
     `${before}${word === "Theo" ? "Theo" : "theo"} tài liệu`)
     .replace(labelledEvidence, (_match, before: string, label: string) => `${before}${label}tài liệu PDF`);
 }

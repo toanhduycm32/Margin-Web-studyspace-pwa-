@@ -13,6 +13,8 @@ describe("reader explanation citations", () => {
       ["Độ sâu là 2–3 mm (nguồn: E30; E34-E38).", "Độ sâu là 2–3 mm (nguồn: tài liệu PDF)."],
       ["Quan hệ này đúng theo E41, E27-E28; giữ điều kiện của nguồn.",
         "Quan hệ này đúng theo tài liệu; giữ điều kiện của nguồn."],
+      ["Ngreso ghi men răng có khoảng 96% chất vô inorganic (nguồn: E30).",
+        "Nguồn ghi men răng có khoảng 96% chất vô cơ (nguồn: tài liệu PDF)."],
     ];
     for (const [input, expected] of examples) {
       expect(displayQuestionExplanation(input)).toBe(expected);

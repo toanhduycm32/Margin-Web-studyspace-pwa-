@@ -10,8 +10,9 @@ import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
+import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
 import { learningSource, summaryBoundaryContext } from "@/lib/client/learning-source";
@@ -369,8 +370,8 @@ export default function ReaderClient({ id }: { id: string }) {
         return;
       }
       const executionPlan = opened.operation?.executionPlan;
-      const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
-      const semanticPlan = learningSource(pages, learningPages, sections, executionPlan);
+      const combined = isNemotronLearningPlan(executionPlan);
+      const semanticPlan = learningSource(pages, learningPages, sections, executionPlan, kind);
       const chunks = semanticPlan.coverage;
       if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
       const sectionSizes = new Map(sections.map((section) => [section.id,
@@ -646,8 +647,8 @@ export default function ReaderClient({ id }: { id: string }) {
             return <section className="quiz-question" key={"id" in question ? question.id : index}>
               <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button>{"grounding" in question && question.grounding === "clinical_research" ? " · CA LÂM SÀNG THAM KHẢO" : ""}</div>
               {"subtopic" in question && question.subtopic && <p className="question-topic">{question.subtopic}</p>}
-              {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{question.clinicalCase}</p></div>}
-              <h3>{question.question}</h3>
+              {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{repairVietnameseWordMixups(question.clinicalCase)}</p></div>}
+              <h3>{repairVietnameseWordMixups(question.question)}</h3>
               <p className="question-instruction">{format === "single_best" ? "Chọn một đáp án đúng nhất." : format === "select_n"
                 ? `Chọn đúng ${"selectionCount" in question ? question.selectionCount : correct.length} đáp án.`
                 : "Chọn tất cả đáp án đúng."}</p>
@@ -657,7 +658,7 @@ export default function ReaderClient({ id }: { id: string }) {
                   checked={selected.includes(optionIndex)} disabled={!!submitted || isSubmitting}
                   onChange={() => chooseAnswer(question, index, optionIndex)} />
                 <span className="option-letter">{String.fromCharCode(65 + displayIndex)}</span>
-                <span>{question.options[optionIndex]}{submitted && "optionExplanations" in question && <small className="option-feedback"><strong>{correct.includes(optionIndex) ? selected.includes(optionIndex) ? "Đã chọn đúng. " : "Bỏ sót đáp án đúng. " : selected.includes(optionIndex) ? "Đã chọn đáp án sai. " : "Đã loại đúng. "}</strong>{displayQuestionExplanation(question.optionExplanations[optionIndex])}</small>}</span>
+                <span>{repairVietnameseWordMixups(question.options[optionIndex])}{submitted && "optionExplanations" in question && <small className="option-feedback"><strong>{correct.includes(optionIndex) ? selected.includes(optionIndex) ? "Đã chọn đúng. " : "Bỏ sót đáp án đúng. " : selected.includes(optionIndex) ? "Đã chọn đáp án sai. " : "Đã loại đúng. "}</strong>{displayQuestionExplanation(question.optionExplanations[optionIndex])}</small>}</span>
               </label>)}</div>
               {submitted && <div className="answer-explanation"><strong>{isCorrect ? "Chính xác" :
                 `Đáp án đúng: ${correct.map((id) => String.fromCharCode(65 + displayOrder.indexOf(id))).join(", ")}`}</strong>

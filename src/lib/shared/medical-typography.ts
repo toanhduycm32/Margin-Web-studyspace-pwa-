@@ -1,9 +1,19 @@
+const matchCase = (match: string, replacement: string) =>
+  /^\p{Lu}/u.test(match) ? replacement[0].toLocaleUpperCase("vi") + replacement.slice(1) : replacement;
+
+export function repairVietnameseWordMixups(value: string): string {
+  return value.normalize("NFC")
+    .replace(/(?<![\p{L}])vô[ \t]+inorganic(?![\p{L}])/giu, (match) => matchCase(match, "vô cơ"))
+    .replace(/(?<![\p{L}])hữu[ \t]+organic(?![\p{L}])/giu, (match) => matchCase(match, "hữu cơ"))
+    .replace(/(?<![\p{L}])tai[ \t]+unfall(?![\p{L}])/giu, (match) => matchCase(match, "tai nạn"))
+    .replace(/(^|[.!?]\s+)(Ngreso)(?=[ \t]+(?:nêu|ghi|giải thích|định nghĩa|xác định|phân tách|xác nhận)(?![\p{L}]))/giu,
+      (_match, before: string, word: string) => before + matchCase(word, "nguồn"));
+}
+
 // Conservative repairs for confirmed extraction/model slips. Never infer or
 // change a diagnosis, drug, measurement, or clinical condition here.
 export function polishMedicalTypography(value: string): string {
-  const matchCase = (match: string, replacement: string) =>
-    /^\p{Lu}/u.test(match) ? replacement[0].toLocaleUpperCase("vi") + replacement.slice(1) : replacement;
-  return value.normalize("NFC")
+  return repairVietnameseWordMixups(value)
     .replace(/(?<![\p{L}])giải phẩu(?![\p{L}])/giu, (match) => matchCase(match, "giải phẫu"))
     .replace(/(?<![\p{L}])nhận địch(?![\p{L}])/giu, (match) => matchCase(match, "nhận định"))
     .replace(/(?<![\p{L}])thai kỹ(?![\p{L}])/giu, (match) => matchCase(match, "thai kỳ"))

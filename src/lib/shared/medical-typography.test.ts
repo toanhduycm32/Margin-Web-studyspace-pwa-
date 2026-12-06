@@ -16,6 +16,10 @@ it("repairs only confirmed Vietnamese slips and degree symbols", () => {
     .toBe("Viêm mô tế bào có thể lan rộng.");
   expect(polishMedicalTypography("Bệnh phát triện; kích thạch mô; chỉ địịnh; hydroksi apatit; Mineral Trioxide Aggreate."))
     .toBe("Bệnh phát triển; kích thích mô; chỉ định; hydroxy apatit; Mineral Trioxide Aggregate.");
+  expect(polishMedicalTypography("Ngreso nêu chất vô inorganic khoảng 96%, chất hữu organic khoảng 1%. Tai Unfall sinh hoạt."))
+    .toBe("Nguồn nêu chất vô cơ khoảng 96%, chất hữu cơ khoảng 1%. Tai nạn sinh hoạt.");
+  expect(polishMedicalTypography("Tên nhóm là Inorganic; tác giả Ngreso có trích dẫn."))
+    .toBe("Tên nhóm là Inorganic; tác giả Ngreso có trích dẫn.");
 });
 
 it("finds provider script contamination and fused words without rejecting quoted source terms", () => {

@@ -1,5 +1,15 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Professional intelligence direction — 6 December 2026
+
+Build from the source-first Nemotron baseline at `b3850d3`. Both learning actions retain the lesson-local request that combines compact understanding and authoring. The local candidate allocates `high` reasoning on the first Summary or Quiz request for sections with a clinical distinction, multistep mechanism or conditional comparison. Routine extraction, citation addressing, scoring, assembly and Drive writes remain deterministic. Descriptive windows use `none`. The December 5 baseline's recovery-only condition remains a description of its tested revision.
+
+The PDF supplies the primary premises and controls what Margin attributes to the textbook. Professional background explains which relationships and limitations matter. Professional methods guide how to interpret a finding or comparison. Educational methods determine how to explain or test a relationship. Calibration examples show the construction and its failure modes. External studies or cases retain separate provenance, and a learning item records their role when it uses them. An assessment example cannot supply missing facts about the learner's document.
+
+For periodontal teaching, distinguish the present inflammatory finding from the condition and history of the supporting tissues. A summary should explain each observation's evidentiary role and which inference still depends on missing information. A quiz can ask which additional finding would distinguish two interpretations. Inventing that finding to force a diagnosis defeats the exercise. For materials, distinguish what the comparison measured, which specimen and condition it used, and what would be needed to transfer the result to another use. Summary explains the link and boundary. Quiz can change one condition to test when the inference stops following. [EFP consensus](https://doi.org/10.1111/jcpe.12940) · [JCNDE foundation-to-task framework](https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/inbde_technical_report.pdf#page=13)
+
+Assess coverage by important relationships and decisions within each lesson. An item covering several linked premises can be stronger evidence of coverage than several paraphrases of one sentence. Keep this educational review independent of the pass that verifies source-window completion and Drive persistence. [Baseline evidence and evaluation design](AI_QUALITY_DECISIONS.md#professional-intelligence-review--6-december-2026)
+
 ## Owner model decision and learning method — 5 December 2026
 
 The current candidate uses NVIDIA-hosted Nemotron 3.5 Super VL for fresh learning operations. MiniMax and its measurements are historical, with the original model retained when explicitly continuing a saved legacy run. Cloud trial access, account isolation, Google Drive resources, Vietnamese-first authoring and source fidelity remain requirements.

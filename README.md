@@ -9,11 +9,11 @@ Margin supports **multiple explicitly authorized Google accounts** at the same U
 - Google OAuth with a verified-email allowlist, independent encrypted HTTP-only sessions, and token refresh.
 - Google Picker for selecting an existing PDF or uploading a new one to Drive.
 - PDF library, in-app continuous scrolling, lazy page rendering, and saved reading position.
-- Vietnamese whole-PDF learning: section summaries, temporary model-written semantic maps, source-grounded theory and clinical questions, shuffled options, exact-set scoring and saved attempts.
+- Vietnamese whole-PDF learning with lesson summaries, source-grounded questions, shuffled options, exact-set scoring and saved attempts.
 - Drive `appDataFolder` storage for library references, intermediate results, artifacts, attempts, and reading progress.
 - Installable web app manifest and iPhone Home Screen icons.
 
-Original PDF pages without extractable text are reported separately from front matter, textbook self-tests and references deliberately excluded from learning input. The app does not perform OCR or interpret image-only details. It refuses documents beyond 5,000 pages, 80 segments or 250 MB. Requested summaries/quizzes send extracted text to NVIDIA. The two actions remain “Tóm tắt tài liệu” and “Tạo trắc nghiệm”, with explicit regeneration. A quiz first prepares reusable, page-located semantic understanding for substantive lesson groups, then generates a source-grounded question bank. The suggested number per transport part limits response size, not the number of concepts a lesson may contain; it is not a fixed format ratio or proof of educational coverage. Summaries retain their established low-reasoning path. Completed drafts are private checkpoints; only accepted resources are published to Drive. See STATUS.md for the actual qualification and release boundary; software checks alone do not establish clinical accuracy.
+Original PDF pages without extractable text are reported separately from front matter, textbook self-tests and references deliberately excluded from learning input. The app does not perform OCR or interpret image-only details. It refuses documents beyond 5,000 pages, 80 segments or 250 MB. The two actions are “Tóm tắt tài liệu” and “Tạo trắc nghiệm”, with explicit regeneration. A fresh operation sends extracted text to NVIDIA-hosted Nemotron 3.5 Super VL. Each substantive lesson window returns source-anchored understanding and the requested study material in one response. Margin checkpoints the response privately, confirms its source references and publishes accepted work to Drive. See [STATUS.md](STATUS.md) for observed coverage, output quality and release qualification.
 
 Each PDF has a current summary and a current quiz. The reader keeps older resources and their quiz attempts in the learning history. A partial result stays separate from the previous complete resource. The server confirms the saved content with a Drive readback and uses operation identity and ordering to recover an interrupted publication. [Architecture and recovery limits](ARCHITECTURE.md)
 
@@ -24,7 +24,7 @@ Each PDF has a current summary and a current quiz. The reader keeps older resour
 3. Fill the empty values in **this folder's `.env.local`**. Set `AUTHORIZED_GOOGLE_EMAILS` to a comma-separated list of every allowed account. Do not send secrets in chat or commit this file. `.env.example` documents the variable names. Keep the existing `SESSION_SECRET` stable.
 4. Run `pnpm dev`, then open `http://localhost:3000`.
 
-For supervised long local qualification, set `MARGIN_LOCAL_LONG_RUNNING=1` in local process configuration or `.env.local`, then restart the server. MiniMax M3.1 Flash is fixed in this candidate. Long-local mode removes local provider/route wall deadlines while preserving cancellation, output validation, checkpoints and quotas. The provider stream must continue making progress; the configured inactivity timer stops a silent request. Google access tokens refresh before Drive writes when a long inference outlives a token. This mode requires a loopback `APP_ORIGIN` and is disabled whenever `VERCEL` is set. It does not extend Vercel function duration or establish production model qualification. The current Google OAuth client has only the Vercel origin and callback configured; local sign-in returns `redirect_uri_mismatch` until the exact localhost origin and callback listed below are added in Google Cloud.
+For supervised long local qualification, set `MARGIN_LOCAL_LONG_RUNNING=1` in local process configuration or `.env.local`, then restart the server. Long-local mode streams provider responses and removes the local provider and route wall deadlines. Inactivity detection, cancellation, output validation, checkpoints and quotas still apply. Google access tokens refresh before Drive writes when a long inference outlives a token. This mode requires a loopback `APP_ORIGIN`. Vercel runs with the hosted deadlines. Local OAuth requires the localhost origin and callback listed below in Google Cloud.
 
 | Variable | Value |
 | --- | --- |
@@ -37,7 +37,7 @@ For supervised long local qualification, set `MARGIN_LOCAL_LONG_RUNNING=1` in lo
 | `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | Google Picker browser API key. Public by design; restrict it to your site origins and Google Picker API. |
 | `NEXT_PUBLIC_GOOGLE_APP_ID` | Numeric Google Cloud project **number** for Picker, not the project ID. |
 | `NVIDIA_API_KEY` | NVIDIA API key. Server-side only. Reader works without it; summaries and quizzes do not. |
-| `MARGIN_ASSESSMENT_REASONING` | Optional quiz override: `low` by default, with source/evidence-dependent `medium`; explicit `medium` or `high` is for bounded qualification. Semantic preparation has its own internal reasoning policy. |
+| `MARGIN_ASSESSMENT_REASONING` | Optional override for the earlier MiniMax assessment path. Fresh Nemotron operations use their own reasoning policy. |
 | `AI_DAILY_CALL_LIMIT` | Optional per-user UTC-day model-call limit; default `200`, allowed `1`–`1000`. |
 | `AI_ACCOUNT_CONCURRENCY` | Optional per-account concurrent AI requests per Node process; default `5`, allowed `1`–`6`. |
 | `AI_PROCESS_CONCURRENCY` | Optional concurrent AI requests per Node process across accounts; default `5`, allowed `1`–`16`. This is not a distributed cap across Vercel instances. |
@@ -63,9 +63,9 @@ Closing the study panel while keeping the reader visible allows generation to co
 
 ## NVIDIA setup
 
-Use the existing `NVIDIA_API_KEY`; it remains server-side. MiniMax M3.1 Flash is the only educational model in this build, without an automatic fallback. The current assignment qualifies three fresh 222-page trials, including a browser-to-Drive run. Hosted provider/route/function limits remain 260/280/300 seconds; successful local work alone does not establish hosted delivery. See STATUS.md for current evidence; older Mistral trials are historical.
+Use the existing server-side `NVIDIA_API_KEY`. Fresh operations use `nvidia/nemotron-3.5-super-vl-120b-a12b`. Explicit continuations of earlier MiniMax operations use their recorded execution path. Hosted provider, route and function limits are 260, 280 and 300 seconds respectively. [Current local and hosted qualification](STATUS.md)
 
-MiniMax uses task-specific low/medium reasoning controls and the published sampling parameters. Each new provider call counts toward the user's daily limit. Completed responses are checkpointed before another inference begins. Per-user Drive usage records and process-local concurrency limits reduce abuse; these are not atomic across separate Vercel instances. See [MULTI_USER_ARCHITECTURE.md](MULTI_USER_ARCHITECTURE.md).
+Each new provider call counts toward the user's daily limit. Completed responses are checkpointed for reuse. Per-user Drive usage records and process-local concurrency limits reduce abuse. Each Vercel instance maintains its own concurrency counter. [Multi-user architecture](MULTI_USER_ARCHITECTURE.md)
 
 Summaries select source-grounded PDF passages. Quiz generation may retrieve separately labeled public evidence for a relevant clinical topic; foundational anatomy does not trigger unrelated treatment searches. PDF text and private titles are not sent to the public search service. Source-based learning is not a claim of current clinical guidance.
 

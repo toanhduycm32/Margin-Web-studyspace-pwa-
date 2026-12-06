@@ -25,6 +25,29 @@ export function relevantKnowledgeRules(text: string): string {
   return rules.join("\n");
 }
 
+export function clinicalSignalCount(source: string): number {
+  return [
+    /chẩn đoán phân biệt|differential diagnos/iu,
+    /thử lạnh|thử điện|gõ ngang|x-quang|radiograph|percussion/iu,
+    /(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:lâm sàng|điều trị|chẩn đoán|clinical|treatment|diagnosis)\b/imu,
+    /triệu chứng|bệnh nhân|người bệnh|dấu hiệu lâm sàng|sưng|chảy máu|đau|sốt|áp xe|symptom|patient|clinical sign|abscess/iu,
+  ].filter((expression) => expression.test(source)).length;
+}
+
+export function sourceLearningDemands(text: string) {
+  const source = text.normalize("NFC");
+  const clinical = clinicalSignalCount(source) >= 2 &&
+    /chẩn đoán phân biệt|biểu hiện.+(?:lâm sàng|cơ năng|thực thể)|bệnh sử|thử (?:lạnh|điện|tủy)|gõ răng|mất bám dính|differential diagnos|sensibility/iu.test(source);
+  const mechanism = [
+    /cơ chế|bệnh sinh|pathogenes|mechanism/iu,
+    /giải phóng|tăng tính thấm|kích hoạt|ức chế|giảm hoạt tính|activat|releases/iu,
+    /dẫn đến|hệ quả|do đó|results in|induces/iu,
+  ].filter((signal) => signal.test(source)).length >= 2;
+  const comparison = /so sánh|phân biệt|tương quan|compar|distinguish/iu.test(source) &&
+    /điều kiện|tiêu chí|chỉ số|đơn vị|ngưỡng|đối chiếu|lồng múi|threshold|measurement/iu.test(source);
+  return { clinical, reasoning: clinical || mechanism || comparison };
+}
+
 // Original calibration cases. They teach construction, not additional facts to import
 // into a learner's source. Only relevant cases are included in each prompt.
 export const VI_CALIBRATION = {

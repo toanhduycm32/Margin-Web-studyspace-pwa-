@@ -20,7 +20,7 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
@@ -176,7 +176,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   const operation = await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
     sourceMd5: input.sourceMd5, kind: input.kind });
   const executionPlan = operation?.executionPlan;
-  const combined = executionPlan === NEMOTRON_LEARNING_PLAN;
+  const combined = isNemotronLearningPlan(executionPlan);
   if ((adaptive || grounded) && input.section.role !== "front_matter" &&
       ((!combined && readableCharacters >= 40 && !input.semanticRef) || (input.excluded && readableCharacters > 0)))
     throw new AppError(400, "Phần học tập cần bản hiểu tài liệu khớp nguồn.");
@@ -316,7 +316,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       const started = Date.now();
       const output = await withAiAdmission(principal, (reserve) => generateNemotronWindow(
         { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages },
-        { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision },
+        { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan },
         reserve, signal, (model) => modelsUsed.add(model)), trace);
       const understanding = output.understanding;
       if (input.kind === "quiz") {
@@ -585,7 +585,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const fingerprint = completion === "partial" ? signMap(maps).slice(0, 24) : undefined;
   const artifactKey = fingerprint ? `${input.operationId}:partial:${maps.length}:${fingerprint}` : input.operationId;
   const common = { schema: 2 as const, documentId: input.documentId, sourceMd5: input.sourceMd5,
-    model: usedModels.join(" + ") || (operation?.executionPlan === NEMOTRON_LEARNING_PLAN ? NEMOTRON_MODEL : modelName()), modelsUsed: usedModels,
+    model: usedModels.join(" + ") || (isNemotronLearningPlan(operation?.executionPlan) ? NEMOTRON_MODEL : modelName()), modelsUsed: usedModels,
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
     completion, ...(resumable === undefined ? {} : { resumable }),
@@ -627,7 +627,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
   const groundedPublication = !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION ||
-    operation.executionPlan === NEMOTRON_LEARNING_PLAN);
+    isNemotronLearningPlan(operation.executionPlan));
   const { questions, conflictingStems } = groundedPublication
     ? selectQuizPublication(maps) : { questions: selectUsefulQuestions(maps), conflictingStems: 0 };
   if (!questions.length) throw new AppError(422,

@@ -4,7 +4,7 @@ import { beginGeneration, publishedGeneration } from "@/lib/server/store";
 import { cleanupPublishedOperations } from "@/lib/server/temporary-cleanup";
 import { AppError } from "@/lib/server/errors";
 import type { GenerationIntent, GenerationOperation } from "@/lib/shared/types";
-import { NEMOTRON_LEARNING_PLAN } from "@/lib/shared/limits";
+import { NEMOTRON_COMPACT_PLAN } from "@/lib/shared/limits";
 
 export const runtime = "nodejs";
 export async function POST(request: Request) {
@@ -23,8 +23,8 @@ export async function POST(request: Request) {
     // Requests from an older browser must finish with that browser's wire format.
     const fresh = intent === "fresh";
     const operation = await beginGeneration(session.sub, session.accessToken, input, !fresh,
-      fresh ? "source-spans-v1" : undefined, fresh ? NEMOTRON_LEARNING_PLAN : undefined);
-    if (fresh && operation.executionPlan !== NEMOTRON_LEARNING_PLAN)
+      fresh ? "source-spans-v1" : undefined, fresh ? NEMOTRON_COMPACT_PLAN : undefined);
+    if (fresh && operation.executionPlan !== NEMOTRON_COMPACT_PLAN)
       throw new AppError(409, "Lượt này đã được bắt đầu với cấu hình cũ. Chọn tiếp tục hoặc tạo lượt mới.");
     if (intent === "fresh") try {
       const result = await cleanupPublishedOperations(session.accessToken, operation.documentId, operation.id);

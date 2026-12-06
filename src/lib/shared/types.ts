@@ -84,7 +84,7 @@ export type GenerationOperation = {
   kind: "summary" | "quiz"; startedAt: string;
   understandingFormat?: "source-spans-v1";
   quizPlan?: "coherent-quiz-v1";
-  executionPlan?: typeof import("./limits").NEMOTRON_LEARNING_PLAN;
+  executionPlan?: import("./limits").NemotronLearningPlan;
 };
 
 export type GenerationIntent = "fresh" | "resume";
