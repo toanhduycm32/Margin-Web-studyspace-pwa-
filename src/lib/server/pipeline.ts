@@ -20,7 +20,7 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
@@ -335,16 +335,19 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       map.evidenceReferences = [...new Map([...(prior?.evidenceReferences || []), ...(map.evidenceReferences || [])]
         .map((reference) => [reference.url, reference])).values()];
       const accepted = input.kind === "quiz" ? map.questions!.length : map.summaryBlocks!.length;
-      if (output.recovered || !accepted) {
+      if (output.recovered || !accepted || output.conflictingStems || (output.reviewWithheld && !revision)) {
         map.segmentStatus = "partial";
         map.retryWork!.push("nemotron-window");
         map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có phần chưa tạo đủ học liệu có nguồn.`);
       }
       if (output.omitted) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} đã bỏ ${output.omitted} mục thiếu cấu trúc hoặc dẫn chứng.`);
+      if (output.conflictingStems) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có ${output.conflictingStems} nhóm câu được đánh dấu đáp án khác nhau.`);
+      if (output.reviewWithheld) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} bỏ ${output.reviewWithheld} câu vì chưa xác nhận được đáp án hoặc tiền đề.`);
       map.planningLimitations!.push(...(understanding?.limitations || []).map((message) =>
         `Trang ${input.startPage}–${input.endPage} · ${message}`));
       console.info("ai_nemotron_integrated", { ...trace, elapsedMs: Date.now() - started, accepted,
-        targets: understanding?.targets.length || 0, omitted: output.omitted, incomplete: !!map.retryWork?.length });
+        targets: understanding?.targets.length || 0, omitted: output.omitted, reviewWithheld: output.reviewWithheld,
+        reviewRebound: output.reviewRebound, incomplete: !!map.retryWork?.length });
     } else if (input.kind === "summary") {
       try {
         const trace = { operationId: input.operationId, phase: grounded ? "summary_synthesis" : "summary_segment",
@@ -626,8 +629,8 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     return saveArtifact(accessToken, { ...common, kind: "summary", summaryProfile: input.summaryProfile,
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
-  const groundedPublication = !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION ||
-    isNemotronLearningPlan(operation.executionPlan));
+  const groundedPublication = operation.executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
+    !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION || isNemotronLearningPlan(operation.executionPlan));
   const { questions, conflictingStems } = groundedPublication
     ? selectQuizPublication(maps) : { questions: selectUsefulQuestions(maps), conflictingStems: 0 };
   if (!questions.length) throw new AppError(422,

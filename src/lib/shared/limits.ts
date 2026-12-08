@@ -8,11 +8,14 @@ export const QUIZ_PLAN_REVISION = "coherent-quiz-v1";
 export const NEMOTRON_LEARNING_PLAN = "nemotron-source-v1";
 export const NEMOTRON_PROFESSIONAL_PLAN = "nemotron-professional-v2";
 export const NEMOTRON_COMPACT_PLAN = "nemotron-professional-v3";
+export const NEMOTRON_QUIZ_QUALITY_PLAN = "nemotron-professional-v4";
 export type NemotronLearningPlan =
-  typeof NEMOTRON_LEARNING_PLAN | typeof NEMOTRON_PROFESSIONAL_PLAN | typeof NEMOTRON_COMPACT_PLAN;
+  typeof NEMOTRON_LEARNING_PLAN | typeof NEMOTRON_PROFESSIONAL_PLAN | typeof NEMOTRON_COMPACT_PLAN |
+  typeof NEMOTRON_QUIZ_QUALITY_PLAN;
 
 export function isNemotronLearningPlan(plan: unknown): plan is NemotronLearningPlan {
-  return plan === NEMOTRON_LEARNING_PLAN || plan === NEMOTRON_PROFESSIONAL_PLAN || plan === NEMOTRON_COMPACT_PLAN;
+  return plan === NEMOTRON_LEARNING_PLAN || plan === NEMOTRON_PROFESSIONAL_PLAN || plan === NEMOTRON_COMPACT_PLAN ||
+    plan === NEMOTRON_QUIZ_QUALITY_PLAN;
 }
 
 export const SUMMARY_WORK_VERSION = "grounded-summary-v1";

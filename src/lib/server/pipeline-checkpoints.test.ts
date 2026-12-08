@@ -2,12 +2,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { processChunk, finalize, type ChunkInput } from "./pipeline";
 import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
 import { verifyMap } from "./crypto";
-import type { SignedMap } from "../shared/types";
+import type { QuizQuestionV2, SignedMap } from "../shared/types";
 import { GenerationContinuation, type CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { NEMOTRON_MODEL } from "./nvidia";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
+import { sourceCatalog } from "../shared/source-catalog";
+import { sourceWindow } from "../shared/source-context";
+import { scoreQuiz } from "../shared/quiz";
+import { reviewQuizEvidence } from "./quiz-evidence-review";
 
 const checkpointValues = vi.hoisted(() => new Map<string, CheckpointValue>());
 const semanticRecords = vi.hoisted(() => new Map<string, { value: unknown; properties: Record<string, string> }>());
@@ -133,6 +137,111 @@ it.each([
     assessedObjectiveIds: [expect.any(String)],
   });
   await expect(prepareSemantic(principal, { ...input, groupIndex: 0 })).rejects.toMatchObject({ status: 409 });
+});
+
+it("blinds Quiz V4 evidence review, keeps distinct targets, and resumes verified siblings without repeating the draft", async () => {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Thí nghiệm trên mẫu", source: "heading" as const, startPage: 1, endPage: 1 };
+  const text = "Page 1\nHai mẫu có thể tích khác nhau.\n\nMẫu A có nhiều hạt hơn mẫu B. Mẫu B chỉ được đo sau khi hiệu chuẩn.";
+  const input: ChunkInput = { operationId: "00000000-0000-4000-8000-000000000076", documentId: "nemotron-quality-pdf",
+    sourceMd5: "a".repeat(32), kind: "quiz", section, startPage: 1, endPage: 1, text,
+    chunkIndex: 0, chunkCount: 1, pageCount: 1, requestedCount: 0, emptyPages: [],
+    assessmentWorkVersion: ASSESSMENT_WORK_VERSION };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind: input.kind,
+    id: input.operationId, sourceMd5: input.sourceMd5, documentId: input.documentId,
+    startedAt: "2026-12-08T01:00:00.000Z", understandingFormat: "source-spans-v1",
+    executionPlan: NEMOTRON_QUIZ_QUALITY_PLAN });
+  const option = (text: string, correct = false) => ({ text, correct, why: "Giải thích riêng của người soạn" });
+  const count = { question: "Mẫu nào có số hạt lớn hơn?", explanation: "Lời giải riêng của người soạn.",
+    options: [option("Mẫu A", true), option("Mẫu B"), option("Hai mẫu bằng nhau")],
+    evidence: ["p1b1"], target: "t1" };
+  const prerequisite = { question: "Cần làm gì trước khi đo mẫu B?", explanation: "Thiết bị phải được hiệu chuẩn.",
+    options: [option("Hiệu chuẩn", true), option("Chạy phép đo"), option("Tăng số hạt")],
+    evidence: ["p1b2"], target: "t2" };
+  const unsupported = { ...count, question: "Mẫu nào có nồng độ hạt cao hơn?", evidence: ["p1b2"] };
+  const conflicting = { ...count, question: "Thứ tự số hạt giữa hai mẫu theo PDF là gì?" };
+  const targets = [
+    { ref: "t1", k: "Mẫu A có nhiều hạt hơn mẫu B", e: "p1b2" },
+    { ref: "t2", k: "Chỉ đo mẫu B khi đã hiệu chuẩn", e: "p1b2" },
+    { ref: "t3", k: "mệnh đề", e: "p1b1" },
+  ];
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({ targets, questions: [count, prerequisite, unsupported,
+    conflicting, { ...conflicting, options: [option("Mẫu B", true), option("Hai mẫu bằng nhau"), option("Mẫu A")] }] }))
+    .mockResolvedValueOnce(modelReply({ reviews: [
+      { id: 1, status: "supported", keys: [3], proof: [{ e: "p1b2", quote: "Mẫu A có nhiều hạt hơn mẫu B" }] },
+      { id: 2, status: "supported", keys: [2], proof: [{ e: "p1b2", quote: "chỉ được đo sau khi hiệu chuẩn" }] },
+      { id: 3, status: "insufficient" },
+    ] }))
+    .mockResolvedValueOnce(modelReply({ targets, questions: [] }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(processChunk(principal, input)).rejects.toBeInstanceOf(GenerationContinuation);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(saveMap).not.toHaveBeenCalled();
+  const saved = await processChunk(principal, input);
+  if ("pending" in saved) throw new Error("Expected a signed reviewed quiz window");
+  expect(saved.map.questions).toMatchObject([
+    { question: count.question, sourceLocations: [{ spanId: "p1b2" }] },
+    { question: prerequisite.question, objectiveId: expect.any(String), sourceLocations: [{ spanId: "p1b2" }] },
+  ]);
+  expect(saved.map.questions).toHaveLength(2);
+  expect(saved.map.objectives).toHaveLength(2);
+  expect(saved.map.segmentStatus).toBe("partial");
+  expect(saved.map.planningLimitations?.join(" ")).toContain("1 nhóm câu");
+  expect(saved.map.planningLimitations?.join(" ")).toContain("bỏ 1 câu");
+  const review = JSON.parse(fetch.mock.calls[1][1].body).messages[1].content;
+  expect(review).toContain(unsupported.question);
+  expect(review).not.toContain(conflicting.question);
+  expect(review).not.toContain("riêng của người soạn");
+  expect(review).not.toContain("correctOptionIds");
+  await expect(processChunk(principal, input)).resolves.toEqual(saved);
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  const resumed = await processChunk(principal, { ...input, resumeId: "00000000-0000-4000-8000-000000000077" });
+  if ("pending" in resumed) throw new Error("Expected a signed recovered quiz window");
+  expect(resumed.map.questions).toEqual(saved.map.questions);
+  expect(resumed.map.segmentStatus).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  const repair = JSON.parse(fetch.mock.calls[2][1].body).messages[1].content;
+  expect(repair).toContain('"key":["Hiệu chuẩn"]');
+  expect(repair).toContain('"relation":"Chỉ đo mẫu B khi đã hiệu chuẩn"');
+  await finalize(principal, { ...input, maps: [resumed] });
+  expect(vi.mocked(saveArtifact).mock.calls[0][1]).toMatchObject({ completion: "complete", coveredThroughPage: 1 });
+});
+
+it("checks exact witnesses across an allowed page boundary and preserves a complete multi-select key", async () => {
+  mockDriveMaps();
+  const window = sourceWindow(
+    "Page 2\nMẫu kín được đo khi M và N đạt điều kiện theo quy trình\n",
+    2, 2,
+    { after: { page: 3, text: "và thiết bị đã hiệu chuẩn. Sau hiệu chuẩn, chỉ số M tăng và N giảm." } },
+    { startPage: 2, endPage: 3 },
+  );
+  const catalog = sourceCatalog(window.text, { startPage: 2, endPage: 2 });
+  const item: QuizQuestionV2 = { id: "bound", question: "Khi đo mẫu kín đã hiệu chuẩn, những thay đổi nào được nêu?",
+    explanation: "M tăng và N giảm trong cùng điều kiện đo.",
+    options: ["M tăng", "N giảm", "N tăng"], correctOptionIds: [0, 1], responseType: "select_all",
+    selectionCount: null, cognitiveDemand: "understand", difficulty: "intermediate", questionFamily: "conceptual",
+    optionExplanations: ["Chiều tăng của M", "Chiều giảm của N", "Đảo chiều của N"],
+    sourceExcerpt: "Mẫu kín được đo", startPage: 2, endPage: 2, sourceLocations: [
+      { startPage: 2, endPage: 2, spanId: "p2b1", excerpt: "Mẫu kín được đo" },
+    ] };
+  const owned = { e: "p2b1", quote: "Mẫu kín được đo" };
+  const adjacent = { e: "p3b1", quote: "chỉ số M tăng và N giảm" };
+  const fetch = vi.fn().mockResolvedValue(modelReply({ reviews: [
+    { id: 1, status: "supported", keys: [3, 1], proof: [owned, adjacent] },
+    { id: 2, status: "supported", keys: [2, 3], proof: [owned, { ...adjacent, e: "p4b1" }] },
+    { id: 3, status: "supported", keys: [1, 2], proof: [owned, { ...adjacent, quote: "cả hai chỉ số tăng" }] },
+    { id: 4, status: "supported", keys: [3], proof: [owned, adjacent] },
+  ] }));
+  vi.stubGlobal("fetch", fetch);
+  const reviewed = await reviewQuizEvidence([item, ...["out-of-scope", "misquote", "incomplete-key"].map((id) =>
+    ({ ...item, id }))], catalog, window, async () => {});
+  expect(reviewed.questions.map(({ id }) => id)).toEqual(["bound"]);
+  expect(reviewed.questions[0].sourceLocations?.map(({ spanId }) => spanId)).toEqual(["p2b1", "p3b1"]);
+  expect(reviewed.withheld).toBe(3);
+  expect(scoreQuiz(reviewed.questions, [[1, 0]])).toBe(1);
+  expect(scoreQuiz(reviewed.questions, [[1]])).toBe(0);
 });
 
 it("uses grounded feedback for the short quiz group repair and reuses the accepted Drive map", async () => {

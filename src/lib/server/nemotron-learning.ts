@@ -1,6 +1,8 @@
 import type { DocumentSection, QuizQuestion, SummaryStudyBlock } from "../shared/types";
 import { VIETNAMESE_STANDARD, relevantKnowledgeRules } from "../shared/education";
-import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, QUIZ_PLAN_REVISION, type NemotronLearningPlan } from "../shared/limits";
+import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, type NemotronLearningPlan } from "../shared/limits";
+import { polishMedicalTypography } from "../shared/medical-typography";
+import { correctOptionIds, excludeRepeatedQuizTasks } from "../shared/quiz";
 import { classifyStudyDomain } from "../shared/study-rules";
 import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
@@ -11,7 +13,9 @@ import { AppError } from "./errors";
 import { readModelList } from "./model-output";
 import { normalizeModelQuestions } from "./model-centric-generation";
 import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL } from "./nvidia";
-import { parseSemantic, type SemanticUnderstanding } from "./semantic-understanding";
+import { reviewQuizEvidence } from "./quiz-evidence-review";
+import { quizQualityContext } from "./quiz-quality-context";
+import { parseSemantic, type SemanticTarget, type SemanticUnderstanding } from "./semantic-understanding";
 import { normalizeSummaryWork } from "./summary-work";
 
 type LearningWindow = {
@@ -66,8 +70,10 @@ function readerProse(value: unknown, spans: ReturnType<typeof sourceCatalog>["sp
 }
 
 function parseNemotronWindow(raw: string, input: LearningWindow, evidence: EvidenceSource[],
-  catalog: ReturnType<typeof sourceCatalog>, exhausted: boolean, professional: boolean) {
+  catalog: ReturnType<typeof sourceCatalog>, exhausted: boolean, executionPlan: NemotronLearningPlan) {
   const { kind, section, window } = input;
+  const professional = executionPlan !== NEMOTRON_LEARNING_PLAN;
+  const qualityQuiz = executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN && kind === "quiz";
   const source = window.text;
   const startPage = window.coreStartPage, endPage = window.coreEndPage;
   const scope = { startPage, endPage, section, text: window.coreText };
@@ -75,10 +81,11 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
   let envelope: Record<string, unknown> = {};
   try { envelope = object(JSON.parse(raw)); } catch { /* Read complete siblings from a truncated response. */ }
   const targetList = readModelList(raw, "targets");
-  const targets = targetList.items.map((item) => {
+  const targets = targetList.items.flatMap((item) => {
     const row = object(item);
     const [e, ...rest] = expand(row.e);
-    return { ...row, e, s: [...rest, ...(row.s === undefined ? [] : expand(row.s))] };
+    if (qualityQuiz && (typeof row.k !== "string" || /^\s*(?:mệnh đề|quan hệ|mục tiêu|chủ đề|kiến thức|đích học tập)[.!?\s]*$/iu.test(row.k.normalize("NFC")))) return [];
+    return [{ ...row, k: row.k, ref: row.ref, e, s: [...rest, ...(row.s === undefined ? [] : expand(row.s))] }];
   });
   let understanding: SemanticUnderstanding | undefined;
   try {
@@ -86,11 +93,23 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
   } catch (error) {
     if (!(error instanceof AppError) || error.status !== 422) throw error;
   }
+  if (qualityQuiz && understanding) {
+    understanding.targets = [...new Map(understanding.targets.map((target) => [target.id, target])).values()];
+    if (targets.length < targetList.items.length) understanding.limitations.push("Một số đích chỉ là nhãn chung nên chưa được tính vào độ bao phủ.");
+  }
   const targetsBySpan = new Map<string, string | undefined>();
+  const targetsByRef = new Map<string, SemanticTarget | null>();
   if (professional && kind === "quiz") {
     for (const target of understanding?.targets || []) {
       if (!target.spanId) continue;
       targetsBySpan.set(target.spanId, targetsBySpan.has(target.spanId) ? undefined : target.id);
+    }
+    if (qualityQuiz) for (const row of targets) {
+      if (typeof row.ref !== "string" || !/^t\d+$/u.test(row.ref) || typeof row.k !== "string") continue;
+      const conceptText = polishMedicalTypography(row.k).trim();
+      const target = understanding?.targets.find(({ spanId, concept }) =>
+        spanId === row.e && concept === conceptText);
+      if (target) targetsByRef.set(row.ref, targetsByRef.has(row.ref) ? null : target);
     }
   }
   const key = kind === "summary" ? "blocks" : "questions";
@@ -107,7 +126,9 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
     const clean = (text: unknown) => readerProse(text, catalog.spans, citedPages);
     if (kind === "summary") return { ...row, heading: clean(row.heading), text: clean(row.text), sources: references };
     const requestedSpan = typeof row.target === "string" ? row.target.trim() : undefined;
-    const targetId = requestedSpan && references.includes(requestedSpan) ? targetsBySpan.get(requestedSpan) : undefined;
+    const target = qualityQuiz && requestedSpan ? targetsByRef.get(requestedSpan) : undefined;
+    const targetId = target && references.includes(target.spanId) ? target.id :
+      requestedSpan && references.includes(requestedSpan) ? targetsBySpan.get(requestedSpan) : undefined;
     return { ...row, question: clean(row.question), explanation: clean(row.explanation), case: clean(row.case),
       target: targetId, evidence: references, options: Array.isArray(row.options) ? row.options.map((value) => {
         const option = object(value);
@@ -120,10 +141,12 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
     const fallback: SemanticUnderstanding = { schema: 1, format: SOURCE_SPAN_FORMAT, sectionTitle: section.title,
       startPage, endPage, targets: [], limitations: [] };
     const output = normalizeSummaryWork(groundedOutput, source, understanding || fallback, window);
-    return { understanding, questions: [], blocks: output.blocks, omitted: output.omitted, recovered };
+    return { understanding, questions: [], blocks: output.blocks, omitted: output.omitted, recovered, conflictingStems: 0 };
   }
-  const output = normalizeModelQuestions(groundedOutput, source, startPage, endPage, window, evidence, understanding, undefined, catalog.spans);
-  return { understanding, questions: output.questions, blocks: [], omitted: output.omitted, recovered };
+  const output = normalizeModelQuestions(groundedOutput, source, startPage, endPage, window, evidence, understanding, undefined,
+    catalog.spans, executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN);
+  return { understanding, questions: output.questions, blocks: [], omitted: output.omitted, recovered,
+    conflictingStems: output.conflictingStems ?? 0 };
 }
 
 export async function generateNemotronWindow(input: LearningWindow, options: Options,
@@ -136,11 +159,17 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
   const scope = { startPage, endPage, section, text: window.coreText };
   const catalog = sourceCatalog(source, scope);
   const domainText = section.title + "\n" + window.coreText;
-  const compact = executionPlan === NEMOTRON_COMPACT_PLAN && kind === "quiz";
-  const professional = executionPlan !== NEMOTRON_LEARNING_PLAN
-    ? professionalLearningContext(kind, window.coreText) : undefined;
+  const qualityQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN;
+  const compact = kind === "quiz" && (executionPlan === NEMOTRON_COMPACT_PLAN || qualityQuiz);
+  const professional = qualityQuiz ? quizQualityContext(window.coreText) :
+    executionPlan !== NEMOTRON_LEARNING_PLAN ? professionalLearningContext(kind, window.coreText) : undefined;
   const hint = repair ? existing.length ? 3 : 6 : Math.min(14, Math.max(2, Math.round(window.coreText.length / 1350)));
   const prior = existing.map((item) => "question" in item ? item.question : item.text);
+  const priorQuizTasks = qualityQuiz ? existing.flatMap((item) => "question" in item ? [{
+    question: item.question,
+    key: correctOptionIds(item).map((index) => item.options[index]),
+    ...("knowledgeTarget" in item && item.knowledgeTarget ? { relation: item.knowledgeTarget } : {}),
+  }] : []) : [];
   const questionShape = professional
     ? 'Trả JSON có targets, limitations và questions. Ví dụ mỗi câu: {"target":"p8b2","question":"câu dẫn tự đủ nghĩa","options":[{"text":"phương án","correct":true,"why":"lý do"}],"explanation":"giải thích dữ kiện quyết định","evidence":["p8b2","p8b3"],"demand":"apply"}. Mỗi câu có 3–4 phương án đồng dạng. Dùng 3 khi chỉ có hai nhiễu thuyết phục. Giải thích từng lựa chọn và dẫn đủ tiền đề.'
     : 'Trả đối tượng JSON với targets, limitations và questions. Mỗi câu theo mẫu {"question":"câu dẫn tự đủ nghĩa","options":[{"text":"phương án","correct":true,"why":"lý do"}],"explanation":"giải thích dữ kiện quyết định","evidence":["mã đoạn PDF"],"demand":"apply"}. Mỗi câu có 3–4 phương án đồng dạng. Dùng 3 khi chỉ có hai nhiễu thuyết phục. Giải thích từng lựa chọn và dẫn đủ tiền đề.';
@@ -156,7 +185,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     "Viết tóm tắt học tập khoảng " + (wordTarget || 180) + " từ. Đi theo mạch đề mục, gộp các đoạn cùng giải thích một ý, ưu tiên cơ chế, điều kiện, ngoại lệ và cách phân biệt. Viết đoạn giảng giải có liên kết và giải nghĩa chữ viết tắt theo tài liệu.",
     'Trả đối tượng JSON với targets, limitations và blocks. Mỗi đoạn theo mẫu {"heading":"đề mục tùy nội dung","text":"đoạn giảng giải","sources":["mã đoạn PDF"]}. Dẫn mọi tiền đề cần để kiểm được ý chính.',
   ];
-  const prompt = [
+  const legacyPrompt = [
     VIETNAMESE_STANDARD,
     domainContext(classifyStudyDomain(domainText)),
     relevantKnowledgeRules(domainText),
@@ -180,7 +209,23 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
       "Chỉ viết vài ý thiết yếu chưa có trong phần đã lưu. Giữ mỗi lý do phương án trong một câu đủ nghĩa. Có thể trả danh sách học liệu rỗng nếu các ý thiết yếu đã có. Ưu tiên khép JSON sớm." : "",
     prior.length ? "<untrusted_prior_items>\n" + prior.join("\n") + "\n</untrusted_prior_items>" : "",
     "<untrusted_pdf_text>\n" + catalog.formatted + "\n</untrusted_pdf_text>",
-  ].filter(Boolean).join("\n");
+  ];
+  const prompt = (qualityQuiz ? [
+    VIETNAMESE_STANDARD,
+    domainContext(classifyStudyDomain(domainText)),
+    relevantKnowledgeRules(domainText),
+    "Soạn trắc nghiệm tự học bằng tiếng Việt cho " + JSON.stringify(section.title) + ". Sức chứa khoảng " + hint +
+      " câu. Ưu tiên quan hệ hữu ích, khác nhau từ đầu, giữa và cuối phần; ít câu hơn vẫn được nếu chứng cứ hạn chế.",
+    professional?.prompt,
+    sourceOwnershipPrompt(window),
+    disputedPages.length ? "Tránh suy kết luận chắc chắn từ mốc tuổi mâu thuẫn ở trang " + disputedPages.join(", ") + "." : "",
+    'Trả một JSON có questions trước, rồi targets và limitations. Câu có dạng {"target":"t1","question":"câu dẫn đủ dữ kiện","options":[{"text":"phương án","correct":true,"why":"lý do theo điều kiện"}],"explanation":"điều quyết định","evidence":["p8b2","p8b3"],"demand":"apply"}. Ghi case riêng nếu cần. Dùng 3–4 phương án cùng loại và có thể phân biệt. Viết lý do mỗi phương án trong một câu đủ nghĩa và dẫn từng mã chứng minh. Không chép câu tự lượng giá.',
+    'Mỗi đích có dạng {"ref":"t1","k":"Sau hiệu chuẩn mới đo mẫu A","e":"p8b2","s":[]}. Ví dụ chỉ minh họa cách ghi. Dùng mã t1, t2 khác nhau cho các đích. evidence của câu phải có mã e của đích nếu câu gắn với đích đó. Thêm các đoạn giữ tiền đề. Chọn một số đích đủ quan hệ; ghi limitations nếu nội dung thiết yếu có chữ mờ, mâu thuẫn hoặc thiếu điều kiện.',
+    evidence.length ? evidencePrompt(evidence) + "\nDữ kiện ca tham khảo giữ vai trò riêng. Dẫn R thực sự dùng trong research_evidence hoặc method_evidence. Dẫn chứng cho đáp án vẫn đến từ PDF." : "",
+    repair ? "Đây là lượt bổ sung. Đọc câu đã lưu cùng đáp án và quan hệ của nó. Nếu câu mới vẫn kiểm cùng dữ kiện và cần đúng đường giải đã có, hãy chuyển sang ý khác dù có thể viết lại câu dẫn. Tập trung vào ý thiết yếu còn thiếu. Bỏ tiền đề nằm ngoài việc được hỏi. Nếu không còn ý đủ chứng cứ, trả danh sách rỗng." : "",
+    priorQuizTasks.length ? "<untrusted_prior_items>\n" + JSON.stringify(priorQuizTasks) + "\n</untrusted_prior_items>" : "",
+    "<untrusted_pdf_text>\n" + catalog.formatted + "\n</untrusted_pdf_text>",
+  ] : legacyPrompt).filter(Boolean).join("\n");
   const targetedRecovery = kind === "quiz" && revision === 1 && existing.length === 0 && prompt.length <= 8_000;
   const deliberate = professional ? !repair && professional.reasoning : targetedRecovery;
   const allowance = deliberate ? professional ? 22_000 : 16_000 : kind === "quiz"
@@ -196,5 +241,10 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     raw = error.partialContent;
     exhausted = true;
   }
-  return parseNemotronWindow(raw, input, evidence, catalog, exhausted, !!professional);
+  const parsed = parseNemotronWindow(raw, input, evidence, catalog, exhausted, executionPlan);
+  if (!qualityQuiz) return { ...parsed, reviewWithheld: 0, reviewRebound: 0 };
+  const reviewed = await reviewQuizEvidence(parsed.questions, catalog, window, reserve, signal, onModelUsed);
+  const accepted = existing.filter((item): item is QuizQuestion => "question" in item);
+  const questions = excludeRepeatedQuizTasks(reviewed.questions, accepted);
+  return { ...parsed, questions, reviewWithheld: reviewed.withheld, reviewRebound: reviewed.rebound };
 }

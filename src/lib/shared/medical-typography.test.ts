@@ -20,6 +20,8 @@ it("repairs only confirmed Vietnamese slips and degree symbols", () => {
     .toBe("Nguồn nêu chất vô cơ khoảng 96%, chất hữu cơ khoảng 1%. Tai nạn sinh hoạt.");
   expect(polishMedicalTypography("Tên nhóm là Inorganic; tác giả Ngreso có trích dẫn."))
     .toBe("Tên nhóm là Inorganic; tác giả Ngreso có trích dẫn.");
+  expect(polishMedicalTypography("Thám chám không được dùng để biến đổi tổn thương nguồn."))
+    .toBe("Thám châm không được dùng để biến đổi tổn thương nguồn.");
 });
 
 it("finds provider script contamination and fused words without rejecting quoted source terms", () => {

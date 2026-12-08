@@ -2,7 +2,7 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
-import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN } from "../shared/limits";
+import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN } from "../shared/limits";
 import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
 
@@ -27,6 +27,7 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
   executionPlan?: GenerationOperation["executionPlan"], kind?: GenerationOperation["kind"]) {
   const combined = isNemotronLearningPlan(executionPlan);
   const splitComplex = kind !== undefined && (executionPlan === NEMOTRON_COMPACT_PLAN ||
+    executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     (kind === "summary" && executionPlan === NEMOTRON_PROFESSIONAL_PLAN));
   const sourceBudget = combined ? 22_000 : SOURCE_BUDGET;
   const continuationBudget = combined ? 25_000 : CONTINUATION_BUDGET;

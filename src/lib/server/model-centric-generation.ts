@@ -4,7 +4,7 @@ import { medicalAssessmentContext } from "../shared/medical-context";
 import { sourceEvidence, sourcePreview } from "../shared/source-evidence";
 import { sourcePlacement, withoutModelPageCitations } from "../shared/learning-navigation";
 import { ownsSourceSpan, sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
-import { validateQuestionSize } from "../shared/quiz";
+import { selectQuizDrafts, validateQuestionSize } from "../shared/quiz";
 import { AppError } from "./errors";
 import { callNvidia, ModelOutputExhausted } from "./nvidia";
 import type { ReserveInferenceQuota } from "./ai-admission";
@@ -22,6 +22,7 @@ import { readModelList } from "./model-output";
 
 type ModelItem = Record<string, unknown>;
 type QuestionResult = { questions: QuizQuestionV2[]; omitted: number; recoveredStructure?: boolean;
+  conflictingStems?: number;
   outputExhausted?: boolean; needsContext?: boolean; contextIds?: string[]; settled?: boolean; uncoveredTargets?: string[] };
 
 const prose = (value: unknown) => typeof value === "string" ? polishMedicalTypography(value)
@@ -104,7 +105,7 @@ function sourceCitation(source: string, evidence: unknown, start: number, end: n
 
 function normalizedQuestion(value: unknown, index: number, source: string, start: number, end: number,
   window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding,
-  visibleRefs?: ReadonlySet<string>, spans?: ReadonlyMap<string, SourceSpan>): QuizQuestionV2 | null {
+  visibleRefs?: ReadonlySet<string>, spans?: ReadonlyMap<string, SourceSpan>, alignStem = true): QuizQuestionV2 | null {
   const item = record(value);
   if (!item) return null;
   const question = prose(item.question), explanation = prose(item.explanation);
@@ -140,7 +141,7 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
   const result: QuizQuestionV2 = { id: `${start}-${end}-${index + 1}`, responseType: type,
     selectionCount: null, questionFamily: prose(item.family) || "conceptual",
     cognitiveDemand: demand, difficulty: demand === "remember" ? "foundational" :
-      demand === "analyze" ? "advanced" : "intermediate", question: alignQuestionStem(question, keys.length),
+      demand === "analyze" ? "advanced" : "intermediate", question: alignStem ? alignQuestionStem(question, keys.length) : question,
     options: texts, correctOptionIds: keys, explanation: withoutModelPageCitations(explanation),
     optionExplanations: whys.map(withoutModelPageCitations), ...citation,
     knowledgeTarget: boundTarget?.concept || (/^st-[\da-f]+$/iu.test(proposedTarget) ? undefined : proposedTarget || undefined),
@@ -171,18 +172,25 @@ function normalizedQuestion(value: unknown, index: number, source: string, start
 
 export function normalizeModelQuestions(raw: string, source: string, start: number, end: number,
   window?: SourceWindow, research: EvidenceSource[] = [], semantic?: SemanticUnderstanding,
-  visibleRefs?: ReadonlySet<string>, spans?: ReadonlyMap<string, SourceSpan>): QuestionResult {
+  visibleRefs?: ReadonlySet<string>, spans?: ReadonlyMap<string, SourceSpan>, compareKeys = false): QuestionResult {
   const { items, recoveredStructure, needsContext, contextIds } = parseQuestions(raw);
   const questions: QuizQuestionV2[] = [], seen = new Set<string>();
   let omitted = 0;
   for (const [index, item] of items.entries()) {
-    const normalized = normalizedQuestion(item, index, source, start, end, window, research, semantic, visibleRefs, spans);
+    const normalized = normalizedQuestion(item, index, source, start, end, window, research, semantic, visibleRefs, spans, !compareKeys);
     if (!normalized) { omitted++; continue; }
+    if (compareKeys) { questions.push(normalized); continue; }
     const key = `${normalized.question.toLocaleLowerCase("vi")}\n${[...normalized.options].sort().join("|")}`;
     if (seen.has(key)) continue;
     seen.add(key); questions.push(normalized);
   }
-  return { questions, omitted, recoveredStructure, ...(needsContext ? { needsContext } : {}), ...(contextIds ? { contextIds } : {}) };
+  const diagnostic = { omitted, recoveredStructure, ...(needsContext ? { needsContext } : {}), ...(contextIds ? { contextIds } : {}) };
+  if (!compareKeys) return { ...diagnostic, questions };
+  // Compare the authored task before aligning singular/plural copy to the key.
+  const selected = selectQuizDrafts(questions);
+  return { ...diagnostic, conflictingStems: selected.conflictingStems, questions: selected.questions.map((question) => ({
+    ...question, question: alignQuestionStem(question.question, question.correctOptionIds.length),
+  })) };
 }
 
 export function modelQuizPrompt(source: string, title: string, target: number, window?: SourceWindow,

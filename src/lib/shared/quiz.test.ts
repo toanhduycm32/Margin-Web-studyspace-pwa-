@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { scoreQuiz, selectCoveredQuestions, selectQuizPublication, validateQuestions, validateAuthoredClinicalDetails } from "./quiz";
-import type { MapRecord } from "./types";
+import { excludeRepeatedQuizTasks, scoreQuiz, selectCoveredQuestions, selectQuizPublication, validateQuestions, validateAuthoredClinicalDetails } from "./quiz";
+import type { MapRecord, QuizQuestionV2 } from "./types";
 
 const source = "Learning requires spaced practice and timely feedback about mistakes.";
 const question = (index: number) => ({ question: `What does this passage say about learning concept ${index}?`,
@@ -41,6 +41,25 @@ describe("source-backed quiz", () => {
     expect(selectQuizPublication([{ ...maps[0], questions: [...maps[0].questions!, otherKey] }]))
       .toEqual({ questions: [differentSource], conflictingStems: 1 });
   });
+});
+
+it("keeps different tasks and conditions while catching a repaired copy with the same sourced decision", () => {
+  const item: QuizQuestionV2 = {
+    id: "prior", question: "Hai nhóm được theo dõi. Ngoài ra, điều kiện để đo mẫu A là gì?",
+    responseType: "single_best", selectionCount: null, cognitiveDemand: "understand", difficulty: "intermediate",
+    questionFamily: "conceptual", options: ["Hiệu chuẩn.", "Giảm nhiệt", "Thay thiết bị"],
+    correctOptionIds: [0], explanation: "Đo sau hiệu chuẩn.", optionExplanations: ["Đúng quy trình.", "Sai điều kiện.", "Sai điều kiện."],
+    sourceExcerpt: "Mẫu A đo sau hiệu chuẩn.", startPage: 2, endPage: 2,
+    sourceLocations: [{ startPage: 2, endPage: 2, spanId: "p2b1", excerpt: "Mẫu A đo sau hiệu chuẩn." }],
+  };
+  const copy = { ...item, id: "copy", question: "Nhóm A và B được theo dõi. Ngoài ra, điều kiện để đo mẫu A là gì?",
+    options: ["Giảm nhiệt", "Hiệu chuẩn", "Thay thiết bị"], correctOptionIds: [1] };
+  const caseTask = { ...copy, id: "other-case", clinicalCase: "Mẫu A được giữ kín." };
+  const condition = { ...copy, id: "condition", question: "Khi dùng quy trình B, điều kiện để đo mẫu A là gì?" };
+  const otherSource = { ...copy, id: "source", sourceLocations: [{ ...item.sourceLocations![0], spanId: "p2b2" }] };
+  const otherTask = { ...copy, id: "other-task", question: "Điều kiện để đo mẫu B là gì?" };
+  expect(excludeRepeatedQuizTasks([copy, caseTask, condition, otherSource, otherTask], [item]))
+    .toEqual([caseTask, condition, otherSource, otherTask]);
 });
 
 it("checks authored clinical details while allowing an explained, source-based wrong quantity", () => {

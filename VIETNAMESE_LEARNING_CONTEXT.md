@@ -1,5 +1,26 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## What a useful Quiz question establishes — 8 December 2026
+
+The unit of coverage is a distinct relation the learner can recognize, explain, compare, or apply. Record its subject, direction, and any condition that changes the answer. A section heading, a placeholder such as “mệnh đề”, and a page number do not establish coverage. Several questions may share one source span when their decisive relations differ. Different options around the same stem, premise and learning action rarely improve coverage.
+
+A key is defensible when the question supplies its decisive premise and a reader can recover the same answer from the provided source. Retain relevant population, time, diagnostic stage, comparator, measurement and unit. For example, a higher particle count does not establish a higher concentration without the volume. A percentage and a dental index from the same survey keep their own definitions, year, and cohort. A correct choice attached to a wrong excerpt deserves a citation correction only when a permitted span actually proves it.
+
+Use one best answer for a single discriminating decision. Use multiple answers where the source supports independently assessable findings or consequences under the same conditions. A common finding may justify a question about further evidence when it cannot settle a diagnosis. Draw distractors from a plausible condition, stage, category or direction a learner could confuse. Explain what changes the answer in natural Vietnamese, retaining meaningful source notation. Foundational questions are useful for concepts later needed in an application. Clinical cases earn their place when their facts change the reasoning.
+
+Read the PDF as the authority for this study activity. Clinical references help identify distinctions, assumptions and meaningful reasoning paths. A named clinical observation or a table heading is insufficient evidence for a new conclusion without its decisive context. Keep uncertain conclusions visible. Inspect both good items that should survive and misleading counterexamples before broadening a rule. [NBME item-writing guide](https://www.nbme.org/educators/item-writing-guide) · [JCNDE item development guide](https://jcnde.ada.org/-/media/project/ada-organization/ada/jcnde/files/test_item_dev_guide.pdf)
+
+| Defect | How to recognize it | Treatment |
+| --- | --- | --- |
+| Wrong or contradictory key | The same task and options have incompatible keys, or an independent answer differs under the same conditions. | Withhold the conflicting item. Change a key only after evidence and the question agree. Preserve other valid items. |
+| Unsupported premise or conclusion | A real citation concerns a neighboring subject, metric or group. A table or figure lost the relationship that identifies the right cell or feature. | Look inside the authorized source window for the decisive passage. If the source remains insufficient, narrow the learning task or omit the claim. |
+| Ambiguous or weak construction | Several choices satisfy the same criterion, alternatives describe different kinds of decisions, or an unnecessary vignette or unusually detailed option exposes the answer. | State the discriminating criterion. Choose plausible choices at the same level. Treat length and wording cues as signals and inspect actual items before applying a rule. |
+| Defective professional inference | Suspicion becomes certainty, correlation becomes cause, or a supported relationship is extended to a different population, stage, material or dose. | Keep the decisive condition. Explain what the evidence establishes. Teach limitations as part of the answer when relevant. |
+| Vietnamese or rendering defect | Text repeats, changes technical terms, mangles a unit or shows broken accents. | Compare authored, saved and displayed text. Apply spelling corrections only where the intended word is clear; preserve the original source excerpt. |
+| Weak bank coverage | Rewording tests the same relationship, one important lesson contributes no usable items, or explanations merely restate choices. | Compare questions and targets by required reasoning. Record gaps. Add a distinct question where a useful relation is supported. |
+
+Valid signals have exceptions. Preserve an essential anatomy question when simple recognition is the learning goal. Preserve a longer choice when its clinically meaningful condition is required and the other choices use the same structure. Preserve meaningful original notation and excerpts even if surrounding prose is Vietnamese.
+
 ## Professional intelligence direction — 6 December 2026
 
 Build from the source-first Nemotron baseline at `b3850d3`. Both learning actions retain the lesson-local request that combines compact understanding and authoring. The local candidate allocates `high` reasoning on the first Summary or Quiz request for sections with a clinical distinction, multistep mechanism or conditional comparison. Routine extraction, citation addressing, scoring, assembly and Drive writes remain deterministic. Descriptive windows use `none`. The December 5 baseline's recovery-only condition remains a description of its tested revision.

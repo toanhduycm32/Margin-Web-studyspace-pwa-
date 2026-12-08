@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import { alignQuestionStem, generateModelQuestions, generateModelSummary, modelQuizPrompt, normalizeModelQuestions, normalizeModelSummary } from "./model-centric-generation";
 import { callNvidia, ModelOutputExhausted } from "./nvidia";
 import { semanticTargetId } from "./semantic-understanding";
+import { selectQuizPublication } from "../shared/quiz";
+import type { MapRecord } from "../shared/types";
 
 vi.mock("./nvidia", async (importOriginal) => ({ ...await importOriginal<typeof import("./nvidia")>(), callNvidia: vi.fn() }));
 
@@ -20,6 +22,22 @@ const item = (evidence: string, question: string) => ({ question, evidence, expl
     { text: "Tủy phủ ngoài thân răng", correct: false, why: "Tủy nằm sâu trong răng." },
     { text: "Ngà nằm ngoài men", correct: false, why: "Ngà nằm dưới men." },
     { text: "Men bao quanh khoang tủy", correct: false, why: "Ngà bao quanh khoang tủy." }] });
+
+it("withholds a conflicting task from one model reply while retaining a distinct sibling", () => {
+  const first = item("E2", "Mô nào phủ ngoài thân răng?");
+  const conflict = { ...first,
+    options: first.options.map((option, index) => ({ ...option, correct: index === 2 })).reverse() };
+  const sibling = { ...item("E3", "Ngà bao quanh cấu trúc nào?"), options: [
+    { text: "Khoang tủy", correct: true, why: "Ngà bao quanh khoang tủy." },
+    { text: "Men răng", correct: false, why: "Men răng ở phía ngoài ngà." },
+    { text: "Thân răng", correct: false, why: "Đoạn nguồn chỉ khoang tủy." },
+  ] };
+  const raw = JSON.stringify({ questions: [first, conflict, sibling] });
+  const draft = normalizeModelQuestions(raw, source, 1, 1, undefined, [], undefined, undefined, undefined, true);
+  const result = selectQuizPublication([{ chunkIndex: 0, questions: draft.questions }] as MapRecord[]);
+  expect(draft.conflictingStems).toBe(1);
+  expect(result.questions.map((question) => question.question)).toEqual([sibling.question]);
+});
 
 it("uses the interpreted semantic map in place of duplicate lexical excerpts", () => {
   const lexical = { schema: 1 as const, clinicalOpportunity: false, cues: [{

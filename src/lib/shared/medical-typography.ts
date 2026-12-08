@@ -5,6 +5,7 @@ export function repairVietnameseWordMixups(value: string): string {
   return value.normalize("NFC")
     .replace(/(?<![\p{L}])vô[ \t]+inorganic(?![\p{L}])/giu, (match) => matchCase(match, "vô cơ"))
     .replace(/(?<![\p{L}])hữu[ \t]+organic(?![\p{L}])/giu, (match) => matchCase(match, "hữu cơ"))
+    .replace(/(?<![\p{L}])thám chám(?![\p{L}])/giu, (match) => matchCase(match, "thám châm"))
     .replace(/(?<![\p{L}])tai[ \t]+unfall(?![\p{L}])/giu, (match) => matchCase(match, "tai nạn"))
     .replace(/(^|[.!?]\s+)(Ngreso)(?=[ \t]+(?:nêu|ghi|giải thích|định nghĩa|xác định|phân tách|xác nhận)(?![\p{L}]))/giu,
       (_match, before: string, word: string) => before + matchCase(word, "nguồn"));

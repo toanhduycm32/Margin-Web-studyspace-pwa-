@@ -235,24 +235,65 @@ export function selectUsefulQuestions(maps: MapRecord[]): QuizQuestion[] {
     })).sort((a, b) => a.startPage - b.startPage);
 }
 
-export function selectQuizPublication(maps: MapRecord[]) {
-  const ordered = [...maps].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((map) => map.questions || []);
-  const groups = new Map<string, { question: QuizQuestion; answer: string; conflict: boolean }>();
-  for (const question of ordered) {
-    const clinicalCase = "clinicalCase" in question ? question.clinicalCase || "" : "";
-    const primary = "sourceLocations" in question ? question.sourceLocations?.filter((item) => item.role !== "related") : undefined;
-    const anchors = primary?.length ? [...new Set(primary.map((item) => item.spanId || normalized(item.excerpt)))].sort()
-      : [normalized(question.sourceExcerpt)];
-    const key = JSON.stringify([normalized(question.question), normalized(clinicalCase), responseType(question),
-      question.startPage, question.endPage, anchors]);
+function publicationSource(question: QuizQuestion) {
+  const primary = "sourceLocations" in question ? question.sourceLocations?.filter((item) => item.role !== "related") : undefined;
+  const anchors = primary?.length ? [...new Set(primary.map((item) => item.spanId || normalized(item.excerpt)))].sort()
+    : [normalized(question.sourceExcerpt)];
+  return [question.startPage, question.endPage, anchors];
+}
+
+function groupQuizQuestions<T extends QuizQuestion>(questions: T[], identify: (question: T) => string) {
+  const groups = new Map<string, { question: T; answer: string; conflict: boolean }>();
+  for (const question of questions) {
+    const key = identify(question);
     const answer = JSON.stringify(correctOptionIds(question).map((index) => normalized(question.options[index])).sort());
     const existing = groups.get(key);
     if (!existing) groups.set(key, { question, answer, conflict: false });
     else if (existing.answer !== answer) existing.conflict = true;
   }
   const selected = [...groups.values()];
-  return { questions: selected.filter((item) => !item.conflict).map((item) => item.question).sort((a, b) => a.startPage - b.startPage),
+  return { questions: selected.filter((item) => !item.conflict).map((item) => item.question),
     conflictingStems: selected.filter((item) => item.conflict).length };
+}
+
+export function selectQuizDrafts(questions: QuizQuestionV2[]) {
+  return groupQuizQuestions(questions, (question) => JSON.stringify([questionTask(question), ...publicationSource(question)]));
+}
+
+export function excludeRepeatedQuizTasks(questions: QuizQuestionV2[], accepted: QuizQuestion[]) {
+  const identity = (question: QuizQuestionV2) => {
+    const stem = normalized(question.question.normalize("NFC"));
+    // A second, explicit question can be identical while its introductory
+    // sentence varies. Keep causal and conditional lead-ins in the task.
+    const secondary = stem.split(/\.\s+(?:ngoài ra|mặt khác),\s+/u).at(-1);
+    return JSON.stringify([secondary, normalized(question.clinicalCase || ""),
+      question.correctOptionIds.map((index) => normalized(question.options[index].normalize("NFC")).replace(/[.!?]+$/u, "")).sort()]);
+  };
+  const anchors = (question: QuizQuestionV2) => (question.sourceLocations || [])
+    .flatMap(({ role, spanId }) => role !== "related" && spanId ? [spanId] : []);
+  const seen = new Map<string, Set<string>>();
+  const record = (question: QuizQuestionV2) => {
+    const key = identity(question);
+    const prior = seen.get(key) || new Set<string>();
+    for (const anchor of anchors(question)) prior.add(anchor);
+    seen.set(key, prior);
+  };
+  for (const prior of accepted) if ("correctOptionIds" in prior) record(prior);
+  return questions.filter((question) => {
+    const prior = seen.get(identity(question));
+    if (prior && anchors(question).some((anchor) => prior.has(anchor))) return false;
+    record(question);
+    return true;
+  });
+}
+
+export function selectQuizPublication(maps: MapRecord[]) {
+  const ordered = [...maps].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((map) => map.questions || []);
+  const result = groupQuizQuestions(ordered, (question) => {
+    const clinicalCase = "clinicalCase" in question ? question.clinicalCase || "" : "";
+    return JSON.stringify([normalized(question.question), normalized(clinicalCase), responseType(question), ...publicationSource(question)]);
+  });
+  return { ...result, questions: result.questions.sort((a, b) => a.startPage - b.startPage) };
 }
 
 export function normalizedAnswers(questions: QuizQuestion[], answers: unknown): number[][] {
