@@ -1,8 +1,18 @@
 # Architecture and operating limits
 
-## Quiz V4 local candidate — 8 December 2026
+## Quiz V5 local candidate — 9 December 2026
 
-A fresh Quiz uses the pinned `nemotron-professional-v4` plan. New Summary operations still use `nemotron-professional-v3`. Previously opened operations continue under the version stored in Drive. See the [Margin Atlas](ATLAS.md) and [current status](STATUS.md) for verification.
+A fresh Quiz pins `nemotron-professional-v5`. The reader groups the owned PDF text by lesson, heading and a smaller source budget. It can attach a contiguous neighboring page as supporting context. Larger documents fall back to standard windows if the smaller groups exceed the existing segment limit. Summary remains at V3; a resumed operation uses its original saved plan and window policy.
+
+V5 authors explicit learning relations and questions in one request per window. An independent solve sees permuted choices and literal indexed PDF text. A second review sees the explanations, the marked key and the verified citations. A repair can change a rationale or rewrite one affected question under the same objective. The changed item goes through independent solving and final review once more. Accepted siblings need no new inference. The Reader runs independent windows through its existing bounded pool.
+
+All calls use the existing NVIDIA account admission, cooldown and per-subject Drive checkpoint store. Each chunk request can introduce one inference. A V5 window needs three stages when all usable drafts pass and up to five when repairs are rechecked. A draft that omits its evidence field may use the provisional span of its uniquely identified, validated target. The independent solve still establishes the exact decisive source and the complete answer set. A failed witness, incompatible key or missing verdict prevents publication of that item. Finalization checks review metadata before saving the bank. Coverage notes record unassessed objectives, withheld items and failed windows. Models choose content and meaning. Deterministic code owns scope, stage transitions, indices, scoring and storage.
+
+Logs record the stage, timing, format counts, chosen context and disposition without printing PDF text or items. The stage and recovery regression runs through the same signed-map and finalization entry points as Reader. See the [quality decisions](AI_QUALITY_DECISIONS.md) and [current status](STATUS.md) for the observed local evidence.
+
+## Previous Quiz V4 candidate — 8 December 2026
+
+Operations opened under `nemotron-professional-v4` keep this path.
 
 Quiz V4 authors learning targets and questions together. A second inference solves each usable batch from permuted choices and the same readable PDF window. Its inputs contain the question, choices and PDF. The route uses the existing one-new-call-per-request rule. A continuation replays the saved draft and admits review under the same account, operation, reference window and quota. A key disagreement or unverified quote withholds that question. Matching witnesses can replace a citation, including an exact unique quote in a sibling span of the same indexed block. Source access stays within the authorized window.
 
@@ -141,7 +151,7 @@ The browser gets a short-lived Google access token only when opening Google Pick
 
 ## Storage
 
-Learning JSON records remain bounded at 3.5 MB UTF-8, finalization requests at 4 MB and new questions at 10 KB. There are at most 80 transport segments. Quiz V4 uses a source-size capacity hint and accepts useful reviewed items within transport limits. A chunk request accepts up to 220 KB. Drive remains the storage service.
+Learning JSON records remain bounded at 3.5 MB UTF-8, finalization requests at 4 MB and new questions at 10 KB. There are at most 160 transport segments. Quiz authors receive a source-size capacity hint, and publication accepts reviewed items within transport limits. A chunk request accepts up to 220 KB. Drive remains the storage service.
 
 Each HTTP request completes at most one new model response, saves a private signed checkpoint, then yields at the next inference boundary. The next request replays exactly matching responses before continuing. A completed model response is never an accepted resource by itself. A provider or quota error during review preserves the draft instead of triggering another draft. One structural retry and one selective semantic repair bound the section quiz path; summary drafting has at most one rewrite. Exhausted content failure stops the operation and preserves the current artifact. No automatic model fallback is enabled.
 
@@ -169,7 +179,7 @@ The summary path uses PDF grounding. Quiz generation selects topic-level clinica
 
 The full set of pages is *visited*, but coverage of meaning is limited by PDF text extraction and AI quality. Scans without a text layer, images, diagrams, unusual fonts, and PDF structure may not be understood. Pages with little extractable text are flagged. There is no OCR. The server checks page-range metadata supplied by the client, but does not independently extract the PDF text a second time. Heading detection can miss or misclassify structure. Source excerpts and model audits are useful checks, not proof of semantic accuracy; educational content still needs human review. A finite quiz may sample only some sections, and the UI reports that gap.
 
-To bound cost and memory, the app accepts downloadable PDFs up to 250 MB and 5,000 pages. It rejects a document that would need more than 80 text chunks or one page whose extracted text exceeds the chunk limit. Segment maps are kept in Drive for interrupted work and removed after complete publication. Google and NVIDIA limits, network errors, and browser memory can still interrupt large documents; the UI may save a clearly labeled partial resource while the prior complete version stays available.
+To bound cost and memory, the app accepts downloadable PDFs up to 250 MB and 5,000 pages. It rejects a document that would need more than 160 text chunks or one page whose extracted text exceeds the chunk limit. Segment maps are kept in Drive for interrupted work and removed after complete publication. Google and NVIDIA limits, network errors, and browser memory can still interrupt large documents. The UI may save a clearly labeled partial resource while the prior complete version stays available.
 
 Each non-cached model call reserves one usage record in the requesting user's Drive before inference. The default is 200 calls per user per UTC day, configurable up to 1,000. The default in-flight cap is five per account and five per process. Configuration permits up to six per account and sixteen per process. The browser supports cancellation, bounded retries and lower concurrency after throttling. Logs identify account by hash and report operation, part, category and timing. The NVIDIA key remains server-side. Quota observations rely on Drive consistency and in-process coordination. See [MULTI_USER_ARCHITECTURE.md](MULTI_USER_ARCHITECTURE.md).
 

@@ -1,6 +1,6 @@
 import type { DocumentSection, QuizQuestion, SummaryStudyBlock } from "../shared/types";
 import { VIETNAMESE_STANDARD, relevantKnowledgeRules } from "../shared/education";
-import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, type NemotronLearningPlan } from "../shared/limits";
+import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, type NemotronLearningPlan } from "../shared/limits";
 import { polishMedicalTypography } from "../shared/medical-typography";
 import { correctOptionIds, excludeRepeatedQuizTasks } from "../shared/quiz";
 import { classifyStudyDomain } from "../shared/study-rules";
@@ -18,7 +18,7 @@ import { quizQualityContext } from "./quiz-quality-context";
 import { parseSemantic, type SemanticTarget, type SemanticUnderstanding } from "./semantic-understanding";
 import { normalizeSummaryWork } from "./summary-work";
 
-type LearningWindow = {
+export type LearningWindow = {
   kind: "quiz" | "summary";
   window: SourceWindow;
   section: DocumentSection;
@@ -69,11 +69,12 @@ function readerProse(value: unknown, spans: ReturnType<typeof sourceCatalog>["sp
     (original, list: string) => [...list.matchAll(/\d+/gu)].every(([page]) => citedPages.has(Number(page))) ? "" : original);
 }
 
-function parseNemotronWindow(raw: string, input: LearningWindow, evidence: EvidenceSource[],
+export function parseNemotronWindow(raw: string, input: LearningWindow, evidence: EvidenceSource[],
   catalog: ReturnType<typeof sourceCatalog>, exhausted: boolean, executionPlan: NemotronLearningPlan) {
   const { kind, section, window } = input;
   const professional = executionPlan !== NEMOTRON_LEARNING_PLAN;
-  const qualityQuiz = executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN && kind === "quiz";
+  const repairQuiz = executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN && kind === "quiz";
+  const qualityQuiz = repairQuiz || executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN && kind === "quiz";
   const source = window.text;
   const startPage = window.coreStartPage, endPage = window.coreEndPage;
   const scope = { startPage, endPage, section, text: window.coreText };
@@ -117,7 +118,12 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
   const referenceKey = kind === "summary" ? "sources" : "evidence";
   const items = list.items.map((item) => {
     const row = object(item);
-    const references = expand(row[referenceKey]);
+    const requestedSpan = typeof row.target === "string" ? row.target.trim() : undefined;
+    const target = qualityQuiz && requestedSpan ? targetsByRef.get(requestedSpan) : undefined;
+    // V5 can send a draft with a validated learning target but omit its own
+    // reference. The independent solve still has to establish its proof.
+    const provisional = repairQuiz && row.evidence === undefined ? target?.spanId : undefined;
+    const references = expand(provisional ?? row[referenceKey]);
     if (!professional) return { ...row, [referenceKey]: references };
     const citedPages = new Set(references.flatMap((ref) => {
       const page = typeof ref === "string" ? catalog.spans.get(ref)?.page : undefined;
@@ -125,11 +131,10 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
     }));
     const clean = (text: unknown) => readerProse(text, catalog.spans, citedPages);
     if (kind === "summary") return { ...row, heading: clean(row.heading), text: clean(row.text), sources: references };
-    const requestedSpan = typeof row.target === "string" ? row.target.trim() : undefined;
-    const target = qualityQuiz && requestedSpan ? targetsByRef.get(requestedSpan) : undefined;
     const targetId = target && references.includes(target.spanId) ? target.id :
       requestedSpan && references.includes(requestedSpan) ? targetsBySpan.get(requestedSpan) : undefined;
-    return { ...row, question: clean(row.question), explanation: clean(row.explanation), case: clean(row.case),
+    return { ...row, question: clean(row.question), explanation: clean(row.explanation),
+      case: clean(repairQuiz ? row.case ?? row.clinicalCase : row.case),
       target: targetId, evidence: references, options: Array.isArray(row.options) ? row.options.map((value) => {
         const option = object(value);
         return { ...option, text: clean(option.text), why: clean(option.why) };
@@ -144,7 +149,7 @@ function parseNemotronWindow(raw: string, input: LearningWindow, evidence: Evide
     return { understanding, questions: [], blocks: output.blocks, omitted: output.omitted, recovered, conflictingStems: 0 };
   }
   const output = normalizeModelQuestions(groundedOutput, source, startPage, endPage, window, evidence, understanding, undefined,
-    catalog.spans, executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN);
+    catalog.spans, qualityQuiz);
   return { understanding, questions: output.questions, blocks: [], omitted: output.omitted, recovered,
     conflictingStems: output.conflictingStems ?? 0 };
 }

@@ -4,7 +4,7 @@ import { beginGeneration, publishedGeneration } from "@/lib/server/store";
 import { cleanupPublishedOperations } from "@/lib/server/temporary-cleanup";
 import { AppError } from "@/lib/server/errors";
 import type { GenerationIntent, GenerationOperation } from "@/lib/shared/types";
-import { NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN } from "@/lib/shared/limits";
+import { NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "@/lib/shared/limits";
 
 export const runtime = "nodejs";
 export async function POST(request: Request) {
@@ -22,7 +22,7 @@ export async function POST(request: Request) {
     }
     // Requests from an older browser must finish with that browser's wire format.
     const fresh = intent === "fresh";
-    const freshPlan = input.kind === "quiz" ? NEMOTRON_QUIZ_QUALITY_PLAN : NEMOTRON_COMPACT_PLAN;
+    const freshPlan = input.kind === "quiz" ? NEMOTRON_QUIZ_REPAIR_PLAN : NEMOTRON_COMPACT_PLAN;
     const operation = await beginGeneration(session.sub, session.accessToken, input, !fresh,
       fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined);
     if (fresh && operation.executionPlan !== freshPlan)

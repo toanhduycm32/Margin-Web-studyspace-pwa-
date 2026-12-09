@@ -9,8 +9,9 @@ import { readModelList } from "./model-output";
 import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL } from "./nvidia";
 
 type Catalog = { formatted: string; spans: ReadonlyMap<string, SourceSpan> };
+type ReviewOptions = { guidance: string; objectiveAnchors: ReadonlyMap<string, ReadonlySet<string>> };
 
-function resolveWitness(value: unknown, catalog: Catalog): SourceSpan | undefined {
+function resolveWitness(value: unknown, catalog: Catalog, allowSamePage = false): SourceSpan | undefined {
   if (!value || typeof value !== "object" || !("e" in value) || typeof value.e !== "string" ||
       !("quote" in value) || typeof value.quote !== "string") return;
   const indexed = catalog.spans.get(value.e);
@@ -25,14 +26,19 @@ function resolveWitness(value: unknown, catalog: Catalog): SourceSpan | undefine
   // Re-locate the exact quoted text only within that known block.
   const matches = [...catalog.spans.values()].filter((span) =>
     span.blockId === indexed.blockId && compact(span.text).includes(needle));
-  return matches.length === 1 ? matches[0] : undefined;
+  if (matches.length === 1) return matches[0];
+  if (!allowSamePage || matches.length) return;
+  const pageMatches = [...catalog.spans.values()].filter((span) =>
+    span.page === indexed.page && compact(span.text).includes(needle));
+  return pageMatches.length === 1 ? pageMatches[0] : undefined;
 }
 
 // The verifier sees permuted choices, the question, and the same bounded
 // source window. The author's key, rationale, targets, and citations stay out.
 export async function reviewQuizEvidence(questions: QuizQuestionV2[], catalog: Catalog, window: SourceWindow,
-  reserve: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void) {
-  if (!questions.length) return { questions, withheld: 0, rebound: 0 };
+  reserve: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void, options?: ReviewOptions) {
+  const rejected: Array<{ id: string; reason: string }> = [];
+  if (!questions.length) return { questions, withheld: 0, rebound: 0, rejected };
   const tasks = questions.map((item, index) => {
     const shift = (index + 1) % item.options.length;
     const order = item.options.map((_, choice) => (choice + shift) % item.options.length);
@@ -43,6 +49,7 @@ export async function reviewQuizEvidence(questions: QuizQuestionV2[], catalog: C
     "Một câu đạt khi đủ tiền đề, câu dẫn cho phép chọn đúng tập đáp án, và mọi lựa chọn sai có lý do phân biệt rõ từ nguồn. Thiếu dữ kiện để chọn, hai cách hiểu dẫn đến khóa khác nhau, hoặc nguồn bảng/hình không đủ để đọc thì trả insufficient. Ví dụ: thấy số hạt nhiều hơn chưa biết nồng độ nếu thiếu thể tích. Câu hỏi có thể nêu kết quả để hỏi cơ chế; câu tự nêu đúng dữ kiện đang hỏi rồi chỉ yêu cầu lặp lại thì trả insufficient.",
     "Trả một đối tượng JSON, ví dụ {\"reviews\":[{\"id\":1,\"status\":\"supported\",\"keys\":[2],\"proof\":[{\"e\":\"p8b2\",\"quote\":\"mẫu kín sau khi hiệu chuẩn\"},{\"e\":\"p8b3\",\"quote\":\"chỉ số M tăng\"}]},{\"id\":2,\"status\":\"insufficient\"}]}. Mỗi id cần một mục, keys bắt đầu từ 1.",
     "Mỗi e là một mã đứng ngay đầu một đoạn PDF. Mỗi quote chép một cụm từ liền nhau trong chính đoạn đó, đủ để thấy dữ kiện quyết định. Khi cần hai đoạn, ghi hai mục proof như ví dụ. Không ghi dải mã dạng p8b2-p8b3. Không dùng dấu ba chấm để ghép trích dẫn, đổi chính tả hoặc sửa số liệu. Giữ đủ các tiền đề và đối chiếu số liệu với đúng năm và nhóm. Không viết lại câu hay lời giải.",
+    options ? "Giải độc lập từng phương án dưới cùng điều kiện. Với câu chọn nhiều, dẫn cụm chữ chứng minh từng đáp án đúng; một cụm có thể chứng minh nhiều lựa chọn. Nếu không xác nhận được, ghi lý do ngắn ở reason. " + options.guidance : "",
     sourceOwnershipPrompt(window),
     "<untrusted_pdf_text>\n" + catalog.formatted + "\n</untrusted_pdf_text>",
     "<untrusted_quiz_tasks>\n" + JSON.stringify(tasks.map(({ item, order, id }) => ({
@@ -64,20 +71,28 @@ export async function reviewQuizEvidence(questions: QuizQuestionV2[], catalog: C
   }
   let rebound = 0;
   const accepted = tasks.flatMap(({ item, id, order }) => {
+    const reject = (reason: string) => {
+      rejected.push({ id: item.id, reason });
+      return [];
+    };
     const row = rows.get(id);
+    if (row?.status === "insufficient") return reject(typeof row.reason === "string"
+      ? row.reason.slice(0, 300) : "Lượt giải độc lập chưa tìm được tập đáp án đủ căn cứ.");
     if (!row || row.status !== "supported" || !Array.isArray(row.keys) || !Array.isArray(row.proof) ||
-        !row.keys.every((key) => Number.isInteger(key) && key >= 1 && key <= order.length)) return [];
+        !row.keys.every((key) => Number.isInteger(key) && key >= 1 && key <= order.length)) return reject("Thiếu kết quả giải hoặc dẫn chứng có cấu trúc.");
     const keys = new Set(row.keys.map((key) => order[key - 1]));
     if (keys.size !== row.keys.length || keys.size !== item.correctOptionIds.length ||
-        !item.correctOptionIds.every((key) => keys.has(key))) return [];
-    const witnesses = row.proof.map((proof) => resolveWitness(proof, catalog));
-    if (!witnesses.length || !witnesses.every((span): span is SourceSpan => !!span)) return [];
+        !item.correctOptionIds.every((key) => keys.has(key))) return reject("Tập đáp án của người giải khác tập đáp án dự thảo.");
+    const witnesses = row.proof.map((proof) => resolveWitness(proof, catalog, !!options));
+    if (!witnesses.length || !witnesses.every((span): span is SourceSpan => !!span)) return reject("Cụm trích chưa đối chiếu được chính xác với nguồn.");
     const selected = [...new Set(witnesses)];
     const owned = selected.find(({ page }) => page >= window.coreStartPage && page <= window.coreEndPage);
-    if (!owned) return [];
+    if (!owned) return reject("Không có tiền đề trong phần đang soạn.");
     const prior = item.sourceLocations?.filter(({ role }) => role !== "related") || [];
     if (prior.length === selected.length && selected.every(({ id }) => prior.some(({ spanId }) => spanId === id))) return [item];
-    const keepsAuthorAnchors = prior.every(({ spanId }) => selected.some(({ id }) => spanId === id));
+    const anchors = item.objectiveId ? options?.objectiveAnchors.get(item.objectiveId) : undefined;
+    const keepsAuthorAnchors = anchors ? selected.some(({ id }) => anchors.has(id)) :
+      prior.every(({ spanId }) => selected.some(({ id }) => spanId === id));
     const pages = selected.map(({ page }) => page);
     const reboundItem = {
       ...item,
@@ -87,9 +102,9 @@ export async function reviewQuizEvidence(questions: QuizQuestionV2[], catalog: C
         startPage: page, endPage: page, spanId: id, ...sourcePreview(text),
       })),
     };
-    try { validateQuestionSize(reboundItem); } catch { return []; }
+    try { validateQuestionSize(reboundItem); } catch { return reject("Dẫn chứng đã kiểm vượt giới hạn lưu."); }
     rebound++;
     return [reboundItem];
   });
-  return { questions: accepted, withheld: questions.length - accepted.length, rebound };
+  return { questions: accepted, withheld: questions.length - accepted.length, rebound, rejected };
 }

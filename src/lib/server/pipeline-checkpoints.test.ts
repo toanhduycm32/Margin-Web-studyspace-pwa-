@@ -4,7 +4,7 @@ import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
 import { verifyMap } from "./crypto";
 import type { QuizQuestionV2, SignedMap } from "../shared/types";
 import { GenerationContinuation, type CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { NEMOTRON_MODEL } from "./nvidia";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
@@ -12,6 +12,7 @@ import { sourceCatalog } from "../shared/source-catalog";
 import { sourceWindow } from "../shared/source-context";
 import { scoreQuiz } from "../shared/quiz";
 import { reviewQuizEvidence } from "./quiz-evidence-review";
+import { quizAssessmentSkills } from "./quiz-assessment-skills";
 
 const checkpointValues = vi.hoisted(() => new Map<string, CheckpointValue>());
 const semanticRecords = vi.hoisted(() => new Map<string, { value: unknown; properties: Record<string, string> }>());
@@ -207,6 +208,116 @@ it("blinds Quiz V4 evidence review, keeps distinct targets, and resumes verified
   expect(repair).toContain('"relation":"Chỉ đo mẫu B khi đã hiệu chuẩn"');
   await finalize(principal, { ...input, maps: [resumed] });
   expect(vi.mocked(saveArtifact).mock.calls[0][1]).toMatchObject({ completion: "complete", coveredThroughPage: 1 });
+});
+
+it("continues Quiz V5 through item repair and publishes only independently checked items", async () => {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Bệnh lý tủy", source: "heading" as const, startPage: 1, endPage: 1 };
+  const first = "Tủy răng tham gia tạo ngà và cung cấp dinh dưỡng cho ngà.";
+  const second = "Viêm tủy không hồi phục có thể gây đau tự phát. Thử lạnh khảo sát đáp ứng cảm giác.";
+  const text = "Page 1\n" + first + "\n\n" + second;
+  const input: ChunkInput = { operationId: "00000000-0000-4000-8000-000000000081", documentId: "nemotron-quiz-v5-pdf",
+    sourceMd5: "a".repeat(32), kind: "quiz", section, startPage: 1, endPage: 1, text,
+    chunkIndex: 0, chunkCount: 1, pageCount: 1, requestedCount: 0, emptyPages: [],
+    assessmentWorkVersion: ASSESSMENT_WORK_VERSION };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind: input.kind,
+    id: input.operationId, sourceMd5: input.sourceMd5, documentId: input.documentId,
+    startedAt: "2026-12-09T01:00:00.000Z", understandingFormat: "source-spans-v1", executionPlan: NEMOTRON_QUIZ_REPAIR_PLAN });
+  const catalog = sourceCatalog(text, { startPage: 1, endPage: 1 });
+  const firstId = [...catalog.spans.values()].find(({ text }) => text.includes(first))!.id;
+  const coldId = [...catalog.spans.values()].find(({ text }) => text.includes("Thử lạnh khảo sát"))!.id;
+  const sampleOption = (text: string, correct = false) => ({ text, correct, why: "Lý do riêng của người soạn." });
+  const multi = { question: "Chọn tất cả chức năng được nêu của tủy răng.", explanation: "Hai chức năng là tạo ngà và nuôi dưỡng ngà.",
+    options: [sampleOption("Tạo ngà", true), sampleOption("Cung cấp dinh dưỡng cho ngà", true), sampleOption("Tạo men")],
+    target: "t9", evidence: [firstId], format: "select_all", category: "theory", demand: "remember" };
+  const cold = { question: "Thử lạnh khảo sát thông tin gì?", explanation: "Thử lạnh đo lưu lượng máu.",
+    options: [sampleOption("Đáp ứng cảm giác", true), sampleOption("Lưu lượng máu"), sampleOption("Độ dày ngà")],
+    clinicalCase: "Một người bệnh có đáp ứng khi thử lạnh.",
+    target: "t2", topic: "Thử cảm giác tủy", format: "single_best", category: "theory", demand: "understand" };
+  const unsupported = { ...cold, question: "Thử lạnh đo lưu lượng máu theo đơn vị nào?" };
+  const firstProof = { e: firstId, quote: "tham gia tạo ngà và cung cấp dinh dưỡng cho ngà" };
+  const coldProof = { e: coldId, quote: "Thử lạnh khảo sát đáp ứng cảm giác" };
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({
+    targets: [{ ref: "t1", k: first, e: firstId }, { ref: "t2", k: "Thử lạnh khảo sát đáp ứng cảm giác.", e: coldId }],
+    questions: [multi, cold, unsupported],
+  })).mockResolvedValueOnce(modelReply({ reviews: [
+    { id: 1, status: "supported", keys: [3, 1], proof: [firstProof] },
+    { id: 2, status: "supported", keys: [2], proof: [coldProof] },
+    { id: 3, status: "insufficient", reason: "Không có phép đo lưu lượng." },
+  ] })).mockResolvedValueOnce(modelReply({ verdicts: [
+    { id: "1-1-1", status: "accept" },
+    { id: "1-1-2", status: "repair", patch: { target: "t1", explanation: "Thử lạnh khảo sát đáp ứng cảm giác.",
+      options: [{ ...cold.options[0], why: "Đây là đáp ứng cảm giác." },
+        { ...cold.options[1], why: "Câu hỏi xét cảm giác tủy." },
+        { ...cold.options[2], why: "Thử lạnh không định lượng ngà." }] } },
+    { id: "1-1-3", status: "accept" },
+  ] })).mockResolvedValueOnce(modelReply({ reviews: [{ id: 1, status: "supported", keys: [3], proof: [coldProof] }] }))
+    .mockResolvedValueOnce(modelReply({ verdicts: [{ id: "1-1-2", status: "accept" }] }));
+  vi.stubGlobal("fetch", fetch);
+  for (let call = 1; call <= 4; call++) {
+    await expect(processChunk(principal, input)).rejects.toBeInstanceOf(GenerationContinuation);
+    expect(fetch).toHaveBeenCalledTimes(call);
+    expect(saveMap).not.toHaveBeenCalled();
+  }
+  const saved = await processChunk(principal, input);
+  if ("pending" in saved) throw new Error("Expected signed Quiz V5 map");
+  const questions = saved.map.questions!;
+  expect(questions).toMatchObject([
+    { id: "1-1-1", verificationStatus: "verified", correctOptionIds: [0, 1], responseType: "select_all", objectiveId: undefined },
+    { id: "1-1-2", verificationStatus: "repaired", correctOptionIds: [0], explanation: "Thử lạnh khảo sát đáp ứng cảm giác.",
+      assessmentCategory: "clinical", clinicalCase: cold.clinicalCase,
+      knowledgeTarget: "Thử lạnh khảo sát đáp ứng cảm giác.", optionExplanations: [
+        "Đây là đáp ứng cảm giác.", "Câu hỏi xét cảm giác tủy.", "Thử lạnh không định lượng ngà.",
+      ] },
+  ]);
+  expect(saved.map.segmentStatus).toBeUndefined();
+  expect(scoreQuiz(questions, [[1, 0], [0]])).toBe(2);
+  expect(scoreQuiz(questions, [[0], [0]])).toBe(1);
+  const prompt = (index: number) => JSON.parse(fetch.mock.calls[index][1].body).messages[1].content;
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "high", max_tokens: 22_000 });
+  expect(prompt(0)).toContain("tưới máu");
+  expect(prompt(0)).toContain('"format":"select_all"');
+  expect(prompt(0)).toContain('"category":"clinical"');
+  expect(prompt(1)).not.toContain(cold.explanation);
+  expect(prompt(3)).toContain(cold.question);
+  expect(prompt(3)).not.toContain(multi.question);
+  expect(prompt(4)).not.toContain(unsupported.question);
+  await expect(processChunk(principal, input)).resolves.toEqual(saved);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  await finalize(principal, { ...input, maps: [saved] });
+  expect(vi.mocked(saveArtifact).mock.calls[0][1]).toMatchObject({ completion: "complete", payload: { questions } });
+});
+
+it("keeps an etiologic mention of electrical testing out of clinical reasoning routing", () => {
+  const source = "Page 1\nGiải phẫu tủy răng có mạch máu và sợi Aδ có myelin.\n\n" +
+    "Yếu tố vật lý của viêm tủy có thể là thử điện với cường độ quá lớn.";
+  const skills = quizAssessmentSkills(source);
+  expect(skills.clinical).toBe(false);
+  expect(skills.ids).toEqual(["grounded-assessment-v1", "pulp-structure-function-v1"]);
+});
+
+it("reanchors one exact same-page witness for V5 and withholds an ambiguous witness", async () => {
+  mockDriveMaps();
+  const source = (third: string) => sourceWindow(
+    "Page 1\nChỉ số B được kiểm tra đầu tiên.\n\nChỉ số M tăng sau hiệu chuẩn.\n\n" + third, 1, 1);
+  const item: QuizQuestionV2 = { id: "same-page", question: "Chỉ số nào tăng sau hiệu chuẩn?",
+    explanation: "Chỉ số M tăng sau hiệu chuẩn.", options: ["M", "N", "P"], correctOptionIds: [0], responseType: "single_best",
+    selectionCount: null, cognitiveDemand: "understand", difficulty: "intermediate", questionFamily: "conceptual",
+    optionExplanations: ["Tăng sau hiệu chuẩn", "Không khớp quan hệ", "Không khớp quan hệ"],
+    sourceExcerpt: "Chỉ số M tăng sau hiệu chuẩn.", startPage: 1, endPage: 1 };
+  const fetch = vi.fn().mockImplementation(async () =>
+    modelReply({ reviews: [{ id: 1, status: "supported", keys: [3], proof: [{ e: "p1b1", quote: "Chỉ số M tăng sau hiệu chuẩn" }] }] }));
+  vi.stubGlobal("fetch", fetch);
+  const reserve = async () => {};
+  const options = { guidance: "Giữ đúng chỉ số và điều kiện.", objectiveAnchors: new Map() };
+  const unique = source("Chỉ số N giảm sau hiệu chuẩn.");
+  const ambiguous = source("Chỉ số M tăng sau hiệu chuẩn lần thứ hai.");
+  const catalog = (window: typeof unique) => sourceCatalog(window.text, { startPage: 1, endPage: 1 });
+  await expect(reviewQuizEvidence([item], catalog(unique), unique, reserve)).resolves.toMatchObject({ withheld: 1 });
+  await expect(reviewQuizEvidence([item], catalog(unique), unique, reserve, undefined, undefined, options))
+    .resolves.toMatchObject({ questions: [{ sourceLocations: [{ spanId: "p1b2" }] }], rebound: 1, withheld: 0 });
+  await expect(reviewQuizEvidence([item], catalog(ambiguous), ambiguous, reserve, undefined, undefined, options))
+    .resolves.toMatchObject({ withheld: 1 });
 });
 
 it("checks exact witnesses across an allowed page boundary and preserves a complete multi-select key", async () => {

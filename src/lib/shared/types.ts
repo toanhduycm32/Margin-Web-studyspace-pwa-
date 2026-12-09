@@ -37,6 +37,8 @@ export type QuizQuestionV2 = {
   questionFamily: string;
   cognitiveDemand: "remember" | "understand" | "apply" | "analyze";
   difficulty: "foundational" | "intermediate" | "advanced";
+  assessmentCategory?: "theory" | "clinical";
+  verificationStatus?: "verified" | "repaired";
   question: string;
   options: string[];
   correctOptionIds: number[];

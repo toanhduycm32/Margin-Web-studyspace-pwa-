@@ -51,6 +51,10 @@ export function providerCooldownError() {
 export const providerStarted = () => ++state.inFlight;
 export const providerFinished = () => { state.inFlight--; };
 export const withInferenceContext = <T>(metadata: InferenceContext, work: () => Promise<T>) => context.run(metadata, work);
+export function withInferencePhase<T>(phase: string, work: () => Promise<T>) {
+  const scope = context.getStore();
+  return scope ? context.run({ ...scope, phase }, work) : work();
+}
 export const inferenceTrace = () => {
   const scope = context.getStore();
   if (!scope) return undefined;

@@ -10,7 +10,7 @@ import { documentSections, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
@@ -423,7 +423,8 @@ export default function ReaderClient({ id }: { id: string }) {
       }
       async function learningStep<T extends object>(path: string, body: object, sectionTitle: string): Promise<T> {
         const payload = JSON.stringify(body);
-        for (let step = 0; step < 2; step++) {
+        const steps = executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN ? QUIZ_REPAIR_CONTINUATION_STEPS : 2;
+        for (let step = 0; step < steps; step++) {
           const response = await requestLearning<T | ChunkProgress>(path, payload);
           if (!("pending" in response)) return response;
           setRunning((old) => old && ({ ...old, stage: response.stage, detail: sectionTitle }));

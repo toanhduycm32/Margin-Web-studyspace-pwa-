@@ -1,5 +1,15 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Professional question construction and repair — 9 December 2026
+
+For dental pulp, track which relationship the student must use. Anatomy and physiology work can connect pulp enclosure, circulation, innervation and the functions of pulp. The distinction between Aδ and C fibres requires attention to myelination, location, threshold and sensory response. For clinical work, use history, pain after stimulus removal, sensibility tests, percussion and imaging at their proper levels. Ask for a likely interpretation, a differentiating finding or missing evidence when the source authorizes it. A pulp sensibility response and an observation of apical tissues provide different information. Frame historical treatment passages within the source lesson. [AAE diagnostic teaching](https://www.aae.org/specialty/wp-content/uploads/sites/2/2017/07/endodonticdiagnosisfall2013.pdf) · [ESE S3 clinical practice guideline](https://onlinelibrary.wiley.com/doi/10.1111/iej.13974)
+
+Apply the general assessment skill to all V5 windows. Load domain skills when readable prose contains the corresponding knowledge and discriminating features. These skills reach the author and review prompts. A clinical clue in a title or image label alone cannot justify authoring advice or a higher inference budget.
+
+Use one best answer for a discriminating decision. Use multiple answers when the PDF supports several independent findings under the same condition and also distinguishes distractors. Test recall where it provides a foundation. Use understanding for a mechanism or contrast, application for reasoning from an example, and analysis for judging competing interpretations or missing data. Classify hypothetical cases and theory separately. For each answer, explain the deciding condition and why each option changes or preserves it.
+
+Repair at item scope when a source-backed correction is feasible. Re-evaluate the changed question with fresh permuted choices. Preserve the remaining bank, and leave a visible coverage gap when the source cannot support an acceptable item. Use the PDF evidence as the basis for scoring. Quotes and section labels alone cannot establish a professional conclusion.
+
 ## What a useful Quiz question establishes — 8 December 2026
 
 The unit of coverage is a distinct relation the learner can recognize, explain, compare, or apply. Record its subject, direction, and any condition that changes the answer. A section heading, a placeholder such as “mệnh đề”, and a page number do not establish coverage. Several questions may share one source span when their decisive relations differ. Different options around the same stem, premise and learning action rarely improve coverage.

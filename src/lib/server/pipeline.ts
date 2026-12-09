@@ -20,10 +20,11 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_QUALITY_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
+import { generateQuizV5 } from "./quiz-learning-v5";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -314,10 +315,13 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       const trace = { operationId: input.operationId, phase: input.kind === "quiz" ? "nemotron_quiz" : "nemotron_summary",
         part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
       const started = Date.now();
-      const output = await withAiAdmission(principal, (reserve) => generateNemotronWindow(
-        { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages },
-        { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan },
-        reserve, signal, (model) => modelsUsed.add(model)), trace);
+      const learning = { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages };
+      const newQuiz = input.kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
+      const onModel = (model: string) => { modelsUsed.add(model); };
+      const output = await withAiAdmission(principal, (reserve) => newQuiz
+        ? generateQuizV5(learning, { evidence, existing: prior?.questions || [], revision }, reserve, signal, onModel)
+        : generateNemotronWindow(learning, { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan },
+          reserve, signal, onModel), trace);
       const understanding = output.understanding;
       if (input.kind === "quiz") {
         const additions = output.questions.map((question) => ({ ...question, sectionId: input.section.id,
@@ -335,7 +339,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       map.evidenceReferences = [...new Map([...(prior?.evidenceReferences || []), ...(map.evidenceReferences || [])]
         .map((reference) => [reference.url, reference])).values()];
       const accepted = input.kind === "quiz" ? map.questions!.length : map.summaryBlocks!.length;
-      if (output.recovered || !accepted || output.conflictingStems || (output.reviewWithheld && !revision)) {
+      if (output.recovered || !accepted || output.conflictingStems || (!newQuiz && output.reviewWithheld && !revision)) {
         map.segmentStatus = "partial";
         map.retryWork!.push("nemotron-window");
         map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có phần chưa tạo đủ học liệu có nguồn.`);
@@ -343,11 +347,17 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       if (output.omitted) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} đã bỏ ${output.omitted} mục thiếu cấu trúc hoặc dẫn chứng.`);
       if (output.conflictingStems) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có ${output.conflictingStems} nhóm câu được đánh dấu đáp án khác nhau.`);
       if (output.reviewWithheld) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} bỏ ${output.reviewWithheld} câu vì chưa xác nhận được đáp án hoặc tiền đề.`);
+      if (newQuiz && understanding?.targets.length) {
+        const assessed = new Set(map.questions?.flatMap((question) => "objectiveId" in question ? [question.objectiveId] : []));
+        const gaps = understanding.targets.filter(({ id }) => !assessed.has(id));
+        if (gaps.length) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} còn ${gaps.length} mục tiêu chưa có câu đã kiểm tra.`);
+      }
       map.planningLimitations!.push(...(understanding?.limitations || []).map((message) =>
         `Trang ${input.startPage}–${input.endPage} · ${message}`));
       console.info("ai_nemotron_integrated", { ...trace, elapsedMs: Date.now() - started, accepted,
         targets: understanding?.targets.length || 0, omitted: output.omitted, reviewWithheld: output.reviewWithheld,
-        reviewRebound: output.reviewRebound, incomplete: !!map.retryWork?.length });
+        reviewRebound: output.reviewRebound, incomplete: !!map.retryWork?.length,
+        ...("quizStages" in output ? { quizStages: output.quizStages } : {}) });
     } else if (input.kind === "summary") {
       try {
         const trace = { operationId: input.operationId, phase: grounded ? "summary_synthesis" : "summary_segment",
@@ -629,8 +639,14 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     return saveArtifact(accessToken, { ...common, kind: "summary", summaryProfile: input.summaryProfile,
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
-  const groundedPublication = operation.executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
+  const newQuiz = operation.executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
+  const groundedPublication = newQuiz || operation.executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION || isNemotronLearningPlan(operation.executionPlan));
+  if (newQuiz && maps.some(({ questions }) => questions?.some((question) => !("verificationStatus" in question) ||
+    (question.verificationStatus !== "verified" && question.verificationStatus !== "repaired") ||
+    (question.assessmentCategory !== "theory" && question.assessmentCategory !== "clinical")))) {
+    throw new AppError(422, "Có câu hỏi chưa hoàn thành kiểm tra. Hãy tiếp tục xử lý phần đã lưu.", "QUIZ_REVIEW_INCOMPLETE");
+  }
   const { questions, conflictingStems } = groundedPublication
     ? selectQuizPublication(maps) : { questions: selectUsefulQuestions(maps), conflictingStems: 0 };
   if (!questions.length) throw new AppError(422,

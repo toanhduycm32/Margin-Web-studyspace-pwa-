@@ -2,7 +2,7 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
-import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN } from "../shared/limits";
+import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
 import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
 
@@ -26,11 +26,12 @@ const COMPLEX_CONTINUATION_BUDGET = 14_000;
 export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[],
   executionPlan?: GenerationOperation["executionPlan"], kind?: GenerationOperation["kind"]) {
   const combined = isNemotronLearningPlan(executionPlan);
+  const repairQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
   const splitComplex = kind !== undefined && (executionPlan === NEMOTRON_COMPACT_PLAN ||
     executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     (kind === "summary" && executionPlan === NEMOTRON_PROFESSIONAL_PLAN));
-  const sourceBudget = combined ? 22_000 : SOURCE_BUDGET;
-  const continuationBudget = combined ? 25_000 : CONTINUATION_BUDGET;
+  const sourceBudget = repairQuiz ? 7_000 : combined ? 22_000 : SOURCE_BUDGET;
+  const continuationBudget = repairQuiz ? 8_500 : combined ? 25_000 : CONTINUATION_BUDGET;
   const headingBoundary = combined ? 16_000 : 10_000;
   const coverage: LearningSource[] = [], groups: LearningSource[] = [];
   let nextPage = 1;
@@ -59,6 +60,8 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
       if (rendered.length > MAX_CHUNK_CHARACTERS) throw new Error(`Trang ${nextPage} chứa quá nhiều chữ để xử lý an toàn.`);
       const beginsHeading = current && current.text.length >= headingBoundary &&
         indexDocumentSource(rendered)[0]?.blocks.slice(0, 2).some((block) => block.kind === "heading");
+      const beginsAssessmentTopic = repairQuiz && current && current.text.length >= 3_000 &&
+        /^(?:\d+\.\s*)?(?:phân loại|chẩn đoán|triệu chứng|điều trị|dự phòng|classification|diagnosis|management)(?:\s|[:.]|$)/iu.test(text);
       if (current) {
         const size = current.text.length + rendered.length + 2;
         // Dense work can consume the full reasoning budget before its
@@ -70,7 +73,7 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
         const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
         const continuation = size > pageBudget && size <= pageContinuationBudget &&
           indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;
-        if (beginsHeading || (size > pageBudget && !continuation)) flush();
+        if (beginsHeading || (beginsAssessmentTopic && !continuation) || (size > pageBudget && !continuation)) flush();
       }
       current ||= { section, startPage: nextPage, endPage: nextPage, text: "", emptyPages: [], excluded: true, groupIndex: null };
       current.endPage = nextPage;
@@ -80,7 +83,7 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
     }
     flush();
   }
-  if (splitComplex && coverage.length > MAX_CHUNKS)
+  if ((splitComplex || repairQuiz) && coverage.length > MAX_CHUNKS)
     return learningSource(original, learning, sections, executionPlan);
   if (nextPage !== original.length + 1 || !coverage.length || coverage.length > MAX_CHUNKS)
     throw new Error("Tài liệu vượt phạm vi xử lý theo bài hiện tại.");
