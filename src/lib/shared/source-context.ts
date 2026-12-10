@@ -15,16 +15,16 @@ export type SourceWindow = {
 };
 export const MAX_SOURCE_WINDOW_CHARACTERS = 50_000;
 
-export function readablePageText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").split("\n")
-    .map((line) => line.replace(/[\t ]+/g, " ").trim()).filter(Boolean).join("\n");
+export function readablePageText(text: string, preserveParagraphs = false): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/[\t ]+/g, " ").trim());
+  return preserveParagraphs ? lines.join("\n").trim().replace(/\n{3,}/gu, "\n\n") : lines.filter(Boolean).join("\n");
 }
 
 // Core coverage is immutable. Adjacent pages are support, never extra work units.
 // The client supplies extracted text under the same trust boundary as core text;
 // this validates placement and delimiters, not authenticity against PDF bytes.
 export function sourceWindow(coreText: string, startPage: number, endPage: number,
-  context?: BoundaryContext, section?: Pick<DocumentSection, "startPage" | "endPage">): SourceWindow {
+  context?: BoundaryContext, section?: Pick<DocumentSection, "startPage" | "endPage">, preserveParagraphs = false): SourceWindow {
   const base = { coreText, coreStartPage: startPage, coreEndPage: endPage };
   if (context === undefined) return { ...base, text: coreText, ownedStart: 0, ownedEnd: coreText.length,
     startPage, endPage, hasContext: false };
@@ -37,7 +37,7 @@ export function sourceWindow(coreText: string, startPage: number, endPage: numbe
         page.page !== expected || expected < section.startPage || expected > section.endPage || typeof page.text !== "string" ||
         /(?:^|\n)\s*Page\s+\d+\s*(?:\n|$)/u.test(page.text.replace(/\r\n?/g, "\n")) ||
         /\[Đoạn nguồn khác|\u0000/u.test(page.text)) throw new Error("Neighboring source must be the immediately adjacent page of the same lesson.");
-    return `Page ${page.page}\n${readablePageText(page.text) || "[No extractable text]"}`;
+    return `Page ${page.page}\n${readablePageText(page.text, preserveParagraphs) || "[No extractable text]"}`;
   };
   const before = render(context.before, startPage - 1), after = render(context.after, endPage + 1);
   const markers = [...coreText.matchAll(/^Page (\d+)\r?$/gm)].map((match) => Number(match[1]));

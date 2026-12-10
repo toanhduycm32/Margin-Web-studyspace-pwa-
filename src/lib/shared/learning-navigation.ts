@@ -14,12 +14,23 @@ const citationEnding = String.raw`(?=[ \t]*(?:[,;:]|\.(?!\d)|\)|$))`;
 const accordingToEvidence = new RegExp(String.raw`(^|[^\p{L}\p{N}_])(Theo)[ \t]+${evidenceReferences}${citationEnding}`, "giu");
 const labelledEvidence = new RegExp(String.raw`(^|[^\p{L}\p{N}_])((?:Nguồn|Source)[ \t]*:[ \t]*)${evidenceReferences}${citationEnding}`, "giu");
 
+// A parent block can be absent from the sentence catalog. Never derive a
+// clickable page from an unresolved label in a rationale.
+const blockLabel = String.raw`p[1-9]\d*b[1-9]\d*(?:s[1-9]\d*)?`;
+const blockRange = String.raw`${blockLabel}(?:[ \t]*[-–—][ \t]*${blockLabel})?(?![\p{L}\p{N}_])`;
+const namedBlock = new RegExp(String.raw`(?<![\p{L}\p{N}_])(nguồn|theo)[ \t]+${blockRange}`, "giu");
+const blockSubject = new RegExp(String.raw`(?<![\p{L}\p{N}_])${blockRange}(?=[ \t]+(?:(?:chỉ|không)[ \t]+)?(?:nêu|ghi|mô tả|cho biết)(?!\p{L}))`, "giu");
+
 // Internal E anchors are meaningful to generation, not reader navigation. Only
 // replace explicit citation wording at display time; bare/parenthetical E codes
 // may be medical identifiers. Stored answers, excerpts and page links stay intact.
 export function displayQuestionExplanation(text: string): string {
-  return repairVietnameseWordMixups(text).replace(accordingToEvidence, (_match, before: string, word: string) =>
-    `${before}${word === "Theo" ? "Theo" : "theo"} tài liệu`)
+  return repairVietnameseWordMixups(text)
+    .replace(namedBlock, (_match, word: string) => word.toLowerCase() === "theo" ? word + " tài liệu" : word)
+    .replace(blockSubject, (_match, offset: number, input: string) =>
+      /(?:^|[.!?])\s*$/u.test(input.slice(0, offset)) ? "Tài liệu" : "tài liệu")
+    .replace(accordingToEvidence, (_match, before: string, word: string) =>
+      `${before}${word === "Theo" ? "Theo" : "theo"} tài liệu`)
     .replace(labelledEvidence, (_match, before: string, label: string) => `${before}${label}tài liệu PDF`);
 }
 

@@ -1,6 +1,24 @@
 # Architecture and operating limits
 
-## Quiz V5 local candidate — 9 December 2026
+## Quiz V6 — 10 December 2026
+
+A fresh Quiz pins `nemotron-coverage-v6`. The Reader extracts objectives and the patterns of self-assessment separately from the body text. The blueprint receives body evidence, eligible boundary continuations and a core outline linked to body blocks. It preserves complete relations through the shared semantic size check. The independent solver can inspect contiguous context in the same lesson. Each selected evidence span belongs to the authorized PDF window, and an item needs at least one decisive location in the core. Saved Quiz operations keep their original plan. Summary uses its existing study source and execution plan.
+
+For each eligible window, Nemotron plans assessable relationships and their source spans before authoring. A structured author response carries a separate vignette field and the explicit response format. Independent solving sees shuffled choices and returns span IDs. Margin resolves the IDs to text from the exact window. Final review checks the source, key, difficulty and every rationale, and can make a source-backed patch. Only patched items go through another solve and review. The controller admits one new inference per chunk request and checkpoints stages for replay under the same Google subject.
+
+The V6 option comparison checks up to three items with similar keyed and unkeyed language per window. The model sees the question and choices without the key and returns the pairs that overlap in meaning. The controller compares its result to the marked key and requires a repair or withholds the item. A previously flagged item is checked again after repair. The review can also request correction of unexpected mixed-script text that did not appear in the source. The focused inference is checkpointed and can add up to two stages to a window that goes through repair.
+
+Processed windows and educational coverage have separate state. Finalization computes coverage from the items that survive deduplication in the saved bank. For an identified treatment or prevention section, the planner retains the source's numbered parent title and checks whether the body supplied a task. A supplemental request receives only missing sections and their allowed evidence IDs. An unresolved source section or essential target keeps the bank partial and playable. A continuation requests the missing sections or targets within the existing limit and preserves previously accepted items. The existing Drive replacement and cleanup rules apply only when the bank is complete. See [the quality decisions](AI_QUALITY_DECISIONS.md) for observed limits.
+
+The Reader distinguishes essential targets from other recorded gaps. On a partial result, it can name a missing supporting objective only if the saved plan and assessed IDs reconcile with the published counts. A missing objective does not by itself authorize another model call.
+
+### Sending a large result
+
+The Reader sends plain JSON for requests up to 1 MB. For larger finalizations it uses [CompressionStream](https://developer.mozilla.org/en-US/docs/Web/API/CompressionStream) when available and useful, with the same behavior for complete and partial saves. The media type is `application/gzip`. The route checks the session before decoding. A 4 MB wire limit and an 8 MB decoded limit apply independently. Small and legacy JSON requests keep the 4 MB limit. Both paths validate the original signatures, owner, document fingerprint and operation in the same finalizer. A browser without compression can still send JSON within the wire limit.
+
+This stays within the default [Vercel request limit](https://vercel.com/docs/functions/limitations). It does not increase the 3.5 MB limit for an individual Drive record, grant more model calls or remove the limit of 160 segments. See the [transport tests](src/lib/server/finalize-body.test.ts).
+
+## Previous Quiz V5 candidate — 9 December 2026
 
 A fresh Quiz pins `nemotron-professional-v5`. The reader groups the owned PDF text by lesson, heading and a smaller source budget. It can attach a contiguous neighboring page as supporting context. Larger documents fall back to standard windows if the smaller groups exceed the existing segment limit. Summary remains at V3; a resumed operation uses its original saved plan and window policy.
 

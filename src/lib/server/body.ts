@@ -1,6 +1,6 @@
 import { AppError } from "./errors";
 
-export async function readJsonBody<T>(request: Request | Response, maximumBytes: number): Promise<T> {
+export async function readBodyBytes(request: Request | Response, maximumBytes: number) {
   const declared = Number(request.headers.get("content-length"));
   if (declared > maximumBytes) throw new AppError(413, "Request body is too large.");
   if (!request.body) throw new AppError(400, "Request body is missing.");
@@ -20,6 +20,11 @@ export async function readJsonBody<T>(request: Request | Response, maximumBytes:
   const body = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return body;
+}
+
+export async function readJsonBody<T>(request: Request | Response, maximumBytes: number): Promise<T> {
+  const body = await readBodyBytes(request, maximumBytes);
   try { return JSON.parse(new TextDecoder().decode(body)) as T; }
   catch { throw new AppError(400, "Request body must be valid JSON."); }
 }

@@ -16,7 +16,10 @@ export async function POST(request: Request) {
     if (!body) throw new AppError(400, "Invalid processing request.");
     // Leave time for an explicit failure response before Vercel's hard timeout.
     const signal = aiRouteSignal(request.signal);
-    try { return Response.json(await processChunk(session, body, signal)); }
+    try {
+      const result = await processChunk(session, body, signal);
+      return Response.json(result, { status: "pending" in result ? 202 : 200 });
+    }
     catch (error) {
       if (error instanceof GenerationContinuation)
         return Response.json({ pending: true, stage: error.message }, { status: 202 });

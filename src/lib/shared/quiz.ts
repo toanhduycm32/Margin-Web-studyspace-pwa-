@@ -97,6 +97,10 @@ export function responseType(question: QuizQuestion): ResponseType {
   return "responseType" in question ? question.responseType : "single_best";
 }
 
+export function usesDirectExaminationScope(stem: string): boolean {
+  return /khám trực tiếp lỗ sâu/iu.test(stem.normalize("NFC"));
+}
+
 // Preserve validation for previously saved single-answer resources.
 export function validateQuestions(value: unknown, source: string, expected: number,
   startPage: number, endPage: number): LegacyQuizQuestion[] {
@@ -260,28 +264,40 @@ export function selectQuizDrafts(questions: QuizQuestionV2[]) {
   return groupQuizQuestions(questions, (question) => JSON.stringify([questionTask(question), ...publicationSource(question)]));
 }
 
-export function excludeRepeatedQuizTasks(questions: QuizQuestionV2[], accepted: QuizQuestion[]) {
-  const identity = (question: QuizQuestionV2) => {
-    const stem = normalized(question.question.normalize("NFC"));
-    // A second, explicit question can be identical while its introductory
-    // sentence varies. Keep causal and conditional lead-ins in the task.
-    const secondary = stem.split(/\.\s+(?:ngoài ra|mặt khác),\s+/u).at(-1);
-    return JSON.stringify([secondary, normalized(question.clinicalCase || ""),
-      question.correctOptionIds.map((index) => normalized(question.options[index].normalize("NFC")).replace(/[.!?]+$/u, "")).sort()]);
-  };
-  const anchors = (question: QuizQuestionV2) => (question.sourceLocations || [])
-    .flatMap(({ role, spanId }) => role !== "related" && spanId ? [spanId] : []);
-  const seen = new Map<string, Set<string>>();
+function quizDecision(question: QuizQuestionV2) {
+  const stem = normalized(question.question.normalize("NFC"));
+  // Keep causal and conditional lead-ins in the task.
+  const secondary = stem.split(/\.\s+(?:ngoài ra|mặt khác),\s+/u).at(-1);
+  return JSON.stringify([secondary, normalized(question.clinicalCase || ""),
+    question.correctOptionIds.map((index) => normalized(question.options[index].normalize("NFC")).replace(/[.!?]+$/u, "")).sort()]);
+}
+
+function decisionAnchors(question: QuizQuestionV2) {
+  return (question.sourceLocations || []).flatMap(({ role, spanId }) => role !== "related" && spanId ? [spanId] : []);
+}
+
+export function completesQuizTaskCoverage(prior: QuizQuestion, successor: QuizQuestionV2) {
+  return "correctOptionIds" in prior && !prior.objectiveId && !!successor.objectiveId &&
+    (successor.verificationStatus === "verified" || successor.verificationStatus === "repaired") &&
+    quizDecision(prior) === quizDecision(successor) &&
+    decisionAnchors(prior).some((id) => decisionAnchors(successor).includes(id));
+}
+
+export function excludeRepeatedQuizTasks(questions: QuizQuestionV2[], accepted: QuizQuestion[], allowCoverageUpgrade = false) {
+  const entries = new Map<string, QuizQuestionV2[]>();
   const record = (question: QuizQuestionV2) => {
-    const key = identity(question);
-    const prior = seen.get(key) || new Set<string>();
-    for (const anchor of anchors(question)) prior.add(anchor);
-    seen.set(key, prior);
+    const key = quizDecision(question);
+    const prior = entries.get(key);
+    if (prior) prior.push(question);
+    else entries.set(key, [question]);
   };
   for (const prior of accepted) if ("correctOptionIds" in prior) record(prior);
+  const saved = new Set(accepted);
   return questions.filter((question) => {
-    const prior = seen.get(identity(question));
-    if (prior && anchors(question).some((anchor) => prior.has(anchor))) return false;
+    const anchors = decisionAnchors(question);
+    const duplicates = entries.get(quizDecision(question)) || [];
+    if (duplicates.some((prior) => decisionAnchors(prior).some((id) => anchors.includes(id)) &&
+      !(allowCoverageUpgrade && saved.has(prior) && completesQuizTaskCoverage(prior, question)))) return false;
     record(question);
     return true;
   });

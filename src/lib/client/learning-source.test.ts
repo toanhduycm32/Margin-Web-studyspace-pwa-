@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
-import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, type NemotronLearningPlan } from "../shared/limits";
+import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, type NemotronLearningPlan } from "../shared/limits";
 import { learningSource, summaryBoundaryContext } from "./learning-source";
+import { quizStudyMaterials } from "./structure";
+import { indexDocumentSource } from "../shared/document-source";
+import { sourceWindow } from "../shared/source-context";
 
 it("keeps an obvious page continuation in one source window for either learning output", () => {
   const section = { id: "section-1", title: "Một cơ chế liên tục", startPage: 1, endPage: 2, source: "heading" as const };
@@ -35,4 +38,37 @@ it("splits dense professional work while keeping the saved baseline and V2 layou
   expect(ranges(NEMOTRON_LEARNING_PLAN, "summary")).toEqual([[1, 4]]);
   expect(ranges(NEMOTRON_COMPACT_PLAN, "summary")).toEqual([[1, 2], [3, 4]]);
   expect(ranges(NEMOTRON_COMPACT_PLAN, "quiz")).toEqual([[1, 2], [3, 4]]);
+});
+
+it("uses smaller owned quiz ranges without hiding the neighboring list continuation or admitting exercises", () => {
+  const section = { id: "section-1", title: "Dấu hiệu chuyên ngành", startPage: 1, endPage: 4, source: "heading" as const };
+  const paragraph = "Dữ kiện so sánh giữa các trường hợp được ghi trong phần này. ".repeat(31);
+  const original = [
+    { page: 1, text: paragraph },
+    { page: 2, text: "Phân loại theo dấu hiệu\n" + paragraph },
+    { page: 3, text: "- Dấu hiệu hỗ trợ phân biệt.\n" + paragraph },
+    { page: 4, text: "TỰ LƯỢNG GIÁ\nCâu hỏi ôn tập." },
+  ];
+  const learning = [...original.slice(0, 3), { page: 4, text: "" }];
+  const { coverage } = learningSource(original, learning, [section], NEMOTRON_QUIZ_COVERAGE_PLAN, "quiz");
+  expect(coverage.map(({ startPage, endPage, excluded }) => [startPage, endPage, excluded]))
+    .toEqual([[1, 1, false], [2, 2, false], [3, 3, false], [4, 4, true]]);
+  expect(summaryBoundaryContext(coverage, 1, true)?.after).toMatchObject({ page: 3, text: expect.stringContaining("Dấu hiệu hỗ trợ") });
+  expect(summaryBoundaryContext(coverage, 1)?.after).toBeUndefined();
+  expect(summaryBoundaryContext(coverage, 2, true)?.after).toBeUndefined();
+  expect(learningSource(original, learning, [section], NEMOTRON_QUIZ_REPAIR_PLAN, "quiz").coverage)
+    .toMatchObject([{ startPage: 1, endPage: 4 }]);
+});
+
+it("keeps a source paragraph boundary after opening learning objectives are removed", () => {
+  const section = { id: "section-1", title: "Cấu tạo tủy", startPage: 1, endPage: 2, source: "heading" as const };
+  const pages = [{ page: 1, text: "BÀI 7\nTác giả của chương\nMỤC TIÊU\n1. Mô tả cấu tạo\nMô tủy có mạch máu và thần kinh." },
+    { page: 2, text: "Nguyên nhân\nNhiễm khuẩn có thể ảnh hưởng đến tủy." }];
+  const teaching = quizStudyMaterials(pages, [section]).pages;
+  const [{ text }] = learningSource(pages, teaching, [section], NEMOTRON_QUIZ_COVERAGE_PLAN, "quiz").coverage;
+  const blocks = indexDocumentSource(text)[0].blocks;
+  expect(blocks.map((block) => block.text)).toContain("Mô tủy có mạch máu và thần kinh.");
+  expect(blocks.some((block) => block.text.includes("Tác giả của chương\nMô tủy"))).toBe(false);
+  const context = sourceWindow("Page 2\nNhiễm khuẩn có thể ảnh hưởng đến tủy.", 2, 2, { before: teaching[0] }, section, true);
+  expect(indexDocumentSource(context.text)[0].blocks).toEqual(blocks);
 });

@@ -3,10 +3,16 @@ const matchCase = (match: string, replacement: string) =>
 
 export function repairVietnameseWordMixups(value: string): string {
   return value.normalize("NFC")
+    .replace(/(?<![\p{L}])dinh nương(?![\p{L}])/giu, (match) => matchCase(match, "dinh dưỡng"))
+    .replace(/(?<=(?:thử(?: nghiệm)?|viêm|mô|buồng|lộ|vế|về|cảm giác|tình trạng|bệnh lý)[ \t])tuxley(?![\p{L}])|(?<![\p{L}])tuxley(?=[ \t]+(?:chết|sống|răng|hoại tử)(?![\p{L}]))|(?<=cho thấy[ \t])tuxley(?=[ \t]+không đáp ứng)/giu,
+      (match) => matchCase(match, "tủy"))
+    .replace(/(?<=thử[ \t])tlymouth(?=[ \t]+(?:âm|dương)[ \t]+tính)/giu, (match) => matchCase(match, "tủy"))
+    .replace(/(?<!\p{L})Sותר(?:[ \t]+với)?(?=[ \t]+(?:đoạn|trang|điều kiện)(?!\p{L}))/gu, "Trái với")
     .replace(/(?<![\p{L}])vô[ \t]+inorganic(?![\p{L}])/giu, (match) => matchCase(match, "vô cơ"))
     .replace(/(?<![\p{L}])hữu[ \t]+organic(?![\p{L}])/giu, (match) => matchCase(match, "hữu cơ"))
     .replace(/(?<![\p{L}])thám chám(?![\p{L}])/giu, (match) => matchCase(match, "thám châm"))
     .replace(/(?<![\p{L}])tai[ \t]+unfall(?![\p{L}])/giu, (match) => matchCase(match, "tai nạn"))
+    .replace(/(?<!\p{L})taiungan(?=[ \t]+điều trị)/giu, (match) => matchCase(match, "tai nạn"))
     .replace(/(^|[.!?]\s+)(Ngreso)(?=[ \t]+(?:nêu|ghi|giải thích|định nghĩa|xác định|phân tách|xác nhận)(?![\p{L}]))/giu,
       (_match, before: string, word: string) => before + matchCase(word, "nguồn"));
 }
@@ -15,6 +21,12 @@ export function repairVietnameseWordMixups(value: string): string {
 // change a diagnosis, drug, measurement, or clinical condition here.
 export function polishMedicalTypography(value: string): string {
   return repairVietnameseWordMixups(value)
+    .replace(/(?<!\p{L})myelinh(?!\p{L})/giu, (match) => matchCase(match, "myelin"))
+    .replace(/(?<=loại[ \t])sifer(?!\p{L})/giu, (match) => matchCase(match, "sợi"))
+    .replace(/(?<=thử[ \t])gộ(?=\s*[,.:;])/giu, (match) => matchCase(match, "gõ"))
+    .replace(/(?<=khám[ \t])lâm sắc(?!\p{L})/giu, (match) => matchCase(match, "lâm sàng"))
+    .replace(/(?<!\p{L})dồi dắp(?!\p{L})/giu, (match) => matchCase(match, "dồi dào"))
+    .replace(/(?<=không khí[ \t])sot(?=[ \t]+dưới đáy)/giu, (match) => matchCase(match, "sót"))
     .replace(/(?<![\p{L}])giải phẩu(?![\p{L}])/giu, (match) => matchCase(match, "giải phẫu"))
     .replace(/(?<![\p{L}])nhận địch(?![\p{L}])/giu, (match) => matchCase(match, "nhận định"))
     .replace(/(?<![\p{L}])thai kỹ(?![\p{L}])/giu, (match) => matchCase(match, "thai kỳ"))

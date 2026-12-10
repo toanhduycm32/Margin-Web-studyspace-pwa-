@@ -67,4 +67,16 @@ describe("Drive token life across long inference", () => {
       () => driveFetch("unrelated-token", "https://www.googleapis.com/drive/v3/files"));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["userRateLimitExceeded", 429, "DRIVE_RATE_LIMIT"],
+    ["dailyLimitExceeded", 503, "DRIVE_DAILY_LIMIT"],
+    ["insufficientFilePermissions", 403, undefined],
+  ])("distinguishes Drive 403 reason %s without replaying the request", async (reason, status, code) => {
+    const fetchMock = vi.fn(async () => Response.json({ error: { errors: [{ reason }] } }, { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(driveFetch("owner-token", "https://www.googleapis.com/drive/v3/files"))
+      .rejects.toMatchObject({ status, code });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

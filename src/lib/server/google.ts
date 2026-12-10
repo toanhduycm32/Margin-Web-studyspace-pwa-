@@ -102,7 +102,18 @@ export async function driveFetch(accessToken: string, url: string | URL, options
   headers.set("Authorization", `Bearer ${await currentDriveToken(accessToken)}`);
   const response = await fetch(url, { ...options, headers, cache: "no-store", signal: options.signal || AbortSignal.timeout(30_000) });
   if (response.status === 401) throw new AppError(401, "Google permission expired. Connect again.");
-  if (response.status === 403) throw new AppError(403, "Google Drive access was denied for this file.");
+  if (response.status === 429) throw new AppError(429, "Google Drive đang giới hạn số yêu cầu. Hãy thử lại sau.", "DRIVE_RATE_LIMIT");
+  if (response.status === 403) {
+    const body = await response.json().catch(() => null) as { error?: { errors?: { reason?: string }[] } } | null;
+    const reasons = Array.isArray(body?.error?.errors) ? body.error.errors.map((error) => error?.reason) : [];
+    if (reasons.includes("dailyLimitExceeded")) {
+      throw new AppError(503, "Ứng dụng đã hết hạn mức Google Drive trong ngày.", "DRIVE_DAILY_LIMIT");
+    }
+    if (reasons.includes("rateLimitExceeded") || reasons.includes("userRateLimitExceeded")) {
+      throw new AppError(429, "Google Drive đang giới hạn số yêu cầu. Hãy thử lại sau.", "DRIVE_RATE_LIMIT");
+    }
+    throw new AppError(403, "Google Drive access was denied for this file.");
+  }
   if (response.status === 404) throw new AppError(404, "Google Drive file was not found.");
   if (!response.ok) throw new AppError(502, `Google Drive request failed (${response.status}).`);
   return response;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.min.mjs";
 import { DrivePdfRangeTransport } from "./pdf-range";
 import { planPdfRange } from "@/lib/shared/range";
 

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { processChunk, finalize, type ChunkInput } from "./pipeline";
 import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
-import { verifyMap } from "./crypto";
-import type { QuizQuestionV2, SignedMap } from "../shared/types";
+import { signMap, verifyMap } from "./crypto";
+import type { QuizAssessmentOpportunity, QuizQuestionV2, SignedMap } from "../shared/types";
 import { GenerationContinuation, type CheckpointValue } from "./generation-checkpoints";
-import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { NEMOTRON_MODEL } from "./nvidia";
 import { prepareSemantic } from "./semantic-understanding";
 import { sourceEvidence } from "../shared/source-evidence";
@@ -13,6 +13,7 @@ import { sourceWindow } from "../shared/source-context";
 import { scoreQuiz } from "../shared/quiz";
 import { reviewQuizEvidence } from "./quiz-evidence-review";
 import { quizAssessmentSkills } from "./quiz-assessment-skills";
+import * as quizLearning from "./quiz-learning-v5";
 
 const checkpointValues = vi.hoisted(() => new Map<string, CheckpointValue>());
 const semanticRecords = vi.hoisted(() => new Map<string, { value: unknown; properties: Record<string, string> }>());
@@ -294,6 +295,308 @@ it("keeps an etiologic mention of electrical testing out of clinical reasoning r
   const skills = quizAssessmentSkills(source);
   expect(skills.clinical).toBe(false);
   expect(skills.ids).toEqual(["grounded-assessment-v1", "pulp-structure-function-v1"]);
+});
+
+function coverageStateFixture() {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Đánh giá đáp ứng vùng răng", source: "heading" as const, startPage: 1, endPage: 1 };
+  const body = "Thử lạnh khảo sát đáp ứng cảm giác. Đau khi gõ có thể liên quan đến vùng quanh chóp.";
+  const input: ChunkInput = { operationId: "00000000-0000-4000-8000-000000000082", documentId: "coverage-state-pdf",
+    sourceMd5: "a".repeat(32), kind: "quiz", section, startPage: 1, endPage: 1, text: "Page 1\n" + body,
+    chunkIndex: 0, chunkCount: 1, pageCount: 1, requestedCount: 0, emptyPages: [],
+    assessmentWorkVersion: ASSESSMENT_WORK_VERSION,
+    quizStudyGuide: { objectives: ["So sánh thông tin của các phép khám."], patterns: ["distinguish_findings"] } };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind: input.kind,
+    id: input.operationId, sourceMd5: input.sourceMd5, documentId: input.documentId,
+    startedAt: "2026-12-10T01:00:00.000Z", understandingFormat: "source-spans-v1", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN });
+  const cold = { id: "st-cold", ref: "t1", topic: "Thử lạnh", k: "Thử lạnh khảo sát đáp ứng cảm giác.",
+    q: "Giải thích thông tin thu được từ thử lạnh.", e: "p1b1", s: [],
+    category: "theory", demand: "understand", priority: "essential" } satisfies QuizAssessmentOpportunity;
+  const percussion = { ...cold, id: "st-percuss", ref: "t2", topic: "Thử gõ",
+    k: "Đau khi gõ có thể liên quan đến vùng quanh chóp.", q: "Giải thích giới hạn của thử gõ." };
+  const first: QuizQuestionV2 = { id: "1-1-1", question: "Thử lạnh cung cấp thông tin nào?",
+    explanation: cold.k, options: ["Đáp ứng cảm giác", "Độ dày ngà", "Thể tích tủy"],
+    optionExplanations: [cold.k, "Không đo độ dày.", "Không đo thể tích."],
+    correctOptionIds: [0], responseType: "single_best", selectionCount: null, questionFamily: "source_relation",
+    cognitiveDemand: "understand", difficulty: "intermediate", sourceExcerpt: body, startPage: 1, endPage: 1,
+    verificationStatus: "verified", assessmentCategory: "theory", objectiveId: cold.id };
+  const second: QuizQuestionV2 = { ...first, id: "1-1-2", question: "Đau khi gõ gợi ý gì?",
+    explanation: percussion.k, options: ["Thay đổi vùng quanh chóp", "Độ dày ngà", "Thể tích tủy"], objectiveId: percussion.id };
+  const blueprint = [cold, percussion];
+  const output = (questions: QuizQuestionV2[], quizBlueprint: QuizAssessmentOpportunity[] = blueprint) =>
+    ({ understanding: undefined, questions, quizBlueprint, blocks: [], omitted: 0, recovered: false,
+      conflictingStems: 0, reviewWithheld: 0, reviewRebound: 0 }) as Awaited<ReturnType<typeof quizLearning.generateQuizV5>>;
+  const request = async (resumeId?: string) => {
+    const result = await processChunk(principal, { ...input, resumeId });
+    if ("pending" in result) throw new Error("Expected signed V6 coverage state");
+    return result;
+  };
+  const publish = (saved: SignedMap) => finalize(principal, { ...input, maps: [saved] });
+  return { input, principal, percussion, first, second, blueprint, output, request, publish };
+}
+
+it.each([true, false])("keeps V6 blueprint and accepted siblings through continuation (recover: %s)", async (recover) => {
+  const { input, principal, percussion, first, second, blueprint, output, request, publish } = coverageStateFixture();
+  const generation = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first]));
+  const resumeId = "00000000-0000-4000-8000-000000000083";
+  try {
+    await expect(processChunk(principal, { ...input,
+      quizStudyGuide: { ...input.quizStudyGuide!, rawQuestions: ["Private content outside guide contract"] } as ChunkInput["quizStudyGuide"],
+    })).rejects.toMatchObject({ status: 400 });
+    expect(generation).not.toHaveBeenCalled();
+    const saved = await request();
+    expect(saved.map.retryWork).toEqual([`quiz-opportunity:${percussion.id}`]);
+    expect(saved.map.quizBlueprint).toEqual(blueprint);
+    expect(verifyMap(saved.map, saved.signature)).toBe(true);
+    await publish(saved);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({
+      completion: "partial", resumable: true, coveredThroughPage: 1,
+      educationalCoverage: { planned: 2, covered: 1, status: "incomplete", remaining: [{ id: percussion.id }] },
+    });
+    generation.mockResolvedValueOnce(output(recover ? [second] : [], [percussion]));
+    let resumed = await request(resumeId);
+    expect(resumed.map.quizBlueprint).toEqual(blueprint);
+    expect(resumed.map.questions?.[0]).toEqual(saved.map.questions?.[0]);
+    expect(generation.mock.calls[1][1]).toMatchObject({ existing: saved.map.questions,
+      coverage: { prior: blueprint, guide: input.quizStudyGuide }, revision: 1 });
+    expect(await request(resumeId)).toEqual(resumed);
+    expect(generation).toHaveBeenCalledTimes(2);
+    if (!recover) {
+      generation.mockResolvedValueOnce(output([], [percussion]));
+      resumed = await request("00000000-0000-4000-8000-000000000084");
+      expect(generation).toHaveBeenCalledTimes(3);
+      await publish(resumed);
+      expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "partial", resumable: true });
+      generation.mockResolvedValueOnce(output([], [percussion]));
+      resumed = await request("00000000-0000-4000-8000-000000000085");
+      expect(generation.mock.calls[3][1]).toMatchObject({ existing: saved.map.questions, revision: 3,
+        coverage: { prior: blueprint, focus: percussion.id } });
+      expect(await request("00000000-0000-4000-8000-000000000096")).toEqual(resumed);
+      expect(generation).toHaveBeenCalledTimes(4);
+    }
+    await publish(resumed);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject(recover ? {
+      completion: "complete", educationalCoverage: { planned: 2, covered: 2, status: "complete", remaining: [] },
+    } : {
+      completion: "partial", resumable: false, focusedRecoveryUsed: true,
+      educationalCoverage: { planned: 2, covered: 1, status: "incomplete", remaining: [{ id: percussion.id }] },
+    });
+  } finally { generation.mockRestore(); }
+});
+
+it("rechecks only a legacy direct-examination gap once after the verifier changed", async () => {
+  const { first, second, percussion, blueprint, output, request, publish } = coverageStateFixture();
+  const direct = { ...percussion, format: "select_all" as const,
+    q: "Khi khám trực tiếp lỗ sâu, những phát hiện nào được mô tả?" };
+  const plan = [blueprint[0], direct];
+  const generate = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first], plan))
+    .mockResolvedValue(output([], plan));
+  try {
+    const before = await request();
+    await request("00000000-0000-4000-8000-000000000091");
+    await request("00000000-0000-4000-8000-000000000092");
+    const current = await request("00000000-0000-4000-8000-000000000093");
+    expect(current.map).toMatchObject({ focusedChoiceReviewVersion: 1, segmentRetry: { revision: 3 } });
+    expect(await request("00000000-0000-4000-8000-000000000094")).toEqual(current);
+    expect(generate).toHaveBeenCalledTimes(4);
+    const read = vi.mocked(getMap).getMockImplementation()!;
+    vi.mocked(getMap).mockImplementation(async (token, name) => {
+      const saved = await read(token, name);
+      if (saved?.map.segmentRetry?.revision !== 3) return saved;
+      const { focusedChoiceReviewVersion: _old, ...legacy } = saved.map;
+      return { map: legacy, signature: signMap(legacy) };
+    });
+    generate.mockResolvedValueOnce(output([second], plan));
+    const repaired = await request("00000000-0000-4000-8000-000000000095");
+    expect(repaired.map).toMatchObject({ focusedChoiceReviewVersion: 1, segmentRetry: { revision: 4 } });
+    expect(repaired.map.questions?.[0]).toEqual(before.map.questions?.[0]);
+    expect(repaired.map.questions).toHaveLength(2);
+    expect(await request("00000000-0000-4000-8000-000000000096")).toEqual(repaired);
+    expect(generate).toHaveBeenCalledTimes(5);
+    await publish(repaired);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "complete", focusedChoiceReviewVersion: 1 });
+  } finally { generate.mockRestore(); }
+});
+
+it("admits only requested essential targets in a separate last pass and preserves approved siblings", async () => {
+  const { input, principal, first, second, percussion, blueprint, output, request, publish } = coverageStateFixture();
+  const another = { ...percussion, id: "st-another", ref: "t3", topic: "Cơ chế" };
+  const extra = { ...second, objectiveId: another.id, question: "Dấu hiệu nào giới hạn diễn giải phép thử?" };
+  const storedBlueprint = [...blueprint, another, { ...another, id: "optional", ref: "t4", priority: "supporting" as const }];
+  const initial = output([first], storedBlueprint);
+  const generate = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(output([], storedBlueprint)).mockResolvedValueOnce(output([], storedBlueprint))
+    .mockRejectedValueOnce(new GenerationContinuation())
+    .mockResolvedValueOnce(output([second, { ...extra, objectiveId: "optional" }], storedBlueprint))
+    .mockResolvedValueOnce(output([extra], storedBlueprint));
+  try {
+    const original = await request();
+    await request("00000000-0000-4000-8000-000000000093");
+    await request("00000000-0000-4000-8000-000000000094");
+    const resumeId = "00000000-0000-4000-8000-000000000095";
+    await expect(processChunk(principal, { ...input, resumeId })).resolves.toMatchObject({ pending: true, focusedTargets: 2 });
+    const recovered = await request(resumeId);
+    expect(recovered.map.questions?.[0]).toEqual(original.map.questions?.[0]);
+    expect(recovered.map.questions?.map((item) => "objectiveId" in item && item.objectiveId)).toEqual([
+      first.objectiveId, percussion.id, another.id,
+    ]);
+    expect(new Set(recovered.map.questions?.map((item) => "id" in item && item.id)).size).toBe(3);
+    expect(generate.mock.calls.slice(3).map(([, options]) => options.coverage?.focus)).toEqual([percussion.id, percussion.id, another.id]);
+    await publish(recovered);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "complete",
+      educationalCoverage: { planned: 4, covered: 3, status: "complete", remaining: [] } });
+  } finally { generate.mockRestore(); }
+});
+
+it("replaces just the flagged V6 item in an otherwise finished window on continuation", async () => {
+  const { first, second, blueprint, output, request } = coverageStateFixture();
+  const flawed = { ...second, explanation: `${second.explanation} Khung hiển thị sẽ ghép thành phương án đúng.` };
+  const generation = vi.spyOn(quizLearning, "generateQuizV5")
+    .mockResolvedValueOnce(output([first, flawed])).mockResolvedValueOnce(output([second], [blueprint[1]]));
+  const resumeId = "00000000-0000-4000-8000-000000000083";
+  try {
+    const old = await request();
+    expect(old.map.segmentStatus).toBeUndefined();
+    expect(await request()).toEqual(old);
+    expect(generation).toHaveBeenCalledTimes(1);
+    const fixed = await request(resumeId);
+    expect(generation.mock.calls[1][1]).toMatchObject({ existing: old.map.questions?.slice(0, 1), revision: 1 });
+    expect(fixed.map.questions).toEqual([old.map.questions?.[0], { ...second, sectionId: "section-1" }]);
+    expect(old.map.questions?.[1]).toMatchObject(flawed);
+    expect(verifyMap(fixed.map, fixed.signature)).toBe(true);
+    expect(await request()).toEqual(fixed);
+    expect(await request(resumeId)).toEqual(fixed);
+    expect(generation).toHaveBeenCalledTimes(2);
+  } finally { generation.mockRestore(); }
+});
+
+it("edits the exact signed V6 item even if another item shares its objective", async () => {
+  const { first, second, output, request, publish } = coverageStateFixture();
+  const proof = [{ spanId: "p1b1", excerpt: second.sourceExcerpt, startPage: 1, endPage: 1 }];
+  const flagged = { ...second, sourceLocations: proof,
+    explanation: `${second.explanation} Khung hiển thị sẽ ghép thành phương án đúng.` };
+  const sibling = { ...first, id: "1-1-3", objectiveId: second.objectiveId,
+    question: "Dấu hiệu đau khi gõ cho biết điều gì về vùng quanh chóp?" };
+  const patch = { ...second, sourceLocations: proof, verificationStatus: "repaired" as const };
+  const generate = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first, flagged, sibling]))
+    .mockResolvedValueOnce(output([patch]));
+  try {
+    const old = await request();
+    const resumeId = "00000000-0000-4000-8000-000000000083";
+    const updated = await request(resumeId);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate.mock.calls[1][1]).toMatchObject({
+      existing: [old.map.questions![0], old.map.questions![2]], coverage: { repairItems: [old.map.questions![1]] },
+    });
+    expect(updated.map.questions).toEqual([
+      old.map.questions![0], { ...patch, sectionId: "section-1" }, old.map.questions![2],
+    ]);
+    expect(await request(resumeId)).toEqual(updated);
+    expect(verifyMap(updated.map, updated.signature)).toBe(true);
+    expect(old.map.questions![1]).toMatchObject(flagged);
+    await publish(updated);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "complete" });
+  } finally { generate.mockRestore(); }
+});
+
+it("keeps publication partial when targeted review cannot confirm a saved V6 item", async () => {
+  const { first, second, output, request, publish } = coverageStateFixture();
+  const flagged = { ...second, sourceLocations: [{ spanId: "p1b1", excerpt: second.sourceExcerpt, startPage: 1, endPage: 1 }],
+    explanation: `${second.explanation} Khung hiển thị sẽ ghép thành phương án đúng.` };
+  const generate = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first, flagged]))
+    .mockResolvedValueOnce(output([]));
+  try {
+    const old = await request();
+    const updated = await request("00000000-0000-4000-8000-000000000083");
+    expect(updated.map.questions).toEqual([old.map.questions![0]]);
+    expect(updated.map.planningLimitations?.join(" ")).toContain("còn 1 câu lỗi cần đánh giá lại");
+    await publish(updated);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "partial",
+      payload: { questions: [old.map.questions![0]] }, educationalCoverage: { covered: 1, status: "incomplete" } });
+    expect(old.map.questions![1]).toMatchObject(flagged);
+    expect(generate).toHaveBeenCalledTimes(2);
+  } finally { generate.mockRestore(); }
+});
+
+it("keeps a completed blueprint partial when a source section still has no task", async () => {
+  const { first, second, blueprint, output, request, publish } = coverageStateFixture();
+  const management = { ...blueprint[0], id: "st-management", ref: "t3", topic: "Xử trí",
+    k: "Tạm dừng tác nhân trong khi xác định nguyên nhân.", q: "Chọn biện pháp xử trí phù hợp." };
+  const newItem = { ...first, id: "1-1-3", question: "Biện pháp ban đầu khi gặp tác nhân là gì?", objectiveId: management.id,
+    options: ["Tạm dừng tiếp xúc", "Tăng tiếp xúc", "Ghi nhận mà tiếp tục tiếp xúc"] };
+  const generation = vi.spyOn(quizLearning, "generateQuizV5")
+    .mockResolvedValueOnce({ ...output([first, second]), unplannedManagement: ["2.1.4. Xử trí"] })
+    .mockResolvedValueOnce({ ...output([newItem], [management]), unplannedManagement: [] });
+  try {
+    const saved = await request();
+    expect(saved.map.retryWork).toEqual(["quiz-blueprint"]);
+    expect(saved.map.planningLimitations?.join(" ")).toContain("2.1.4. Xử trí");
+    await publish(saved);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "partial", resumable: true,
+      educationalCoverage: { planned: 2, covered: 2, status: "incomplete" } });
+    const resumed = await request("00000000-0000-4000-8000-000000000083");
+    expect(resumed.map.quizBlueprint).toEqual([...blueprint, management]);
+    expect(resumed.map.questions?.slice(0, 2)).toEqual(saved.map.questions);
+    await publish(resumed);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "complete",
+      educationalCoverage: { planned: 3, covered: 3, status: "complete" } });
+  } finally { generation.mockRestore(); }
+});
+
+it("credits a reverified V6 task at its original position without appending a copy", async () => {
+  const { first, second, blueprint, output, request, publish } = coverageStateFixture();
+  const reverified = { ...second, id: "author-id", sourceLocations: [
+    { spanId: "p1b1", excerpt: second.sourceExcerpt, startPage: 1, endPage: 1 },
+  ] };
+  const old = { ...reverified, id: second.id, objectiveId: undefined };
+  const generation = vi.spyOn(quizLearning, "generateQuizV5")
+    .mockResolvedValueOnce(output([first, old])).mockResolvedValueOnce(output([reverified], [blueprint[1]]));
+  try {
+    const saved = await request();
+    const fixed = await request("00000000-0000-4000-8000-000000000083");
+    expect(saved.map.questions?.[1]).toEqual({ ...old, sectionId: "section-1" });
+    expect(fixed.map.questions).toEqual([saved.map.questions?.[0], { ...reverified, id: old.id, sectionId: "section-1" }]);
+    expect(verifyMap(fixed.map, fixed.signature)).toBe(true);
+    await publish(fixed);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({
+      completion: "complete", educationalCoverage: { planned: 2, covered: 2, remaining: [] },
+    });
+  } finally { generation.mockRestore(); }
+});
+
+it("corrects a known Vietnamese rationale typo in a signed V6 revision without another inference", async () => {
+  const { first, second, output, request } = coverageStateFixture();
+  const typo = { ...second, explanation: "Đánh giá trường hợp sâu lộ tuxley." };
+  const generation = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first, typo]));
+  const resumeId = "00000000-0000-4000-8000-000000000083";
+  try {
+    const saved = await request();
+    expect(saved.map.segmentStatus).toBeUndefined();
+    const fixed = await request(resumeId);
+    expect(fixed.map.questions).toEqual([saved.map.questions?.[0],
+      { ...saved.map.questions?.[1], explanation: "Đánh giá trường hợp sâu lộ tủy." }]);
+    expect(saved.map.questions?.[1]).toMatchObject(typo);
+    expect(await request(resumeId)).toEqual(fixed);
+    expect(verifyMap(fixed.map, fixed.signature)).toBe(true);
+    expect(generation).toHaveBeenCalledTimes(1);
+  } finally { generation.mockRestore(); }
+});
+
+it("recounts V6 coverage after publication deduplication without offering an empty resume", async () => {
+  const { percussion, first, output, request, publish } = coverageStateFixture();
+  const duplicate = { ...first, id: "1-1-2", objectiveId: percussion.id };
+  const generation = vi.spyOn(quizLearning, "generateQuizV5").mockResolvedValueOnce(output([first, duplicate]));
+  try {
+    const saved = await request();
+    expect(saved.map.segmentStatus).toBeUndefined();
+    await publish(saved);
+    expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({
+      completion: "partial", resumable: false, educationalCoverage: {
+        planned: 2, covered: 1, status: "incomplete", remaining: [{ id: percussion.id }],
+      },
+      assessedObjectiveIds: [first.objectiveId],
+    });
+  } finally { generation.mockRestore(); }
 });
 
 it("reanchors one exact same-page witness for V5 and withholds an ambiguous witness", async () => {

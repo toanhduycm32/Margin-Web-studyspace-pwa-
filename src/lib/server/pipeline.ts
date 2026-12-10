@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import type { ChunkResult, DocumentSection, EvidenceMode, GenerationOperation, LearningObjective, MapRecord, ResponseType, SignedMap } from "@/lib/shared/types";
+import type { ChunkResult, DocumentSection, EvidenceMode, GenerationOperation, LearningObjective, MapRecord, QuizAssessmentOpportunity, QuizEducationalCoverage, QuizQuestion, QuizQuestionV2, QuizStudyGuide, ResponseType, SignedMap } from "@/lib/shared/types";
 import type { DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
-import { selectQuizPublication, selectUsefulQuestions } from "@/lib/shared/quiz";
+import { completesQuizTaskCoverage, selectQuizPublication, selectUsefulQuestions, usesDirectExaminationScope } from "@/lib/shared/quiz";
 import { QUESTION_FAMILIES, STUDY_RULE_VERSION, summaryProfile, type SummaryProfile } from "@/lib/shared/study-rules";
 import { signMap, verifyMap } from "./crypto";
 import { AppError } from "./errors";
@@ -12,6 +12,7 @@ import { checkpointEvidence, GenerationContinuation, withGenerationCheckpoints }
 import { driveCheckpointStore } from "./checkpoint-store";
 import { sectionQuestionFormats } from "../shared/learning-workload";
 import { sourceWindow, type BoundaryContext } from "../shared/source-context";
+import { polishMedicalTypography } from "../shared/medical-typography";
 import { assembleStudySummary, mergeSummarySelections, renderSummaryBlocks } from "../shared/summary-provenance";
 import { generateModelQuestions, generateModelSummary } from "./model-centric-generation";
 import { generateSummaryWork } from "./summary-work";
@@ -20,11 +21,13 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
-import { SOURCE_SPAN_FORMAT } from "../shared/source-catalog";
+import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
 import { generateQuizV5 } from "./quiz-learning-v5";
+import { quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
+import { quizTextIssue } from "./quiz-option-review";
 
 export type AiPrincipal = { sub: string; accessToken: string };
 
@@ -42,6 +45,7 @@ export type ChunkInput = {
   emptyPages: number[];
   text: string;
   boundaryContext?: BoundaryContext;
+  quizStudyGuide?: QuizStudyGuide;
   understanding?: DocumentUnderstandingChunk;
   semanticRef?: string;
   assessmentWorkVersion?: string;
@@ -66,9 +70,52 @@ const operationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const MAX_SEGMENT_RETRIES = 2;
 const activeSegments = new Map<string, Promise<ChunkResult>>();
 
+function focusedQuizTargets(map: MapRecord): string[] {
+  if (map.executionPlan !== NEMOTRON_QUIZ_COVERAGE_PLAN || map.segmentStatus !== "partial" || map.emptyPages.length) return [];
+  const revision = map.segmentRetry?.revision;
+  const beforeFocusedPass = revision === MAX_SEGMENT_RETRIES;
+  const beforeChoiceReview = revision === MAX_SEGMENT_RETRIES + 1 && !map.focusedChoiceReviewVersion;
+  if (!beforeFocusedPass && !beforeChoiceReview) return [];
+  const assessed = assessedObjectives(map.questions || []);
+  const pending = new Set(map.retryWork);
+  const targets = (map.quizBlueprint || []).filter(({ priority, id }) =>
+    priority === "essential" && !assessed.has(id) && pending.has(`quiz-opportunity:${id}`));
+  if (beforeChoiceReview && (targets.length !== 1 || targets[0].format !== "select_all" ||
+      !usesDirectExaminationScope(targets[0].q))) return [];
+  return targets.map(({ id }) => id);
+}
+
 function canResume(map: MapRecord) {
-  return map.segmentStatus === "partial" && (map.segmentRetry?.revision || 0) < MAX_SEGMENT_RETRIES &&
-    (map.retryWork ? map.retryWork.length > 0 : !map.emptyPages.length);
+  return map.segmentStatus === "partial" && ((map.segmentRetry?.revision || 0) < MAX_SEGMENT_RETRIES
+    ? (map.retryWork ? map.retryWork.length > 0 : !map.emptyPages.length)
+    : focusedQuizTargets(map).length > 0);
+}
+
+function validQuizStudyGuide(value: unknown): value is QuizStudyGuide {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => key !== "objectives" && key !== "patterns")) return false;
+  const { objectives, patterns } = value as QuizStudyGuide;
+  return Array.isArray(objectives) && objectives.length <= 8 &&
+    objectives.every((objective) => typeof objective === "string" && objective.length <= 400 && !!objective.trim()) &&
+    Array.isArray(patterns) && patterns.length <= 3 && new Set(patterns).size === patterns.length &&
+    patterns.every((pattern) => ["distinguish_findings", "compare_mechanisms", "interpret_case"].includes(pattern));
+}
+
+function assessedObjectives(questions: QuizQuestion[]) {
+  return new Set(questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []));
+}
+
+function educationalCoverage(blueprint: QuizAssessmentOpportunity[], questions: QuizQuestion[], processingIncomplete: boolean): QuizEducationalCoverage {
+  const targets = [...new Map(blueprint.map((task) => [task.id, task])).values()];
+  const assessed = assessedObjectives(questions);
+  const remaining = targets.filter((task) => task.priority === "essential" && !assessed.has(task.id))
+    .map(({ id, k, q }) => ({ id, concept: k, objective: q }));
+  return {
+    planned: targets.length,
+    covered: targets.filter(({ id }) => assessed.has(id)).length,
+    remaining,
+    status: processingIncomplete || !targets.length || remaining.length ? "incomplete" : "complete",
+  };
 }
 
 function validSection(section: DocumentSection | undefined, pageCount: number, startPage: number, endPage: number): boolean {
@@ -117,6 +164,8 @@ function validChunk(input: ChunkInput) {
   if (input.kind === "summary") {
     try { summaryProfile(input.summaryProfile); } catch { throw new AppError(400, "Choose a valid summary style."); }
   }
+  if (input.quizStudyGuide !== undefined && (input.kind !== "quiz" || !validQuizStudyGuide(input.quizStudyGuide)))
+    throw new AppError(400, "Ngữ cảnh mục tiêu và dạng bài ôn tập không hợp lệ.");
   if (input.repair !== undefined && (input.kind !== "quiz" || !Number.isInteger(input.repair?.round) ||
       input.repair.round < 1 || input.repair.round > 3 || !input.repair.base?.map ||
       typeof input.repair.base.signature !== "string")) throw new AppError(400, "Invalid quiz repair request.");
@@ -158,7 +207,8 @@ function mapIdentity(input: ChunkInput, textHash: string, executionPlan?: Genera
     chunkCount: input.chunkCount, pageCount: input.pageCount, startPage: input.startPage, endPage: input.endPage,
     objectives: input.objectives, excluded: input.excluded, planSignature: input.learningPlan?.signature,
     boundaryContextHash: boundaryContextHash(input.boundaryContext),
-    understandingHash: understandingHash(input.understanding), semanticRef: input.semanticRef })).digest("hex").slice(0, 20);
+    understandingHash: understandingHash(input.understanding), semanticRef: input.semanticRef,
+    quizStudyGuide: input.quizStudyGuide })).digest("hex").slice(0, 20);
 }
 
 function chunkMapName(input: ChunkInput, textHash: string, executionPlan?: GenerationOperation["executionPlan"]) {
@@ -178,6 +228,11 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     sourceMd5: input.sourceMd5, kind: input.kind });
   const executionPlan = operation?.executionPlan;
   const combined = isNemotronLearningPlan(executionPlan);
+  const coveredQuiz = input.kind === "quiz" && executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
+  if (coveredQuiz && input.boundaryContext)
+    window = sourceWindow(input.text, input.startPage, input.endPage, input.boundaryContext, input.section, true);
+  if (input.quizStudyGuide !== undefined && !coveredQuiz)
+    throw new AppError(409, "Lượt này không dùng ngữ cảnh mục tiêu của quy trình trắc nghiệm mới.");
   if ((adaptive || grounded) && input.section.role !== "front_matter" &&
       ((!combined && readableCharacters >= 40 && !input.semanticRef) || (input.excluded && readableCharacters > 0)))
     throw new AppError(400, "Phần học tập cần bản hiểu tài liệu khớp nguồn.");
@@ -243,12 +298,36 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   }
   let revision = 0;
   let replay = false;
+  const reviewContinuingQuiz = (map: MapRecord) => {
+    const flagged = new Set<string>();
+    const polished = new Map<string, QuizQuestionV2>();
+    if (!coveredQuiz || !map.quizBlueprint?.length) return { flagged, polished };
+    const catalog = sourceCatalog(window.text, { startPage: window.coreStartPage, endPage: window.coreEndPage }, true);
+    const clinical = quizAssessmentSkills(window.coreText, true).clinical;
+    const bound = new Set(clinical ? map.quizBlueprint.filter((item) => sourcePulpCase(item, catalog.spans)).map(({ id }) => id) : []);
+    for (const item of map.questions || []) {
+      if (!("id" in item)) continue;
+      const explanation = polishMedicalTypography(item.explanation);
+      const optionExplanations = item.optionExplanations.map(polishMedicalTypography);
+      const current = { ...item, explanation, optionExplanations };
+      if (quizTextIssue(current, window.text, clinical, !!item.objectiveId && bound.has(item.objectiveId))) flagged.add(item.id);
+      else if (explanation !== item.explanation || optionExplanations.some((value, index) => value !== item.optionExplanations[index])) {
+        polished.set(item.id, current);
+      }
+    }
+    return { flagged, polished };
+  };
+  let flaggedQuestions = new Set<string>();
+  let polishedQuestions = new Map<string, QuizQuestionV2>();
   while (previous) {
     checkSaved(previous);
     if ((previous.map.segmentRetry?.revision || 0) !== revision)
       throw new AppError(502, "Saved processing segment has the wrong revision.");
     replay ||= !!input.resumeId && previous.map.segmentRetry?.requestId === input.resumeId;
-    if (!canResume(previous.map)) return previous;
+    ({ flagged: flaggedQuestions, polished: polishedQuestions } = reviewContinuingQuiz(previous.map));
+    if (!canResume(previous.map) && !(revision < MAX_SEGMENT_RETRIES && (flaggedQuestions.size || polishedQuestions.size))) {
+      return previous;
+    }
     const next = await getMap(accessToken, revisionName(revision + 1));
     if (!next) break;
     previous = next;
@@ -260,11 +339,33 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   }
   const name = revisionName(revision);
   const prior = previous?.map;
+  const focusedTargets = prior ? focusedQuizTargets(prior) : [];
+  const priorQuestions = (prior?.questions || []).map((item) => "id" in item ? polishedQuestions.get(item.id) || item : item);
+  const retainedQuestions = priorQuestions.filter((item) => !("id" in item && flaggedQuestions.has(item.id)));
+  const priorTargets = new Set(prior?.quizBlueprint?.map(({ id }) => id));
+  const savedRepairItems = priorQuestions.filter((item): item is QuizQuestionV2 => "id" in item && flaggedQuestions.has(item.id) &&
+    !!item.objectiveId && priorTargets.has(item.objectiveId) && !!item.sourceLocations?.some(({ spanId }) => spanId)).slice(0, 3);
+  const targetedRepairs = new Set(savedRepairItems.map(({ id }) => id));
   const flightKey = JSON.stringify([sub, name]);
   const running = activeSegments.get(flightKey);
   if (running) return running;
+  async function persistMap(map: MapRecord) {
+    if (signal?.aborted) throw new AppError(499, "Processing stopped. Retry to reuse completed work.");
+    const signed = { map, signature: signMap(map) };
+    const persistStarted = Date.now();
+    await saveMap(accessToken, name, signed);
+    const persisted = await getMap(accessToken, name);
+    if (!persisted) throw new AppError(502, "Chưa xác nhận được phần học liệu đã lưu. Tiếp tục để dùng các bước đã đạt.");
+    const checked = checkSaved(persisted);
+    if (adaptive || grounded) console.info("ai_learning_persisted", { operationId: input.operationId, kind: input.kind,
+      group: input.chunkIndex + 1, elapsedMs: Date.now() - persistStarted, status: map.segmentStatus || "complete" });
+    return checked;
+  }
   const work = withGenerationCheckpoints(driveCheckpointStore(principal, name, input.documentId, input.sourceMd5,
     input.operationId), async () => {
+    if (prior && revision && input.resumeId && polishedQuestions.size && !flaggedQuestions.size && !canResume(prior)) {
+      return persistMap({ ...prior, questions: priorQuestions, segmentRetry: { revision, requestId: input.resumeId } });
+    }
     const disputedAges = conflictingAgeLines(input.text);
     const sourcePages = locatedSummaryLines(input.text, input.startPage);
     const disputedPages = [...new Set(disputedAges.map((number) => sourcePages[number - 1]?.page).filter((page): page is number => !!page))];
@@ -281,6 +382,9 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       wordTarget: input.wordTarget, plannedFormats: input.plannedFormats, plannedFamilies: input.plannedFamilies,
       evidenceMode: input.evidenceMode || "pdf", operationId: input.operationId,
       retryWork: [],
+      ...(prior?.focusedChoiceReviewVersion || prior?.quizBlueprint?.some(({ id, q, format }) =>
+        focusedTargets.includes(id) && format === "select_all" && usesDirectExaminationScope(q))
+        ? { focusedChoiceReviewVersion: 1 as const } : {}),
       ...(revision && input.resumeId ? { segmentRetry: { revision, requestId: input.resumeId } } : {}),
       planningLimitations: disputedPages.length ? [
         "Nguồn PDF trang " + disputedPages.join(", ") + " ghi hai mốc tuổi khác nhau cho cùng một sự kiện; không dùng chúng làm đáp án chắc chắn."
@@ -295,7 +399,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         concept: [target.concept, target.relation, target.condition].filter(Boolean).join(" · "),
         objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation" }));
     const modelsUsed = new Set(prior?.modelsUsed);
-    const evidence = (combined || !adaptive) && input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
+    const evidence = !coveredQuiz && (combined || !adaptive) && input.evidenceMode === "research" && !input.excluded && sourceText.length >= 40
       ? await checkpointEvidence(() => retrieveAssessmentEvidence(sourceText,
         classifyStudyDomain(`${input.section.title}\n${sourceText}`), input.section.title)) : [];
     if (evidence.length) map.evidenceReferences = evidence.map(({ title, year, url, kind, reviewedAt, license, pmcid }) =>
@@ -316,17 +420,79 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
       const started = Date.now();
       const learning = { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages };
-      const newQuiz = input.kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
+      const newQuiz = coveredQuiz || input.kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
       const onModel = (model: string) => { modelsUsed.add(model); };
-      const output = await withAiAdmission(principal, (reserve) => newQuiz
-        ? generateQuizV5(learning, { evidence, existing: prior?.questions || [], revision }, reserve, signal, onModel)
-        : generateNemotronWindow(learning, { evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan },
-          reserve, signal, onModel), trace);
+      type QuizOutput = Awaited<ReturnType<typeof generateQuizV5>>;
+      const output = await withAiAdmission<(QuizOutput | Awaited<ReturnType<typeof generateNemotronWindow>>) &
+      { savedRepair?: QuizOutput }>(principal, async (reserve) => {
+        if (!newQuiz) return generateNemotronWindow(learning, {
+          evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan,
+        }, reserve, signal, onModel);
+        const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide };
+        const savedRepair = savedRepairItems.length ? await generateQuizV5(learning, { evidence, existing: retainedQuestions,
+          revision, coverage: { ...quizCoverage, repairItems: savedRepairItems } }, reserve, signal, onModel) : undefined;
+        const verifiedRepairs = savedRepair?.questions.filter((item) => targetedRepairs.has(item.id)) ?? [];
+        const existing = [...retainedQuestions, ...verifiedRepairs];
+        const options = { evidence, existing, revision, ...(coveredQuiz ? { coverage: quizCoverage } : {}) };
+        if (!focusedTargets.length) {
+          if (savedRepair && prior && !canResume(prior) && targetedRepairs.size === flaggedQuestions.size)
+            return { ...savedRepair, questions: [], savedRepair };
+          return { ...await generateQuizV5(learning, options, reserve, signal, onModel), savedRepair };
+        }
+        // Keep checkpoint order stable across HTTP replays and don't replan this signed segment.
+        const results: Awaited<ReturnType<typeof generateQuizV5>>[] = [];
+        for (const [index, focus] of focusedTargets.entries()) {
+          const previousAdditions = results.flatMap(({ questions }) => questions);
+          const result = await generateQuizV5(learning, { ...options, coverage: { ...quizCoverage, focus },
+            existing: [...existing, ...previousAdditions] }, reserve, signal, onModel);
+          results.push({ ...result, questions: result.questions.filter(({ objectiveId }) => objectiveId === focus)
+            .map((question) => ({ ...question, id: `${question.id}-${index + 1}` })) });
+        }
+        return { ...results[0], questions: results.flatMap(({ questions }) => questions), savedRepair,
+          focusedOutcomes: results.map(({ questions, quizStages }, index) => ({
+            target: focusedTargets[index], accepted: questions.length, draft: quizStages?.draft,
+            normalized: quizStages?.normalized.total, blind: quizStages?.blind.total,
+            repairSubmitted: quizStages?.repairSubmitted, repaired: quizStages?.repaired,
+          })),
+          recovered: results.some(({ recovered }) => recovered),
+          conflictingStems: results.reduce((count, result) => count + result.conflictingStems, 0),
+          omitted: results.reduce((count, result) => count + result.omitted, 0),
+          reviewWithheld: results.reduce((count, result) => count + result.reviewWithheld, 0),
+          reviewRebound: results.reduce((count, result) => count + result.reviewRebound, 0),
+        };
+      }, trace);
       const understanding = output.understanding;
       if (input.kind === "quiz") {
+        const repairedItems = new Map(output.savedRepair?.questions.filter(({ id }) => targetedRepairs.has(id))
+          .map((question) => [question.id, question]));
         const additions = output.questions.map((question) => ({ ...question, sectionId: input.section.id,
           id: revision ? `r${revision}-${question.id}` : question.id }));
-        map.questions = [...(prior?.questions || []), ...additions];
+        const replacements = new Map(additions.filter(({ objectiveId }) => !!objectiveId).map((question) => [question.objectiveId!, question]));
+        const placed = new Set<string>();
+        let flaggedReplaced = 0;
+        const preserved = priorQuestions.flatMap<QuizQuestion>((item) => {
+          if (!("id" in item)) return [item];
+          const flagged = flaggedQuestions.has(item.id);
+          const repaired = repairedItems.get(item.id);
+          if (repaired && item.objectiveId === repaired.objectiveId) {
+            flaggedReplaced++;
+            return [{ ...repaired, sectionId: item.sectionId }];
+          }
+          const replacement = flagged && !targetedRepairs.has(item.id) && item.objectiveId ? replacements.get(item.objectiveId) :
+            coveredQuiz && !item.objectiveId ? additions.find((question) => completesQuizTaskCoverage(item, question)) : undefined;
+          if (!replacement || placed.has(replacement.id)) return flagged ? [] : [item];
+          placed.add(replacement.id);
+          if (flagged) flaggedReplaced++;
+          return [{ ...replacement, id: item.id }];
+        });
+        map.questions = [...preserved, ...additions.filter(({ id }) => !placed.has(id))];
+        if (flaggedQuestions.size) {
+          map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có ${flaggedQuestions.size} câu cũ cần kiểm lại. Đã giữ ${flaggedReplaced} câu sửa đạt.`);
+          if (flaggedReplaced < flaggedQuestions.size) {
+            map.segmentStatus = "partial";
+            map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} còn ${flaggedQuestions.size - flaggedReplaced} câu lỗi cần đánh giá lại. Bản lưu trước vẫn có thể mở.`);
+          }
+        }
         map.objectives = [...new Map([...(prior?.objectives || []), ...(understanding?.targets || []).map((target) => ({
           id: target.id || semanticTargetId(target), concept: [target.concept, target.condition].filter(Boolean).join(" · "),
           objective: target.assess, sourceExcerpt: target.sourceExcerpt!, family: "source_relation",
@@ -347,9 +513,39 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       if (output.omitted) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} đã bỏ ${output.omitted} mục thiếu cấu trúc hoặc dẫn chứng.`);
       if (output.conflictingStems) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có ${output.conflictingStems} nhóm câu được đánh dấu đáp án khác nhau.`);
       if (output.reviewWithheld) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} bỏ ${output.reviewWithheld} câu vì chưa xác nhận được đáp án hoặc tiền đề.`);
-      if (newQuiz && understanding?.targets.length) {
-        const assessed = new Set(map.questions?.flatMap((question) => "objectiveId" in question ? [question.objectiveId] : []));
-        const gaps = understanding.targets.filter(({ id }) => !assessed.has(id));
+      if (coveredQuiz) {
+        const current = "quizBlueprint" in output ? output.quizBlueprint ?? [] : [];
+        const persisted = new Map(prior?.quizBlueprint?.map((task) => [task.id, task]));
+        const settled = assessedObjectives(retainedQuestions);
+        for (const task of current) {
+          const previous = persisted.get(task.id);
+          if (!previous || !settled.has(task.id)) persisted.set(task.id, task);
+          else if (previous.priority !== "essential" && task.priority === "essential") {
+            persisted.set(task.id, { ...previous, priority: "essential" });
+          }
+        }
+        const blueprint = [...persisted.values()];
+        map.quizBlueprint = blueprint;
+        const unplanned = "unplannedManagement" in output ? output.unplannedManagement : undefined;
+        if (unplanned?.length) {
+          map.segmentStatus = "partial";
+          map.retryWork!.push("quiz-blueprint");
+          map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} chưa lập được câu hỏi có nguồn cho: ${unplanned.join("; ")}.`);
+        }
+        const coverage = educationalCoverage(blueprint, map.questions || [], false);
+        if (coverage.status === "incomplete") {
+          map.segmentStatus = "partial";
+          if (!coverage.planned) {
+            if (!unplanned?.length) map.retryWork!.push("quiz-blueprint");
+            map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} chưa xác lập được đích học có nguồn.`);
+          } else {
+            map.retryWork!.push(...coverage.remaining.map(({ id }) => `quiz-opportunity:${id}`));
+            map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} còn ${coverage.remaining.length} đích học trọng tâm chưa có câu đạt.`);
+          }
+        }
+      } else if (newQuiz && understanding?.targets.length) {
+        const assessed = assessedObjectives(map.questions || []);
+        const gaps = understanding.targets.filter(({ id }) => !id || !assessed.has(id));
         if (gaps.length) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} còn ${gaps.length} mục tiêu chưa có câu đã kiểm tra.`);
       }
       map.planningLimitations!.push(...(understanding?.limitations || []).map((message) =>
@@ -357,7 +553,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       console.info("ai_nemotron_integrated", { ...trace, elapsedMs: Date.now() - started, accepted,
         targets: understanding?.targets.length || 0, omitted: output.omitted, reviewWithheld: output.reviewWithheld,
         reviewRebound: output.reviewRebound, incomplete: !!map.retryWork?.length,
-        ...("quizStages" in output ? { quizStages: output.quizStages } : {}) });
+        ...(output.savedRepair ? { savedRepair: { selected: savedRepairItems.length,
+          admitted: output.savedRepair.questions.length, stages: output.savedRepair.quizStages } } : {}),
+        ...("focusedOutcomes" in output ? { focusedTargets: focusedTargets.length, focusedOutcomes: output.focusedOutcomes } :
+          "quizStages" in output ? { quizStages: output.quizStages } : {}) });
     } else if (input.kind === "summary") {
       try {
         const trace = { operationId: input.operationId, phase: grounded ? "summary_synthesis" : "summary_segment",
@@ -488,17 +687,13 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.planningLimitations!.push("Phần trang " + input.startPage + "–" + input.endPage + " chưa tạo được câu hỏi.");
       }
     } else map.questions = [];
-    if (signal?.aborted) throw new AppError(499, "Processing stopped. Retry to reuse completed work.");
     if (modelsUsed.size) map.modelsUsed = [...modelsUsed];
-    const signed = { map, signature: signMap(map) };
-    const persistStarted = Date.now();
-    await saveMap(accessToken, name, signed);
-    const persisted = await getMap(accessToken, name);
-    if (!persisted) throw new AppError(502, "Chưa xác nhận được phần học liệu đã lưu. Tiếp tục để dùng các bước đã đạt.");
-    const checked = checkSaved(persisted);
-    if (adaptive || grounded) console.info("ai_learning_persisted", { operationId: input.operationId, kind: input.kind,
-      group: input.chunkIndex + 1, elapsedMs: Date.now() - persistStarted, status: map.segmentStatus || "complete" });
-    return checked;
+    return persistMap(map);
+  }).catch((error: unknown) => {
+    if (focusedTargets.length && error instanceof GenerationContinuation) return {
+      pending: true as const, stage: error.message, focusedTargets: focusedTargets.length,
+    };
+    throw error;
   });
   activeSegments.set(flightKey, work);
   try { return await work; }
@@ -593,15 +788,23 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const artifactSections = input.partial ? sections.map((section, index) =>
     index === sections.length - 1 ? { ...section, endPage: coveredThroughPage } : section) : sections;
   const usedModels = [...new Set(maps.flatMap((map) => map.modelsUsed || []))];
-  const completion: "partial" | "complete" = input.partial || maps.some((map) => map.segmentStatus === "partial") ? "partial" : "complete";
-  const resumable = completion === "partial" ? !!input.partial || maps.some(canResume) : undefined;
-  const fingerprint = completion === "partial" ? signMap(maps).slice(0, 24) : undefined;
-  const artifactKey = fingerprint ? `${input.operationId}:partial:${maps.length}:${fingerprint}` : input.operationId;
+  const processingIncomplete = !!input.partial || maps.some((map) => map.segmentStatus === "partial");
+  const resumable = !!input.partial || maps.some(canResume);
+  const focusedRecoveryAvailable = maps.some((map) => focusedQuizTargets(map).length > 0);
+  const focusedRecoveryUsed = maps.some((map) => map.executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN &&
+    (map.segmentRetry?.revision || 0) > MAX_SEGMENT_RETRIES);
+  const focusedChoiceReviewUsed = maps.some((map) => map.focusedChoiceReviewVersion);
+  const publicationState = (incomplete: boolean) => {
+    if (!incomplete) return { artifactKey: input.operationId, completion: "complete" as const };
+    const fingerprint = signMap(maps).slice(0, 24);
+    // The same legacy maps may have been saved as exhausted under the older policy.
+    const suffix = focusedRecoveryAvailable ? ":focused" : "";
+    return { artifactKey: `${input.operationId}:partial:${maps.length}:${fingerprint}${suffix}`, completion: "partial" as const, resumable };
+  };
   const common = { schema: 2 as const, documentId: input.documentId, sourceMd5: input.sourceMd5,
     model: usedModels.join(" + ") || (isNemotronLearningPlan(operation?.executionPlan) ? NEMOTRON_MODEL : modelName()), modelsUsed: usedModels,
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
-    completion, ...(resumable === undefined ? {} : { resumable }),
     generation: { operationId: input.operationId, startedAt: operation.startedAt },
     learningObjectives: [...new Map(maps.flatMap((map) => map.objectives || [])
       .map((objective) => [objective.id, objective])).values()],
@@ -609,6 +812,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     evidenceMode: input.evidenceMode || "pdf",
     evidenceReferences: [...new Map(maps.flatMap((map) => map.evidenceReferences || []).map((item) => [item.url, item])).values()] };
   if (input.kind === "summary") {
+    const { artifactKey, ...publication } = publicationState(processingIncomplete);
     if (maps.some((map) => !map.digest)) throw new AppError(400, "Section summary is missing.");
     const studySections = input.summaryWorkVersion ? assembleStudySummary(artifactSections, maps) : undefined;
     if (studySections && !studySections.some((section) => section.blocks.length))
@@ -636,10 +840,11 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     const note = emptyPages.length ? `\n\nKhông trích xuất được chữ ở ${emptyPages.length} trang: ${emptyPages.join(", ")}. Chưa diễn giải bản quét, sơ đồ và nội dung hình ảnh.` : "";
     const unfinished = input.partial ? `\n\nĐã xử lý tới trang ${coveredThroughPage}/${pageCount}; các trang sau chưa được tóm tắt.` : "";
     const text = `${paragraphs.join("\n\n")}\n\n${note}${unfinished}`.trim();
-    return saveArtifact(accessToken, { ...common, kind: "summary", summaryProfile: input.summaryProfile,
+    return saveArtifact(accessToken, { ...common, ...publication, kind: "summary", summaryProfile: input.summaryProfile,
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
-  const newQuiz = operation.executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
+  const coveredQuiz = operation.executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
+  const newQuiz = coveredQuiz || operation.executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
   const groundedPublication = newQuiz || operation.executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION || isNemotronLearningPlan(operation.executionPlan));
   if (newQuiz && maps.some(({ questions }) => questions?.some((question) => !("verificationStatus" in question) ||
@@ -656,8 +861,14 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const assessedSectionIds = [...new Set(maps.filter((map) => map.questions?.some((question) =>
     !groundedPublication || included.has(question))).map((map) => map.section!.id))];
   if (conflictingStems) common.planningLimitations.push(`Đã bỏ ${conflictingStems} nhóm câu trùng nội dung và nguồn vì đáp án được đánh dấu khác nhau.`);
-  return saveArtifact(accessToken, { ...common, kind: "quiz", assessedSectionIds,
+  const coverage = coveredQuiz
+    ? educationalCoverage(maps.flatMap((map) => map.quizBlueprint || []), questions, processingIncomplete) : undefined;
+  const { artifactKey, ...publication } = publicationState(processingIncomplete || coverage?.status === "incomplete");
+  return saveArtifact(accessToken, { ...common, ...publication, kind: "quiz", assessedSectionIds,
+    ...(coverage ? { educationalCoverage: coverage } : {}),
+    ...(focusedRecoveryUsed && publication.completion === "partial" ? { focusedRecoveryUsed: true as const } : {}),
+    ...(focusedChoiceReviewUsed ? { focusedChoiceReviewVersion: 1 as const } : {}),
     requestedQuestionCount: input.assessmentWorkVersion ? undefined : input.requestedCount,
-    assessedObjectiveIds: [...new Set(questions.flatMap((question) => "objectiveId" in question && question.objectiveId ? [question.objectiveId] : []))],
+    assessedObjectiveIds: [...assessedObjectives(questions)],
     payload: { questions } }, artifactKey);
 }

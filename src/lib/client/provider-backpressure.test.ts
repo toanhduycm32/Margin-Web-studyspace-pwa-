@@ -3,6 +3,23 @@ import { ProviderBackpressure } from "./provider-backpressure";
 
 afterEach(() => vi.useRealTimers());
 
+it("resets the delay after recovery without prematurely restoring worker capacity", () => {
+  const pressure = new ProviderBackpressure(5);
+  pressure.throttle(1000, 0);
+  pressure.success(15_000); // a previous in-flight result during cooldown
+  pressure.throttle(1000, 20_000);
+  expect(pressure.readyAt).toBe(60_000);
+  pressure.throttle(1000, 60_000);
+  expect(pressure.readyAt).toBe(140_000);
+  pressure.success(140_001);
+  expect(pressure.workerLimit).toBe(2);
+  pressure.throttle(1000, 141_000);
+  expect(pressure.readyAt).toBe(161_000);
+  expect(pressure.workerLimit).toBe(1);
+  pressure.throttle(180_000, 161_000);
+  expect(pressure.readyAt).toBe(341_000);
+});
+
 it("releases waiting requests gradually after provider throttling and restores capacity", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(0);

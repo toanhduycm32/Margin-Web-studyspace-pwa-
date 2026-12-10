@@ -1,5 +1,5 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import type { DocumentSection } from "@/lib/shared/types";
+import type { DocumentSection, QuizStudyGuide } from "@/lib/shared/types";
 import type { TextPage } from "./extract";
 
 type Marker = { page: number; title: string; source: "outline" | "heading" };
@@ -76,6 +76,92 @@ export function sectionLearningText(pages: TextPage[], sections: DocumentSection
       return { page: page.page, text: kept.join("\n") };
     });
   });
+}
+
+const objectiveHeading = /^(?:MỤC TIÊU(?: HỌC TẬP| BÀI HỌC)?|(?:LEARNING )?OBJECTIVES)\s*[:.]?$/iu;
+const objectiveLead = /^(?:sau khi học|học xong|kết thúc bài|after (?:studying|completing)|by the end|students? (?:can|will)|you (?:can|will))\b/iu;
+const objectiveItem = /^(?:(\d{1,2})[.)]|[-•–])\s+((?:trình bày|mô tả|giải thích|phân biệt|so sánh|liệt kê|nêu|nhận biết|nhận diện|xác định|phân tích|định nghĩa|vận dụng|áp dụng|hiểu|biết|describe|explain|distinguish|compare|list|identify|analy[sz]e|define|apply)(?=\s|$).*)$/iu;
+const exerciseHeading = /^(?:TỰ LƯỢNG GIÁ|TỰ ĐÁNH GIÁ|CÂU HỎI (?:ÔN TẬP|TỰ LƯỢNG GIÁ)|SELF[- ]ASSESSMENT|REVIEW QUESTIONS|EXERCISES)\s*[:.]?$/iu;
+const referenceHeading = /^(?:TÀI LIỆU THAM KHẢO|REFERENCES|BIBLIOGRAPHY|ĐÁP ÁN|ANSWER KEY)\s*[:.]?$/iu;
+const exerciseStem = /^(?:(?:Câu|Question)\s+)?\d{1,3}[.):-]\s*(.*)$/iu;
+const choiceLine = /^[A-H][.)]\s+/u;
+
+// Only recognize an explicit opening list. Ambiguous headings and ordinary
+// paragraphs stay in the evidence instead of being assigned a different role.
+function openingObjectives(lines: string[]) {
+  const start = lines.slice(0, 24).findIndex((line) => objectiveHeading.test(line.trim()));
+  if (start < 0) return { lines, objectives: [] };
+  let end = start + 1;
+  while (end < lines.length && end - start <= 5 &&
+    (!lines[end].trim() || objectiveLead.test(lines[end].trim()))) end++;
+  const objectives: string[] = [];
+  let lastNumber = 0;
+  while (end < lines.length) {
+    const match = objectiveItem.exec(lines[end].trim());
+    if (!match || (match[1] && Number(match[1]) !== lastNumber + 1)) break;
+    if (match[1]) lastNumber++;
+    let objective = match[2];
+    end++;
+    while (end < lines.length && /^\p{Ll}/u.test(lines[end].trim()) && !/[.!?;:]\s*$/u.test(objective) &&
+      objective.length + lines[end].length < 400) {
+      objective += " " + lines[end].trim();
+      end++;
+    }
+    if (objectives.length < 8) objectives.push(objective.slice(0, 400));
+    const next = lines[end]?.trim() === "" ? objectiveItem.exec(lines[end + 1]?.trim() || "") : null;
+    if (next && (!next[1] || Number(next[1]) === lastNumber + 1)) end++;
+  }
+  // A removed objective list leaves a source boundary. Do not let the
+  // source catalog join the preceding byline and the first teaching text.
+  return objectives.length ? { lines: [...lines.slice(0, start), "", ...lines.slice(end)], objectives } : { lines, objectives };
+}
+
+export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[]) {
+  const guides = new Map<string, QuizStudyGuide>();
+  const instructional = sections.flatMap((section) => {
+    const objectives: string[] = [];
+    const patterns = new Set<QuizStudyGuide["patterns"][number]>();
+    let role: "instruction" | "exercise" | "excluded" = section.role === "front_matter" ? "excluded" : "instruction";
+    let stem = "";
+    const assessStem = () => {
+      if (/bệnh nhân|người bệnh|tình huống|ca lâm sàng|\bpatient\b|\bcase\b/iu.test(stem)) patterns.add("interpret_case");
+      if (/triệu chứng|dấu hiệu|chẩn đoán|phân biệt|findings?|diagnos|distinguish/iu.test(stem)) patterns.add("distinguish_findings");
+      if (/cơ chế|(?:yếu tố|nguyên nhân).*(?:nào|trừ)|so sánh|mechanisms?|compare/iu.test(stem)) patterns.add("compare_mechanisms");
+      stem = "";
+    };
+    const selected = pages.slice(section.startPage - 1, section.endPage).map((page) => {
+      let lines = page.text.normalize("NFC").split(/\r?\n/u);
+      if (page.page === section.startPage && role === "instruction") {
+        const opening = openingObjectives(lines);
+        lines = opening.lines;
+        objectives.push(...opening.objectives);
+      }
+      const kept: string[] = [];
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (role === "excluded") break;
+        if (referenceHeading.test(line)) {
+          assessStem();
+          role = "excluded";
+        } else if (exerciseHeading.test(line)) {
+          assessStem();
+          role = "exercise";
+        } else if (role === "instruction") {
+          kept.push(raw);
+        } else {
+          const next = exerciseStem.exec(line);
+          if (next || choiceLine.test(line)) assessStem();
+          if (next) stem = next[1].slice(0, 400);
+          else if (stem && line && !choiceLine.test(line)) stem = (stem + " " + line).slice(0, 400);
+        }
+      }
+      return { page: page.page, text: kept.join("\n") };
+    });
+    assessStem();
+    if (objectives.length || patterns.size) guides.set(section.id, { objectives, patterns: [...patterns] });
+    return selected;
+  });
+  return { pages: instructional, guides };
 }
 
 async function outlineMarkers(pdf: PDFDocumentProxy): Promise<Marker[]> {

@@ -5,17 +5,20 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
+import { finalizeRequest } from "@/lib/client/finalize-request";
 import { extractTextPages, type TextPage } from "@/lib/client/extract";
-import { documentSections, sectionLearningText } from "@/lib/client/structure";
+import { documentSections, quizStudyMaterials, sectionLearningText } from "@/lib/client/structure";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_COVERAGE_CONTINUATION_STEPS, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
+import { otherQuizGaps, quizPracticeNavigation } from "@/lib/client/quiz-practice-navigation";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
 import { learningSource, summaryBoundaryContext } from "@/lib/client/learning-source";
+import { learningRequest } from "@/lib/client/learning-request";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { artifactResumeOperation, generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
 import type { ArtifactRecord, AttemptRecord, ChunkProgress, DocumentRecord, DriveFile, GenerationIntent, GenerationOperation, QuizQuestion, RecoverableGeneration, SignedMap, SummaryStudySection } from "@/lib/shared/types";
@@ -26,21 +29,6 @@ type ArtifactItem = { id: string; kind: string; sourceMd5: string; createdAt: st
   resumeOperationId?: string };
 type ReaderLearningResources = { artifacts: ArtifactItem[]; recoverable?: RecoverableGeneration[] };
 type Running = { stage: string; done: number; total: number; detail?: string; committing?: boolean; paused?: boolean };
-
-function retryableAiRequest(error: unknown): error is ApiError {
-  return error instanceof ApiError && (["PROVIDER_THROTTLED", "PROVIDER_COOLDOWN",
-    "PROVIDER_UPSTREAM", "PROVIDER_NETWORK", "PROVIDER_TIMEOUT",
-    "AI_PROCESS_SATURATED"].includes(error.code || "") || error.status === 504);
-}
-
-function retryDelay(delay: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(new Error("Đã dừng xử lý."));
-  return new Promise((resolve, reject) => {
-    const abort = () => { clearTimeout(timer); reject(new Error("Đã dừng xử lý.")); };
-    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, delay);
-    signal.addEventListener("abort", abort, { once: true });
-  });
-}
 
 const workRevision = (kind: "summary" | "quiz") => kind === "quiz" ? ASSESSMENT_WORK_VERSION : SUMMARY_WORK_VERSION;
 
@@ -371,7 +359,9 @@ export default function ReaderClient({ id }: { id: string }) {
       }
       const executionPlan = opened.operation?.executionPlan;
       const combined = isNemotronLearningPlan(executionPlan);
-      const semanticPlan = learningSource(pages, learningPages, sections, executionPlan, kind);
+      const coverageQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
+      const quizMaterials = coverageQuiz ? quizStudyMaterials(pages, sections) : undefined;
+      const semanticPlan = learningSource(pages, quizMaterials?.pages ?? learningPages, sections, executionPlan, kind);
       const chunks = semanticPlan.coverage;
       if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
       const sectionSizes = new Map(sections.map((section) => [section.id,
@@ -382,13 +372,15 @@ export default function ReaderClient({ id }: { id: string }) {
       const chunkBodies = chunks.map((chunk, index) => {
         const sectionSize = sectionSizes.get(chunk.section!.id) || chunk.text.length;
         const wordTarget = profile ? Math.min(1800, Math.max(20, Math.round(sectionWordTarget(profile, sectionSize) * chunk.text.length / sectionSize))) : undefined;
-        const boundaryContext = kind === "summary" || indexed ? summaryBoundaryContext(chunks, index) : undefined;
+        const boundaryContext = kind === "summary" || indexed || coverageQuiz
+          ? summaryBoundaryContext(chunks, index, coverageQuiz) : undefined;
         if (indexed && chunk.groupIndex !== null && boundaryContext) boundaries.set(chunk.groupIndex, boundaryContext);
+        const quizStudyGuide = chunk.groupIndex === null ? undefined : quizMaterials?.guides.get(chunk.section.id);
         return { kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
           chunkIndex: index, chunkCount: chunks.length, startPage: chunk.startPage, endPage: chunk.endPage,
           pageCount: pdf.numPages, requestedCount, emptyPages: chunk.emptyPages, text: chunk.text,
           section: chunk.section, excluded: chunk.excluded, summaryProfile: profile, wordTarget, evidenceMode,
-          boundaryContext,
+          boundaryContext, ...(quizStudyGuide ? { quizStudyGuide } : {}),
           ...contracts };
       });
       const stage = !combined && intent === "resume" ? "Đang tiếp tục lượt cũ với MiniMax" :
@@ -402,31 +394,20 @@ export default function ReaderClient({ id }: { id: string }) {
       const backpressure = new ProviderBackpressure(Math.min(6, Math.max(1, config.aiWorkers || 5)));
       const semanticRefs: string[] = [];
       async function requestLearning<T>(path: string, body: string): Promise<T> {
-        for (let retry = 0; ; retry++) {
-          await waitUntilReady();
-          await backpressure.wait(controller.signal, false);
-          try {
-            const response = await api<T>(path, { method: "POST", signal: controller.signal, body });
-            setRunning((old) => old?.detail ? { ...old, detail: undefined } : old);
-            return response;
-          } catch (caught) {
-            if (!retryableAiRequest(caught) || retry === 4 || controller.signal.aborted) throw caught;
-            if ((caught.status === 504 || caught.code === "PROVIDER_TIMEOUT") && retry > 0) throw caught;
-            if (caught.code === "PROVIDER_THROTTLED") {
-              backpressure.pause(caught.retryAfterMs);
-              setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi. Margin sẽ thử lại." }));
-            }
-            if (caught.code === "PROVIDER_COOLDOWN") backpressure.pause(caught.retryAfterMs);
-            await retryDelay(1000 * 2 ** retry + Math.random() * 500, controller.signal);
-          }
-        }
+        const response = await learningRequest(backpressure, controller.signal, waitUntilReady,
+          () => api<T>(path, { method: "POST", signal: controller.signal, body }),
+          () => setRunning((old) => old && ({ ...old, detail: "NVIDIA đang giới hạn lượt gọi. Margin sẽ thử lại." })));
+        setRunning((old) => old?.detail ? { ...old, detail: undefined } : old);
+        return response;
       }
       async function learningStep<T extends object>(path: string, body: object, sectionTitle: string): Promise<T> {
         const payload = JSON.stringify(body);
-        const steps = executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN ? QUIZ_REPAIR_CONTINUATION_STEPS : 2;
+        let steps = coverageQuiz ? QUIZ_COVERAGE_CONTINUATION_STEPS :
+          executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN ? QUIZ_REPAIR_CONTINUATION_STEPS : 2;
         for (let step = 0; step < steps; step++) {
           const response = await requestLearning<T | ChunkProgress>(path, payload);
           if (!("pending" in response)) return response;
+          if (coverageQuiz && response.focusedTargets) steps = QUIZ_COVERAGE_CONTINUATION_STEPS * response.focusedTargets;
           setRunning((old) => old && ({ ...old, stage: response.stage, detail: sectionTitle }));
         }
         throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");
@@ -438,7 +419,7 @@ export default function ReaderClient({ id }: { id: string }) {
           [chunk.groupIndex], priority: chunk.excluded ? 2 : 0 })),
       ];
       const pool = await runDependentWorkPool<string | SignedMap>(jobs,
-        () => backpressure.limit + 4, async (jobIndex) => {
+        () => backpressure.workerLimit, async (jobIndex) => {
         if (jobIndex < semanticTotal) {
           const group = semanticPlan.groups[jobIndex];
           const { ref } = await learningStep<{ ref: string }>("/api/ai/understand",
@@ -465,9 +446,9 @@ export default function ReaderClient({ id }: { id: string }) {
       await waitUntilReady();
       setRunning({ stage: kind === "summary" ? "Đang lưu tóm tắt" : "Đang lưu trắc nghiệm",
         done: totalSteps, total: totalSteps, committing: true });
-      const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
-        body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
-          summaryProfile: profile, evidenceMode, ...contracts, maps: signed }) });
+      const result = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", await finalizeRequest({
+        kind, operationId, documentId: id, sourceMd5: file.md5Checksum, requestedCount,
+        summaryProfile: profile, evidenceMode, ...contracts, maps: signed }));
       if (!result.artifact.resumable) {
         expiredOperations.current.add(operationId);
         forgetGeneration(operationKey, ...generationStorage(), operationId, result.artifact.completion === "complete");
@@ -491,10 +472,9 @@ export default function ReaderClient({ id }: { id: string }) {
       if (!controller.signal.aborted && operationId && signed.length > 0 && signed.length < totalChunks &&
           !(caught instanceof ApiError && caught.code === "GENERATION_SUPERSEDED")) {
         try {
-          const partial = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", { method: "POST",
-            body: JSON.stringify({ kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
-              requestedCount, summaryProfile: profile, evidenceMode,
-              ...contracts, maps: signed, partial: true }) });
+          const partial = await api<{ artifact: ArtifactRecord }>("/api/ai/finalize", await finalizeRequest({
+            kind, operationId, documentId: id, sourceMd5: file.md5Checksum,
+            requestedCount, summaryProfile: profile, evidenceMode, ...contracts, maps: signed, partial: true }));
           resourceRequestRef.current++;
           activeIdRef.current = partial.artifact.id;
           setActive(partial.artifact); setAnswers([]); setSubmitted(null); setPreviousAttempt(null); setQuizPage(0);
@@ -564,15 +544,15 @@ export default function ReaderClient({ id }: { id: string }) {
 
   if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
   const activeResumeOperation = artifactResumeOperation(active, artifacts, file.md5Checksum);
+  const educationalCoverage = active?.kind === "quiz" ? active.educationalCoverage : undefined;
+  const supportingGaps = otherQuizGaps(active);
+  const usesExternalEvidence = active?.evidenceMode === "research" && !educationalCoverage;
   const questions = active?.kind === "quiz" ? (active.payload as { questions: QuizQuestion[] }).questions : [];
   const olderArtifacts = artifacts.filter((item, index) => artifacts.findIndex((candidate) =>
     candidate.kind === item.kind && candidate.completion === item.completion) !== index);
-  const groups = questionGroups(questions, active?.sections);
+  const { groups, group, groupTopics, selectedTopic, visibleItems } =
+    quizPracticeNavigation(questions, questionGroups(questions, active?.sections), quizPage, subtopic, !!submitted);
   const quizPageCount = groups.length;
-  const group = groups[quizPage];
-  const groupTopics = [...new Set((group?.indices || []).flatMap((i) => "subtopic" in questions[i] && questions[i].subtopic ? [questions[i].subtopic!] : []))];
-  const selectedTopic = groupTopics.includes(subtopic) ? subtopic : "";
-  const visibleIndices = (group?.indices || []).filter((i) => !selectedTopic || "subtopic" in questions[i] && questions[i].subtopic === selectedTopic);
   const answeredCount = questions.filter((question, index) => (answers[index] || []).length > 0 &&
     (responseType(question) !== "select_n" || (answers[index] || []).length === ("selectionCount" in question ? question.selectionCount : 1))).length;
   const chooseAnswer = (question: QuizQuestion, questionIndex: number, optionIndex: number) => {
@@ -613,15 +593,30 @@ export default function ReaderClient({ id }: { id: string }) {
       {running && <div className="processing"><div className="processing-symbol">✦</div><h3>{running.paused ? "Tạm nghỉ — trở lại Margin và kết nối mạng để tiếp tục" : running.stage}</h3>{running.detail && <p>{running.detail}</p>}<ProcessingElapsed startedAt={processingStartedRef.current} /><p>{running.stage === "Đang đọc toàn bộ tài liệu" ? `${running.done}/${running.total} trang` : `${running.done}/${running.total} phần đã hoàn tất`}</p><div className="progress-track"><div style={{ width: `${Math.round(running.done / Math.max(1, running.total) * 100)}%` }} /></div><p className="quiet">Bạn có thể đóng bảng này để đọc tiếp. Khi chuyển ứng dụng, khóa máy hoặc mất mạng, việc tạo có thể tạm dừng. Mở lại Margin trên trình duyệt này và chọn Tiếp tục để dùng các bước đã lưu vào Drive.</p><button className="text-link" disabled={running.committing} onClick={() => abortRef.current?.abort()}>{running.committing ? "Đang xác nhận lưu vào Drive…" : "Dừng xử lý"}</button></div>}{active ? <>
         <button className="text-link back-to-tools" onClick={() => { resourceRequestRef.current++; activeIdRef.current = null; setActive(null); setAnswers([]); setSubmitted(null); }}>← Học liệu của tài liệu</button>
         <p className="resource-meta">Đã tạo {humanDate(active.createdAt)} · {active.readablePages}/{active.pageCount} trang trích xuất được văn bản{active.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}</p>
-        {active.completion === "partial" && <div className="coverage-warning">{active.kind === "quiz" ?
+        {educationalCoverage && <div className={educationalCoverage.status === "incomplete" ? "coverage-warning" : "resource-meta"}>
+          <p>Đã xử lý đến trang {active.coveredThroughPage ?? active.pageCount}/{active.pageCount} và lưu {questions.length} câu.</p>
+          <p>{educationalCoverage.covered}/{educationalCoverage.planned} mục tiêu đã có câu đánh giá.</p>
+          {educationalCoverage.status === "incomplete" && <p>{activeResumeOperation
+            ? "Bạn có thể tiếp tục bổ sung phần còn thiếu."
+            : "Bản này còn một số phần chưa hoàn tất. Bạn vẫn có thể làm các câu đã lưu và xem lại nguồn."}</p>}
+          {!!educationalCoverage.remaining.length && <details><summary>Mục tiêu trọng tâm còn thiếu</summary><ul>
+            {educationalCoverage.remaining.map(({ id, concept, objective }) => <li key={id}>{objective || concept}</li>)}
+          </ul></details>}
+          {!!supportingGaps.length && <details><summary>Mục tiêu bổ trợ chưa có câu hỏi · {supportingGaps.length}</summary><ul>
+            {supportingGaps.map(({ id, concept, objective }) => <li key={id}>{objective || concept}</li>)}
+          </ul></details>}
+          {activeResumeOperation && <button className="text-link" disabled={!!running || !pdf}
+            onClick={() => void run(active.kind, "resume", activeResumeOperation)}>Tiếp tục mục tiêu còn thiếu</button>}
+        </div>}
+        {!educationalCoverage && active.completion === "partial" && <div className="coverage-warning">{active.kind === "quiz" ?
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang và tạo ${(active.payload as { questions: QuizQuestion[] }).questions.length} câu (mục tiêu gợi ý: ${active.requestedQuestionCount || "không đặt"}). Các câu đã lưu có thể sử dụng; xem lưu ý về nguồn bên dưới. ` :
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang; một số phần chưa tạo được tóm tắt. `}Bản hoàn chỉnh trước đó, nếu có, vẫn được giữ trong Drive.
           {activeResumeOperation && <button className="text-link" disabled={!!running || !pdf}
             onClick={() => void run(active.kind, "resume", activeResumeOperation)}>Tiếp tục phần còn thiếu</button>}</div>}
-        {active.evidenceMode !== "research" && <p className="resource-meta">{active.kind === "quiz"
+        {!usesExternalEvidence && <p className="resource-meta">{active.kind === "quiz"
           ? "Câu hỏi chọn lọc từ PDF; không thay thế việc đọc toàn bộ tài liệu."
           : "Tóm tắt từ văn bản PDF; chưa đối chiếu nguồn ngoài."}</p>}
-        {active.evidenceMode === "research" && (active.evidenceReferences?.length
+        {usesExternalEvidence && (active.evidenceReferences?.length
           ? <details className="coverage-warning"><summary><strong>Nguồn bổ sung đã cung cấp · {active.evidenceReferences.length}</strong></summary><p>Các nguồn này có vai trò khác nhau và không tự xác minh từng câu hỏi: {active.evidenceReferences.map((reference, index) =>
             <span key={reference.url}>{index ? "; " : ""}<a href={reference.url} target="_blank" rel="noopener noreferrer">{reference.title} ({reference.year})</a>{reference.kind === "assessment_pattern" ? " — cách cấu tạo câu, không là chứng cứ đáp án" : reference.kind === "case_report" ? " — ca bệnh riêng lẻ" : reference.kind === "curated_guideline_note" ? ` — ghi chú đối chiếu ${reference.reviewedAt || "đã tuyển chọn"}` : " — tóm lược nghiên cứu"}</span>)}</p></details>
           : <p className="coverage-warning">Chưa lấy được nguồn ngoài phù hợp. Học liệu này chỉ dựa trên PDF.</p>)}
@@ -634,9 +629,9 @@ export default function ReaderClient({ id }: { id: string }) {
           {submitted && <div className="quiz-score"><strong>{submitted.score}/{submitted.questionCount}</strong><span>câu trả lời đúng</span></div>}
           <p className="resource-meta">Đã trả lời {answeredCount}/{questions.length} câu</p>
           {!!groups.length && <div className="lesson-navigation"><label>Bài đang học<select value={quizPage} onChange={(e) => { setQuizPage(Number(e.target.value)); setSubtopic(""); }}>{groups.map((g, i) => <option value={i} key={g.id}>{g.title} · {g.indices.filter((index) => !!answers[index]?.length).length}/{g.indices.length} câu</option>)}</select></label>
-            {!!groupTopics.length && <label>Đề mục<select value={selectedTopic} onChange={(e) => setSubtopic(e.target.value)}><option value="">Tất cả đề mục</option>{groupTopics.map((t) => <option key={t}>{t}</option>)}</select></label>}
+            {!!groupTopics.length && <label>Đề mục<select value={selectedTopic} onChange={(e) => setSubtopic(e.target.value)}><option value="">Tất cả đề mục</option>{groupTopics.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
             <button className="text-link" onClick={() => jumpToPage(group.startPage)}>Đọc bài trong PDF · trang {group.startPage} ↗</button></div>}
-          {visibleIndices.map((index) => {
+          {visibleItems.map(({ index, topic }) => {
             const question = questions[index];
             const selected = answers[index] || [];
             const correct = correctOptionIds(question);
@@ -647,7 +642,7 @@ export default function ReaderClient({ id }: { id: string }) {
               ? question.sourceLocations : [{ startPage: question.startPage, endPage: question.endPage, excerpt: question.sourceExcerpt }];
             return <section className="quiz-question" key={"id" in question ? question.id : index}>
               <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button>{"grounding" in question && question.grounding === "clinical_research" ? " · CA LÂM SÀNG THAM KHẢO" : ""}</div>
-              {"subtopic" in question && question.subtopic && <p className="question-topic">{question.subtopic}</p>}
+              {topic && <p className="question-topic">{topic}</p>}
               {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{repairVietnameseWordMixups(question.clinicalCase)}</p></div>}
               <h3>{repairVietnameseWordMixups(question.question)}</h3>
               <p className="question-instruction">{format === "single_best" ? "Chọn một đáp án đúng nhất." : format === "select_n"

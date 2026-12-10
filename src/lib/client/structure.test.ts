@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectHeadingSections, documentSections, sectionLearningText } from "./structure";
+import { detectHeadingSections, documentSections, quizStudyMaterials, sectionLearningText } from "./structure";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { partitionSectionPages } from "./extract";
 
@@ -41,5 +41,37 @@ describe("source structure and processing segments", () => {
     expect(sections[0]).toMatchObject({ startPage: 1, endPage: 5, role: "front_matter" });
     expect(sections[1]).toMatchObject({ startPage: 6, role: "instruction" });
     expect(sectionLearningText(pages, sections).slice(0, 5).every((page) => page.text === "")).toBe(true);
+  });
+
+  it("separates explicit goals and abstract exercise patterns while preserving teaching before both exercise sections", () => {
+    const pages = [
+      { page: 1, text: "BÀI 1. CHỈ SỐ NHA CHU\nTác giả chương\nMỤC TIÊU\nSau khi học xong có thể:\n1. Mô tả chỉ số\n2. Phân biệt\ncác tiêu chí liên quan\nMô nha chu và các dấu hiệu khám.\nTỰ LƯỢNG GIÁ\nCâu 1. Phân biệt những dấu hiệu nào?\nA. Gợi ý riêng thứ nhất" },
+      { page: 2, text: "B. Gợi ý riêng thứ hai\nCâu 2. Bệnh nhân chưa có kết quả thăm khám, cần đánh giá gì?\nA. Cách thứ ba\nTÀI LIỆU THAM KHẢO\nCâu 3. So sánh hai cơ chế." },
+      { page: 3, text: "Chapter 2 Materials\nLearning objectives\n1. Compare the two mechanisms.\nThe teaching section resumes here.\nREVIEW QUESTIONS\n1. Which mechanisms are distinct?\nA. Do not expose this example." },
+    ];
+    const sections = [
+      { id: "section-1", title: "Chỉ số nha chu", startPage: 1, endPage: 2, source: "heading" as const },
+      { id: "section-2", title: "Materials", startPage: 3, endPage: 3, source: "heading" as const },
+    ];
+    const { pages: instructional, guides } = quizStudyMaterials(pages, sections);
+    expect(instructional.map((page) => page.text)).toEqual([
+      "BÀI 1. CHỈ SỐ NHA CHU\nTác giả chương\n\nMô nha chu và các dấu hiệu khám.",
+      "",
+      "Chapter 2 Materials\n\nThe teaching section resumes here.",
+    ]);
+    expect(guides.get("section-1")).toEqual({
+      objectives: ["Mô tả chỉ số", "Phân biệt các tiêu chí liên quan"],
+      patterns: ["distinguish_findings", "interpret_case"],
+    });
+    expect(guides.get("section-2")).toEqual({
+      objectives: ["Compare the two mechanisms."], patterns: ["compare_mechanisms"],
+    });
+    expect(sectionLearningText(pages, sections)[0].text).toContain("MỤC TIÊU");
+  });
+
+  it("leaves prose after an ambiguous objective heading in evidence", () => {
+    const pages = [{ page: 1, text: "Mục tiêu của phép đo\nMô tả chuẩn được trình bày trước.\nMỤC TIÊU\nĐo là so sánh với mẫu chuẩn." }];
+    const sections = [{ id: "section-1", title: "Phép đo", startPage: 1, endPage: 1, source: "heading" as const }];
+    expect(quizStudyMaterials(pages, sections)).toEqual({ pages, guides: new Map() });
   });
 });

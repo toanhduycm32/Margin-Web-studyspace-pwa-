@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { displayQuestionExplanation } from "./learning-navigation";
 
 describe("reader explanation citations", () => {
+  it("renders unresolved PDF block references without fabricating page links", () => {
+    for (const [raw, visible] of [
+      ["Theo p4b2, giữ điều kiện.", "Theo tài liệu, giữ điều kiện."],
+      ["Nguồn p6b3–p6b7 chỉ nêu A.", "Nguồn chỉ nêu A."],
+      ["Sai vì p6b7s2 không nêu B.", "Sai vì tài liệu không nêu B."],
+      ["p7b1–p7b2 mô tả A theo p7b1.", "Tài liệu mô tả A theo tài liệu."],
+      ["Mẫu p7b1, nhóm Xp7b1 nêu A theo p7b1a.", "Mẫu p7b1, nhóm Xp7b1 nêu A theo p7b1a."],
+    ]) {
+      expect(displayQuestionExplanation(raw)).toBe(visible);
+      expect(displayQuestionExplanation(visible)).toBe(visible);
+    }
+  });
+
   it("normalizes explicit E citations while preserving the authored relationship", () => {
     const examples = [
       ["Theo E39-E40, lợi dính bám chặt vào màng xương, vững chắc và đàn hồi.",

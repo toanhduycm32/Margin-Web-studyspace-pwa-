@@ -4,7 +4,7 @@ import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_QUIZ_QUALITY_PL
 import { polishMedicalTypography } from "../shared/medical-typography";
 import { correctOptionIds, excludeRepeatedQuizTasks } from "../shared/quiz";
 import { classifyStudyDomain } from "../shared/study-rules";
-import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
+import { exactSourceIds, SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { sourceOwnershipPrompt, type SourceWindow } from "../shared/source-context";
 import { domainContext, professionalLearningContext } from "./ai-context";
 import type { ReserveInferenceQuota } from "./ai-admission";
@@ -31,24 +31,6 @@ type Options = {
   revision: number;
   executionPlan: NemotronLearningPlan;
 };
-
-function exactSourceIds(catalog: ReturnType<typeof sourceCatalog>) {
-  const keys = [...catalog.spans.keys()];
-  const indices = new Map(keys.map((id, index) => [id, index]));
-  return (value: unknown) => (Array.isArray(value) ? value : [value]).flatMap((reference) => {
-    if (typeof reference !== "string") return [reference];
-    const id = reference.trim().replace(/^\[([^\[\]]+)\]$/u, "$1");
-    if (catalog.spans.has(id)) return [id];
-    const range = /^(p\d+b\d+(?:s\d+)?)\s*[-–]\s*(p\d+b\d+(?:s\d+)?)$/u.exec(id);
-    const first = range ? indices.get(range[1]) : undefined;
-    const last = range ? indices.get(range[2]) : undefined;
-    // Only a short, ordered range on one page is an unambiguous reference to
-    // the exact visible spans. Leave invalid IDs for the normalizers to reject.
-    if (range && first !== undefined && last !== undefined && first <= last && last - first < 8 &&
-        catalog.spans.get(range[1])!.page === catalog.spans.get(range[2])!.page) return keys.slice(first, last + 1);
-    return [id];
-  });
-}
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};

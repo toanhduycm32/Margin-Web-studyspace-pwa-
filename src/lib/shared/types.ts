@@ -61,6 +61,32 @@ export type QuizQuestionV2 = {
 };
 export type QuizQuestion = LegacyQuizQuestion | QuizQuestionV2;
 
+export type QuizStudyGuide = {
+  objectives: string[];
+  patterns: Array<"distinguish_findings" | "compare_mechanisms" | "interpret_case">;
+};
+
+export type QuizAssessmentOpportunity = {
+  id: string;
+  ref: string;
+  topic: string;
+  k: string;
+  q: string;
+  e: string;
+  s: string[];
+  category: "theory" | "clinical";
+  format?: "single_best" | "select_all";
+  demand: QuizQuestionV2["cognitiveDemand"];
+  priority: "essential" | "supporting";
+};
+
+export type QuizEducationalCoverage = {
+  planned: number;
+  covered: number;
+  remaining: Array<{ id: string; concept: string; objective: string }>;
+  status: "complete" | "incomplete";
+};
+
 export type DocumentSection = {
   id: string;
   title: string;
@@ -114,9 +140,12 @@ export type ArtifactRecord = {
   generation?: { operationId: string; startedAt: string };
   learningObjectives?: LearningObjective[];
   assessedObjectiveIds?: string[];
+  educationalCoverage?: QuizEducationalCoverage;
   planningLimitations?: string[];
   completion?: "complete" | "partial";
   resumable?: boolean;
+  focusedRecoveryUsed?: true;
+  focusedChoiceReviewVersion?: 1;
   coveredThroughPage?: number;
   plannedChunkCount?: number;
   requestedQuestionCount?: number;
@@ -171,10 +200,12 @@ export type MapRecord = {
   modelsUsed?: string[];
   operationId?: string;
   objectives?: LearningObjective[];
+  quizBlueprint?: QuizAssessmentOpportunity[];
   planningLimitations?: string[];
   segmentStatus?: "complete" | "partial";
   retryWork?: string[];
   segmentRetry?: { revision: number; requestId: string };
+  focusedChoiceReviewVersion?: 1;
   duplicateRepair?: { round: number; planHash: string; baseSignature: string };
   questionReviewRevision?: string;
   reviewBaseSignature?: string;
@@ -209,7 +240,7 @@ export type DriveFile = {
   modifiedTime?: string;
   capabilities?: { canDownload?: boolean };
 };
-export type ChunkProgress = { pending: true; stage: string };
+export type ChunkProgress = { pending: true; stage: string; focusedTargets?: number };
 export type ChunkResult = SignedMap | ChunkProgress;
 export type QuizRepair = { round: number; chunkIndexes: number[] };
 export type FinalizeResult = { artifact: ArtifactRecord } | { repair: QuizRepair };

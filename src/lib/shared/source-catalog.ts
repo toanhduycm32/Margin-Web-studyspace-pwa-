@@ -28,7 +28,7 @@ function spansWithin(text: string) {
   return spans;
 }
 
-export function sourceCatalog(source: string, core?: { startPage: number; endPage: number }) {
+export function sourceCatalog(source: string, core?: { startPage: number; endPage: number }, includeAdjacent = false) {
   const spans = new Map<string, SourceSpan>();
   const pages = indexDocumentSource(source);
   const blocksInOrder = pages.flatMap((page) => page.blocks);
@@ -37,13 +37,13 @@ export function sourceCatalog(source: string, core?: { startPage: number; endPag
     const adjacent = core && (page.page < core.startPage || page.page > core.endPage);
     const blocks = page.blocks.map((block) => {
       const previousPage = core && page.page < core.startPage;
-      if (adjacent && (previousPage ? blocksInOrder[precedingBlock]?.id !== block.id ||
+      if (adjacent && !includeAdjacent && (previousPage ? blocksInOrder[precedingBlock]?.id !== block.id ||
           !blocksInOrder[precedingBlock + 1]?.continuesPrevious : !block.continuesPrevious)) return "";
       if (block.kind === "excluded" || block.kind === "unreadable") return block.text;
       const parts = block.kind === "prose" && block.text.length > 320
         ? spansWithin(block.text) : [{ start: 0, end: block.text.length, text: block.text }];
       const indexed = parts.map((part, index) => ({ part, index }));
-      const visible = adjacent ? previousPage ? indexed.slice(-2) : indexed.slice(0, 2) : indexed;
+      const visible = adjacent && !includeAdjacent ? previousPage ? indexed.slice(-2) : indexed.slice(0, 2) : indexed;
       return visible.map(({ part, index }) => {
         const id = parts.length === 1 ? block.id : `${block.id}s${index + 1}`;
         spans.set(id, { id, page: block.page, blockId: block.id, ...part });
@@ -52,5 +52,36 @@ export function sourceCatalog(source: string, core?: { startPage: number; endPag
     }).filter(Boolean);
     return blocks.length ? [`Page ${page.page}\n${blocks.join("\n\n")}`] : [];
   }).join("\n\n");
-  return { formatted, spans };
+  const continuations = new Map<string, string>();
+  if (includeAdjacent) {
+    for (const [index, block] of blocksInOrder.entries()) {
+      const previous = blocksInOrder[index - 1];
+      if (block.kind !== "prose" || previous?.kind !== "list" || block.page !== previous.page ||
+          block.firstLine !== previous.lastLine + 1 || /[.!?:;。]["”’')\]]*$/u.test(previous.text) ||
+          !/^\p{Ll}/u.test(block.text) || !spans.has(previous.id)) continue;
+      const firstSpan = spans.has(block.id) ? block.id : `${block.id}s1`;
+      if (!spans.has(firstSpan)) continue;
+      continuations.set(previous.id, firstSpan);
+      continuations.set(firstSpan, previous.id);
+    }
+  }
+  return { formatted, spans, continuations };
+}
+
+export function exactSourceIds(catalog: ReturnType<typeof sourceCatalog>) {
+  const keys = [...catalog.spans.keys()];
+  const indices = new Map(keys.map((id, index) => [id, index]));
+  return (value: unknown) => (Array.isArray(value) ? value : [value]).flatMap((reference) => {
+    if (typeof reference !== "string") return [reference];
+    const id = reference.trim().replace(/^\[([^\[\]]+)\]$/u, "$1");
+    if (catalog.spans.has(id)) return [id];
+    const range = /^(p\d+b\d+(?:s\d+)?)\s*[-–]\s*(p\d+b\d+(?:s\d+)?)$/u.exec(id);
+    const first = range ? indices.get(range[1]) : undefined;
+    const last = range ? indices.get(range[2]) : undefined;
+    // Only a short, ordered range on one page is an unambiguous reference to
+    // the exact visible spans. Leave invalid IDs for the normalizers to reject.
+    if (range && first !== undefined && last !== undefined && first <= last && last - first < 8 &&
+        catalog.spans.get(range[1])!.page === catalog.spans.get(range[2])!.page) return keys.slice(first, last + 1);
+    return [id];
+  });
 }

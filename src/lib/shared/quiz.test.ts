@@ -60,6 +60,10 @@ it("keeps different tasks and conditions while catching a repaired copy with the
   const otherTask = { ...copy, id: "other-task", question: "Điều kiện để đo mẫu B là gì?" };
   expect(excludeRepeatedQuizTasks([copy, caseTask, condition, otherSource, otherTask], [item]))
     .toEqual([caseTask, condition, otherSource, otherTask]);
+  const verified = { ...copy, objectiveId: "same-source", verificationStatus: "repaired" as const };
+  expect(excludeRepeatedQuizTasks([verified, copy], [item], true)).toEqual([verified]);
+  expect(excludeRepeatedQuizTasks([verified], [{ ...item, objectiveId: "already-covered" }], true)).toEqual([]);
+  expect(excludeRepeatedQuizTasks([{ ...verified, verificationStatus: undefined }], [item], true)).toEqual([]);
 });
 
 it("checks authored clinical details while allowing an explained, source-based wrong quantity", () => {

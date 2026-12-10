@@ -35,6 +35,7 @@ type PreparedSemantic = { ref: string; understanding: SemanticUnderstanding; reu
 const preparing = new Map<string, Promise<PreparedSemantic>>();
 export const semanticTargetId = (target: Pick<SemanticTarget, "page" | "concept" | "assess">) =>
   `st-${digest(JSON.stringify([target.page, target.concept, target.assess])).slice(0, 12)}`;
+export const MAX_SEMANTIC_KNOWLEDGE_LENGTH = 1200;
 export const sourceContainsExcerpt = (source: string, excerpt: string) =>
   source.normalize("NFC").replace(/\s+/gu, " ").includes(excerpt.normalize("NFC").replace(/\s+/gu, " "));
 export const sourceContainsExcerptOnPage = (source: string, page: number, excerpt: string) => {
@@ -136,7 +137,7 @@ export function parseSemantic(raw: string, input: Pick<Input, "section" | "start
     const suppliedAssessment = typeof row.q === "string" ? clean(row.q) :
       typeof row.assess === "string" ? clean(row.assess) : "";
     const assess = suppliedAssessment || (compactQuiz ? concept : "");
-    if (!concept || !assess || knowledge.length > 1200 || assess.length > 600 ||
+    if (!concept || !assess || knowledge.length > MAX_SEMANTIC_KNOWLEDGE_LENGTH || assess.length > 600 ||
         hasVisibleCorruption(`${knowledge} ${assess}`, input.text || "")) return [];
     const quote = primary ? sourcePreview(primary.text).excerpt : typeof row.e === "string" ? row.e.trim().normalize("NFC") : "";
     const blockIds = primary ? [primary.blockId] :

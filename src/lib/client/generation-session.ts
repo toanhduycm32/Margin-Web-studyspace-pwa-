@@ -1,4 +1,5 @@
 import type { ArtifactRecord } from "../shared/types";
+import { usesDirectExaminationScope } from "../shared/quiz";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -17,10 +18,26 @@ export function generationKey(email: string, rule: string, documentId: string, m
 }
 
 export function artifactResumeOperation(
-  artifact: Pick<ArtifactRecord, "id" | "sourceMd5" | "completion" | "resumable" | "generation"> | null,
-  listed: { id: string; resumeOperationId?: string }[], sourceMd5: string | undefined) {
-  if (!artifact || artifact.completion !== "partial" || artifact.resumable === false || artifact.sourceMd5 !== sourceMd5) return;
+  artifact: Pick<ArtifactRecord, "id" | "sourceMd5" | "completion" | "resumable" | "generation"> &
+    Partial<Pick<ArtifactRecord, "kind" | "createdAt" | "coveredThroughPage" | "pageCount" | "educationalCoverage" |
+      "focusedRecoveryUsed" | "focusedChoiceReviewVersion">> | null,
+  listed: Array<{ id: string; resumeOperationId?: string; kind?: string; sourceMd5?: string;
+    completion?: "complete" | "partial"; createdAt?: string }>, sourceMd5: string | undefined) {
+  if (!artifact || artifact.completion !== "partial" || artifact.sourceMd5 !== sourceMd5) return;
   const item = listed.find(({ id }) => id === artifact.id);
+  if (artifact.resumable === false) {
+    // Reopen an old V6 file only when its unresolved work has a new verifier.
+    const remaining = artifact.educationalCoverage?.remaining;
+    if (artifact.kind !== "quiz" || !remaining?.length ||
+        !artifact.pageCount || artifact.coveredThroughPage !== artifact.pageCount || !artifact.generation) return;
+    if (artifact.focusedRecoveryUsed && (artifact.focusedChoiceReviewVersion || remaining.length !== 1 ||
+        !usesDirectExaminationScope(remaining[0].objective))) return;
+    const current = listed.filter((candidate) => candidate.kind === "quiz" && candidate.sourceMd5 === sourceMd5);
+    if (current.find((candidate) => candidate.completion === "partial")?.id === artifact.id &&
+        !current.some((candidate) => candidate.completion !== "partial" &&
+          (candidate.createdAt || "") >= (artifact.createdAt || ""))) return artifact.generation.operationId;
+    return;
+  }
   return item ? item.resumeOperationId : artifact.resumable ? artifact.generation?.operationId : undefined;
 }
 

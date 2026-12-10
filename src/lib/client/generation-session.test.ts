@@ -13,6 +13,25 @@ it("offers continuation only for the exact partial artifact and current PDF", ()
   expect(artifactResumeOperation(current, [another, { id: current.id }], "checksum")).toBeUndefined();
   expect(artifactResumeOperation(current, [another], "different")).toBeUndefined();
 });
+it("can reopen the current legacy V6 partial once focused recovery is available", () => {
+  const current = { id: "saved-quiz", kind: "quiz" as const, completion: "partial" as const, resumable: false,
+    sourceMd5: "checksum", createdAt: "2026-12-10T04:00:00Z", coveredThroughPage: 10, pageCount: 10,
+    educationalCoverage: { planned: 2, covered: 1, status: "incomplete" as const,
+      remaining: [{ id: "pending", concept: "Khám", objective: "Giải thích dữ kiện" }] },
+    generation: { operationId: id, startedAt: "2026-12-10T03:00:00Z" } };
+  const listed = [{ id: current.id, kind: current.kind, sourceMd5: current.sourceMd5, completion: current.completion }];
+  expect(artifactResumeOperation(current, listed, "checksum")).toBe(id);
+  expect(artifactResumeOperation({ ...current, focusedRecoveryUsed: true }, listed, "checksum")).toBeUndefined();
+  expect(artifactResumeOperation({ ...current, kind: "summary" }, listed, "checksum")).toBeUndefined();
+  expect(artifactResumeOperation(current, [{ ...listed[0], id: "newer" }, ...listed], "checksum")).toBeUndefined();
+  expect(artifactResumeOperation(current, [{ ...listed[0], id: "newer", completion: "complete",
+    createdAt: "2026-12-10T05:00:00Z" }, ...listed], "checksum")).toBeUndefined();
+  const direct = { ...current, focusedRecoveryUsed: true as const,
+    educationalCoverage: { ...current.educationalCoverage, remaining: [{ ...current.educationalCoverage.remaining[0],
+      objective: "Khi khám trực tiếp lỗ sâu, phát hiện nào phù hợp?" }] } };
+  expect(artifactResumeOperation(direct, listed, "checksum")).toBe(id);
+  expect(artifactResumeOperation({ ...direct, focusedChoiceReviewVersion: 1 }, listed, "checksum")).toBeUndefined();
+});
 it("recovers after tab closure while separating account, revision, source and action", () => {
   const disk = storage(); const tab = storage(); const key = generationKey("a", "r", "d", "m", "quiz");
   rememberGeneration(key, id, disk, tab);
