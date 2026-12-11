@@ -21,7 +21,7 @@ import { classifyStudyDomain } from "@/lib/shared/study-rules";
 import { retrieveAssessmentEvidence, retrieveOpportunityEvidence } from "./evidence";
 import { contiguousSource, loadSemantic, semanticTargetId, sourceContainsExcerptOnPage } from "./semantic-understanding";
 import { constructAssessmentWork } from "./assessment-work";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_COVERAGE_CONTINUATION_STEPS, QUIZ_PLAN_REVISION, SUMMARY_WORK_VERSION } from "../shared/limits";
 import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
@@ -428,7 +428,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         if (!newQuiz) return generateNemotronWindow(learning, {
           evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan,
         }, reserve, signal, onModel);
-        const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide };
+        const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide,
+          adaptive: operation.quizProfile === ADAPTIVE_QUIZ_PROFILE };
         const savedRepair = savedRepairItems.length ? await generateQuizV5(learning, { evidence, existing: retainedQuestions,
           revision, coverage: { ...quizCoverage, repairItems: savedRepairItems } }, reserve, signal, onModel) : undefined;
         const verifiedRepairs = savedRepair?.questions.filter((item) => targetedRepairs.has(item.id)) ?? [];
@@ -690,8 +691,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     if (modelsUsed.size) map.modelsUsed = [...modelsUsed];
     return persistMap(map);
   }).catch((error: unknown) => {
-    if (focusedTargets.length && error instanceof GenerationContinuation) return {
+    if (coveredQuiz && (focusedTargets.length || savedRepairItems.length) && error instanceof GenerationContinuation) return {
       pending: true as const, stage: error.message, focusedTargets: focusedTargets.length,
+      // Saved-item repair can precede recovery of missing assessment targets.
+      maxRequests: QUIZ_COVERAGE_CONTINUATION_STEPS * Math.max(1, focusedTargets.length) + (savedRepairItems.length ? 6 : 0),
     };
     throw error;
   });

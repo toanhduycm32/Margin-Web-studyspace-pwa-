@@ -113,6 +113,7 @@ export type GenerationOperation = {
   understandingFormat?: "source-spans-v1";
   quizPlan?: "coherent-quiz-v1";
   executionPlan?: import("./limits").NemotronLearningPlan;
+  quizProfile?: typeof import("./limits").ADAPTIVE_QUIZ_PROFILE;
 };
 
 export type GenerationIntent = "fresh" | "resume";
@@ -240,7 +241,7 @@ export type DriveFile = {
   modifiedTime?: string;
   capabilities?: { canDownload?: boolean };
 };
-export type ChunkProgress = { pending: true; stage: string; focusedTargets?: number };
+export type ChunkProgress = { pending: true; stage: string; focusedTargets?: number; maxRequests?: number };
 export type ChunkResult = SignedMap | ChunkProgress;
 export type QuizRepair = { round: number; chunkIndexes: number[] };
 export type FinalizeResult = { artifact: ArtifactRecord } | { repair: QuizRepair };

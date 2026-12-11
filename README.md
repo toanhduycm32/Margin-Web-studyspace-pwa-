@@ -39,6 +39,7 @@ For supervised long local qualification, set `MARGIN_LOCAL_LONG_RUNNING=1` in lo
 | `NVIDIA_API_KEY` | NVIDIA API key. Server-side only. Reader works without it; summaries and quizzes do not. |
 | `MARGIN_ASSESSMENT_REASONING` | Optional override for the earlier MiniMax assessment path. Fresh Nemotron operations use their own reasoning policy. |
 | `AI_DAILY_CALL_LIMIT` | Optional per-user UTC-day model-call limit; default `200`, allowed `1`–`1000`. |
+| `MARGIN_ADAPTIVE_QUIZ` | Experimental profile for fresh Quiz operations. Set to `1` for qualification. The default selects the existing V6 profile. Already-started operations retain their profile on resume. |
 | `AI_ACCOUNT_CONCURRENCY` | Optional per-account concurrent AI requests per Node process; default `5`, allowed `1`–`6`. |
 | `AI_PROCESS_CONCURRENCY` | Optional concurrent AI requests per Node process across accounts; default `5`, allowed `1`–`16`. This is not a distributed cap across Vercel instances. |
 

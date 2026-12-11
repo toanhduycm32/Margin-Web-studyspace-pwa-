@@ -2,7 +2,7 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
-import { isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
 import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
 
@@ -24,11 +24,13 @@ const COMPLEX_CONTINUATION_BUDGET = 14_000;
 // Both actions preserve lesson order. Dense professional work can use
 // smaller windows so the writer can finish within its reasoning budget.
 export function learningSource(original: TextPage[], learning: TextPage[], sections: DocumentSection[],
-  executionPlan?: GenerationOperation["executionPlan"], kind?: GenerationOperation["kind"]) {
+  executionPlan?: GenerationOperation["executionPlan"], kind?: GenerationOperation["kind"],
+  quizProfile?: GenerationOperation["quizProfile"]) {
   const combined = isNemotronLearningPlan(executionPlan);
   const repairQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
   const coveragePlan = executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
   const coverageQuiz = kind === "quiz" && coveragePlan;
+  const adaptiveQuiz = coverageQuiz && quizProfile === ADAPTIVE_QUIZ_PROFILE;
   const splitComplex = kind !== undefined && (executionPlan === NEMOTRON_COMPACT_PLAN ||
     executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     (kind === "summary" && executionPlan === NEMOTRON_PROFESSIONAL_PLAN));
@@ -73,8 +75,10 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
         // first final token. Separate it at a page boundary and keep continuations.
         const complex = splitComplex && size > COMPLEX_SOURCE_BUDGET &&
           sourceLearningDemands(current.text + "\n\n" + rendered).reasoning;
-        const pageBudget = complex ? COMPLEX_SOURCE_BUDGET : sourceBudget;
-        const pageContinuationBudget = complex ? COMPLEX_CONTINUATION_BUDGET : continuationBudget;
+        const routineQuiz = adaptiveQuiz && size > sourceBudget &&
+          !sourceLearningDemands(current.text + "\n\n" + rendered).reasoning;
+        const pageBudget = routineQuiz ? 5_600 : complex ? COMPLEX_SOURCE_BUDGET : sourceBudget;
+        const pageContinuationBudget = routineQuiz ? 6_500 : complex ? COMPLEX_CONTINUATION_BUDGET : continuationBudget;
         const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
         const continuation = size > pageBudget && size <= pageContinuationBudget &&
           indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;

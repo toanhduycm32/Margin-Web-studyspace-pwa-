@@ -5,6 +5,7 @@ import { createAppData, deleteAppData, driveFile, findAppData, listAppData, read
 import { AppError } from "./errors";
 import type { ArtifactRecord, AttemptRecord, DocumentRecord, DriveFile, GenerationOperation, LibraryItem, RecoverableGeneration, SignedMap } from "@/lib/shared/types";
 import { QUIZ_PLAN_REVISION } from "@/lib/shared/limits";
+import { hasRecoverableInferenceCheckpoint } from "./checkpoint-store";
 
 const PDF_MIME = "application/pdf";
 const MAX_PDF_SIZE = 250 * 1024 * 1024;
@@ -114,11 +115,11 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
         JSON.parse(JSON.stringify(artifact)))) {
         throw new AppError(409, "This operation ID belongs to a different learning resource.");
       }
-      if (artifact.generation && artifact.completion !== "partial") await retireSuperseded(accessToken, saved);
       return saved;
     }
   }
   const full: ArtifactRecord = { ...artifact, id, createdAt: new Date().toISOString() };
+  if (full.completion !== "partial") await assertGenerationIsCurrent(accessToken, full);
   const written = await createAppData(accessToken, name, full,
     { kind: "artifact", documentId: full.documentId, artifactId: full.id, artifactKind: full.kind,
       sourceMd5: full.sourceMd5, completion: full.completion || "complete",
@@ -127,7 +128,6 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
   const confirmed = await readAppData<ArtifactRecord>(accessToken, written.id);
   if (!isDeepStrictEqual(confirmed, JSON.parse(JSON.stringify(full))))
     throw new AppError(502, "Chưa xác nhận được toàn bộ học liệu đã lưu. Hãy thử xác nhận lại cùng lượt tạo.");
-  if (confirmed.generation && confirmed.completion !== "partial") await retireSuperseded(accessToken, confirmed);
   return confirmed;
 }
 
@@ -200,8 +200,9 @@ export async function readerLearningResources(principal: { accessToken: string; 
             stored.completion !== "partial" && artifactOrder(artifact) >= `${meta.createdTime}|${id}`);
       })) continue;
       const { files: maps = [] } = await listAppData(principal.accessToken, { kind: "map", documentId, operationId: id, pageSize: 1 });
-      if (!maps.some(({ appProperties }) => appProperties?.kind === "map" && appProperties.operationId === id &&
-          appProperties.documentId === documentId && appProperties.sourceMd5 === sourceMd5)) continue;
+      const savedMap = maps.some(({ appProperties }) => appProperties?.kind === "map" && appProperties.operationId === id &&
+        appProperties.documentId === documentId && appProperties.sourceMd5 === sourceMd5);
+      if (!savedMap && !await hasRecoverableInferenceCheckpoint(principal, { operationId: id, documentId, sourceMd5 })) continue;
       recoverable.push({ id, kind: operation.kind, sourceMd5 });
       seen.add(scope);
     }
@@ -230,31 +231,28 @@ export async function publishedGeneration(accessToken: string,
   return null;
 }
 
-// Publication is the successful creation of an immutable accepted artifact. Reads
-// choose the greatest server-issued operation order, never the last response to finish.
-// There is no read/modify/write current pointer and no claim of a Drive transaction.
-async function retireSuperseded(accessToken: string, accepted: ArtifactRecord): Promise<void> {
+// A preflight can detect already newer work. A concurrent write can still race
+// it, so committed artifacts stay immutable and readers apply operation order.
+async function assertGenerationIsCurrent(accessToken: string, candidate: ArtifactRecord): Promise<void> {
+  const generation = candidate.generation;
+  if (!generation) return;
   let files: AppDataMeta[];
-  try { files = await artifactFiles(accessToken, accepted.documentId); }
-  catch { console.warn("artifact_cleanup_deferred", { kind: accepted.kind }); return; }
-  const rank = `${accepted.generation!.startedAt}|${accepted.generation!.operationId}`;
-  const newer = files.find((meta) => meta.appProperties?.artifactKind === accepted.kind &&
+  try { files = await artifactFiles(accessToken, candidate.documentId); }
+  catch { console.warn("artifact_preflight_deferred", { kind: candidate.kind }); return; }
+  const rank = `${generation.startedAt}|${generation.operationId}`;
+  const newer = files.some((meta) => meta.appProperties?.artifactKind === candidate.kind &&
+    meta.appProperties?.sourceMd5 === candidate.sourceMd5 &&
     meta.appProperties?.completion !== "partial" && artifactOrder(meta) > rank);
   if (newer) {
-    // A delayed older operation must not resurrect a resource or remove the winner.
-    for (const meta of files.filter((file) => file.appProperties?.artifactId === accepted.id)) {
-      try { await deleteAppData(accessToken, meta); } catch { /* Reads still select the newer accepted operation. */ }
-    }
     throw new AppError(409, "Một lần tạo mới hơn đã hoàn tất trên thiết bị khác. Mở học liệu hiện hành để tiếp tục.", "GENERATION_SUPERSEDED");
   }
-  // Earlier complete banks and their attempts are durable study history.
-  // Only a delayed, never-accepted newer write is rejected above.
 }
 
 export async function beginGeneration(subject: string, accessToken: string,
   input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false,
   understandingFormat?: GenerationOperation["understandingFormat"],
-  executionPlan?: GenerationOperation["executionPlan"]): Promise<GenerationOperation> {
+  executionPlan?: GenerationOperation["executionPlan"],
+  quizProfile?: GenerationOperation["quizProfile"]): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
@@ -266,6 +264,7 @@ export async function beginGeneration(subject: string, accessToken: string,
     const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject,
       ...(understandingFormat ? { understandingFormat } : {}),
       ...(executionPlan ? { executionPlan } : {}),
+      ...(quizProfile && kind === "quiz" ? { quizProfile } : {}),
       ...(understandingFormat && !executionPlan && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}),
       startedAt: new Date().toISOString() };
     meta = await createAppData(accessToken, `generation-${input.id}.json`, record,

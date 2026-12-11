@@ -11,7 +11,7 @@ import { documentSections, quizStudyMaterials, sectionLearningText } from "@/lib
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
-import { ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_COVERAGE_CONTINUATION_STEPS, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, ASSESSMENT_WORK_VERSION, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_COVERAGE_CONTINUATION_STEPS, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
@@ -345,8 +345,9 @@ export default function ReaderClient({ id }: { id: string }) {
         setRunning((old) => old?.paused ? { ...old, paused: false } : old);
       };
       await waitUntilReady();
-      const opened = await api<{ artifact?: ArtifactRecord; operation?: GenerationOperation }>("/api/ai/begin", { method: "POST", signal: controller.signal,
-        body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind, intent }) });
+      const opened = await api<{ artifact?: ArtifactRecord; operation?: GenerationOperation; dailyCallLimit?: number }>("/api/ai/begin", { method: "POST", signal: controller.signal,
+        body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind, intent,
+          ...(kind === "quiz" ? { quizProfile: ADAPTIVE_QUIZ_PROFILE } : {}) }) });
       if (opened.artifact) {
         forgetGeneration(operationKey, ...generationStorage(), operationId, true);
         setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
@@ -360,10 +361,15 @@ export default function ReaderClient({ id }: { id: string }) {
       const executionPlan = opened.operation?.executionPlan;
       const combined = isNemotronLearningPlan(executionPlan);
       const coverageQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
-      const quizMaterials = coverageQuiz ? quizStudyMaterials(pages, sections) : undefined;
-      const semanticPlan = learningSource(pages, quizMaterials?.pages ?? learningPages, sections, executionPlan, kind);
+      const quizProfile = opened.operation?.quizProfile;
+      const quizMaterials = coverageQuiz ? quizStudyMaterials(pages, sections, quizProfile === ADAPTIVE_QUIZ_PROFILE) : undefined;
+      const semanticPlan = learningSource(pages, quizMaterials?.pages ?? learningPages, sections, executionPlan, kind, quizProfile);
       const chunks = semanticPlan.coverage;
       if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
+      if (!continuing && coverageQuiz && opened.dailyCallLimit !== undefined &&
+          semanticPlan.groups.length * 5 > opened.dailyCallLimit) {
+        setNotice(`Tài liệu có ${semanticPlan.groups.length} phần học. Một lượt kiểm tra cơ bản có thể vượt mức ${opened.dailyCallLimit} yêu cầu AI mỗi ngày (UTC). Margin lưu tiến độ để bạn tiếp tục khi có lại lượt gọi.`);
+      }
       const sectionSizes = new Map(sections.map((section) => [section.id,
         chunks.filter((chunk) => chunk.section?.id === section.id).reduce((sum, chunk) => sum + chunk.text.length, 0)]));
       const indexed = opened.operation?.understandingFormat === "source-spans-v1";
@@ -407,7 +413,8 @@ export default function ReaderClient({ id }: { id: string }) {
         for (let step = 0; step < steps; step++) {
           const response = await requestLearning<T | ChunkProgress>(path, payload);
           if (!("pending" in response)) return response;
-          if (coverageQuiz && response.focusedTargets) steps = QUIZ_COVERAGE_CONTINUATION_STEPS * response.focusedTargets;
+          if (coverageQuiz) steps = Math.max(steps, response.maxRequests ??
+            QUIZ_COVERAGE_CONTINUATION_STEPS * (response.focusedTargets || 1));
           setRunning((old) => old && ({ ...old, stage: response.stage, detail: sectionTitle }));
         }
         throw new Error("Phần này chưa hoàn tất. Thử lại để tiếp tục các bước đã lưu.");

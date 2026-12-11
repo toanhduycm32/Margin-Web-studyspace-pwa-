@@ -4,10 +4,17 @@ import { deleteTemporaryAppData, listAppData, type AppDataMeta } from "./google"
 import { generationOperation, getArtifact } from "./store";
 
 type OperationScope = { operationId: string; documentId: string; sourceMd5: string };
+type CleanupResult = { deleted: number; failed: number; pending?: true };
+const cleanupKinds = new Set(["map", "semantic-understanding", "generation-checkpoint", "generation"]);
+
+function inScope({ appProperties: props }: AppDataMeta, scope: OperationScope) {
+  return props?.sourceMd5 === scope.sourceMd5 && props?.operationId === scope.operationId &&
+    props?.documentId === scope.documentId;
+}
 
 export async function cleanupCompletedOperation(accessToken: string, input: {
   artifactId: string; operationId: string; documentId: string; sourceMd5: string;
-}): Promise<{ deleted: number; failed: number }> {
+}): Promise<CleanupResult> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.artifactId || "") ||
       !/^[0-9a-f-]{36}$/i.test(input.operationId || "") ||
       !/^[a-f0-9]{32}$/i.test(input.sourceMd5 || "") ||
@@ -19,9 +26,29 @@ export async function cleanupCompletedOperation(accessToken: string, input: {
     throw new AppError(409, "Chỉ dọn bản ghi tạm sau khi học liệu hoàn chỉnh đã lưu đúng PDF.");
   }
   const scope = { operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5 };
-  const files = await temporaryFiles(accessToken, scope);
-  return deleteRecords(accessToken, files.filter((meta) =>
-    ["map", "semantic-understanding", "generation-checkpoint", "generation"].includes(meta.appProperties?.kind || "")), scope);
+  const batchSize = 100;
+  const deadline = Date.now() + 15_000;
+  const steps = new Map<string, AppDataMeta>();
+  const heads = new Map<string, AppDataMeta>();
+  let pageToken: string | undefined;
+  // Collect before deleting so removing records cannot shift a Drive cursor.
+  for (let page = 0; page < 5 && Date.now() < deadline; page++) {
+    const result = await listAppData(accessToken, { operationId: scope.operationId,
+      documentId: scope.documentId, pageSize: 200, pageToken });
+    for (const file of result.files || []) {
+      const kind = file.appProperties?.kind || "";
+      if (!inScope(file, scope) || !cleanupKinds.has(kind)) continue;
+      (kind === "generation" ? heads : steps).set(file.id, file);
+    }
+    pageToken = result.nextPageToken;
+    if (!pageToken || steps.size >= batchSize) break;
+  }
+  const result = await deleteRecords(accessToken, [...steps.values()].slice(0, batchSize), scope, deadline);
+  if (pageToken || result.deleted < steps.size || result.failed || Date.now() >= deadline) return { ...result, pending: true };
+  // Keep the generation head discoverable for another cleanup while work remains.
+  const removedHeads = await deleteRecords(accessToken, [...heads.values()].slice(0, batchSize), scope, deadline);
+  return { deleted: result.deleted + removedHeads.deleted, failed: removedHeads.failed,
+    ...(removedHeads.deleted < heads.size ? { pending: true as const } : {}) };
 }
 
 async function temporaryFiles(accessToken: string, scope: OperationScope) {
@@ -34,14 +61,13 @@ async function temporaryFiles(accessToken: string, scope: OperationScope) {
     pageToken = page.nextPageToken;
     if (files.length > 1000) throw new AppError(409, "Quá nhiều bản ghi tạm trong một phiên.");
   } while (pageToken);
-  return files.filter(({ appProperties }) => appProperties?.sourceMd5 === scope.sourceMd5 &&
-    appProperties?.operationId === scope.operationId && appProperties?.documentId === scope.documentId);
+  return files.filter((meta) => inScope(meta, scope));
 }
 
-async function deleteRecords(accessToken: string, owned: AppDataMeta[], scope: OperationScope) {
+async function deleteRecords(accessToken: string, owned: AppDataMeta[], scope: OperationScope, deadline = Infinity) {
   let deleted = 0;
   let failed = 0;
-  for (let offset = 0; offset < owned.length; offset += 5) {
+  for (let offset = 0; offset < owned.length && Date.now() < deadline; offset += 5) {
     const settled = await Promise.allSettled(owned.slice(offset, offset + 5).map((meta) =>
       deleteTemporaryAppData(accessToken, meta, scope)));
     for (const result of settled) { if (result.status === "fulfilled") deleted++; else failed++; }
@@ -71,14 +97,14 @@ export async function clearQuizUnderstanding(principal: { sub: string; accessTok
 // On a fresh start, retry cleanup only for operations with a confirmed full
 // artifact. Age alone cannot tell whether a suspended tab will resume.
 export async function cleanupPublishedOperations(accessToken: string, documentId: string,
-  activeOperationId: string): Promise<{ deleted: number; failed: number }> {
+  activeOperationId: string): Promise<CleanupResult> {
   const operations = (await listAppData(accessToken, { kind: "generation", documentId, pageSize: 100 })).files || [];
   const candidates = new Map(operations.flatMap((meta) => {
     const props = meta.appProperties;
     return props?.documentId === documentId && props.operationId && props.operationId !== activeOperationId
       ? [[props.operationId, props.sourceMd5] as const] : [];
   }));
-  const result = { deleted: 0, failed: 0 };
+  const result: CleanupResult = { deleted: 0, failed: 0 };
   if (!candidates.size) return result;
   const artifacts = (await listAppData(accessToken, { kind: "artifact", documentId, pageSize: 100,
     orderBy: "createdTime desc" })).files || [];
@@ -94,6 +120,7 @@ export async function cleanupPublishedOperations(accessToken: string, documentId
         operationId: props.operationId, documentId, sourceMd5: props.sourceMd5 });
       result.deleted += cleanup.deleted;
       result.failed += cleanup.failed;
+      if (cleanup.pending) { result.pending = true; break; }
     } catch { result.failed++; }
   }
   return result;

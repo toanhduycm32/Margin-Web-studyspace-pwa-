@@ -74,4 +74,40 @@ describe("source structure and processing segments", () => {
     const sections = [{ id: "section-1", title: "Phép đo", startPage: 1, endPage: 1, source: "heading" as const }];
     expect(quizStudyMaterials(pages, sections)).toEqual({ pages, guides: new Map() });
   });
+
+  it("recovers explicit interleaved teaching without exposing questions, solutions or references", () => {
+    const pages = [
+      { page: 1, text: [
+        "Phép đo được thực hiện trong mẫu kín.",
+        "TỰ LƯỢNG GIÁ",
+        "Câu 1. So sánh hai cơ chế.",
+        "A. NỘI DUNG BÀI HỌC",
+        "Một lựa chọn không phải nội dung giảng.",
+        "2. NỘI DUNG HỌC TẬP",
+        "NỘI DUNG BÀI HỌC:",
+        "Phép đo thứ hai dùng mẫu mở.",
+        "TỰ ĐÁNH GIÁ",
+        "Câu 1. Bệnh nhân có dấu hiệu nào?",
+        "ĐÁP ÁN",
+        "1. B. Đây là đáp án, không phải dữ kiện.",
+      ].join("\n") },
+      { page: 2, text: [
+        "INSTRUCTIONAL CONTENT",
+        "Hai phép đo có điều kiện khác nhau.",
+        "TÀI LIỆU THAM KHẢO",
+        "LESSON CONTENT",
+        "Phần này vẫn ở trong tài liệu tham khảo.",
+      ].join("\n") },
+    ];
+    const sections = [{ id: "section-1", title: "Phép đo", startPage: 1, endPage: 2, source: "heading" as const }];
+    const current = quizStudyMaterials(pages, sections, true);
+    expect(current.pages.map(({ page, text }) => [page, text])).toEqual([
+      [1, "Phép đo được thực hiện trong mẫu kín.\n\nPhép đo thứ hai dùng mẫu mở."],
+      [2, "Hai phép đo có điều kiện khác nhau."],
+    ]);
+    expect(current.guides.get("section-1")?.patterns).toEqual(["compare_mechanisms", "interpret_case", "distinguish_findings"]);
+    expect(quizStudyMaterials(pages, sections).pages.map(({ text }) => text)).toEqual([
+      "Phép đo được thực hiện trong mẫu kín.", "",
+    ]);
+  });
 });

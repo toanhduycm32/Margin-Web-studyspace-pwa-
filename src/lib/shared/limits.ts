@@ -14,7 +14,10 @@ export const NEMOTRON_QUIZ_QUALITY_PLAN = "nemotron-professional-v4";
 export const NEMOTRON_QUIZ_REPAIR_PLAN = "nemotron-professional-v5";
 export const QUIZ_REPAIR_CONTINUATION_STEPS = 5;
 export const NEMOTRON_QUIZ_COVERAGE_PLAN = "nemotron-coverage-v6";
-export const QUIZ_COVERAGE_CONTINUATION_STEPS = 8;
+export const ADAPTIVE_QUIZ_PROFILE = "adaptive-work-v1";
+// Planning can use two requests, followed by authoring, three first-pass
+// checks and three repair checks. Each HTTP exchange admits one fresh call.
+export const QUIZ_COVERAGE_CONTINUATION_STEPS = 9;
 export type NemotronLearningPlan =
   typeof NEMOTRON_LEARNING_PLAN | typeof NEMOTRON_PROFESSIONAL_PLAN | typeof NEMOTRON_COMPACT_PLAN |
   typeof NEMOTRON_QUIZ_QUALITY_PLAN | typeof NEMOTRON_QUIZ_REPAIR_PLAN | typeof NEMOTRON_QUIZ_COVERAGE_PLAN;

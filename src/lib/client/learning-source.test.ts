@@ -1,9 +1,22 @@
 import { expect, it } from "vitest";
-import { NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, type NemotronLearningPlan } from "../shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, type NemotronLearningPlan } from "../shared/limits";
 import { learningSource, summaryBoundaryContext } from "./learning-source";
 import { quizStudyMaterials } from "./structure";
 import { indexDocumentSource } from "../shared/document-source";
 import { sourceWindow } from "../shared/source-context";
+
+it("expands routine windows for an opted-in Quiz and preserves old and complex ranges", () => {
+  const section = { id: "section-1", title: "Bài học", startPage: 1, endPage: 4, source: "heading" as const };
+  const routine = "Mô tả cấu trúc và tên của từng thành phần trong bài. ".repeat(42);
+  const complex = "Cơ chế kích hoạt tác nhân dẫn đến thay đổi tại mô. ".repeat(42);
+  const pages = [routine, routine, complex, "Câu hỏi ôn tập."].map((text, index) => ({ page: index + 1, text }));
+  const teaching = [...pages.slice(0, 3), { page: 4, text: "" }];
+  const ranges = (profile?: typeof ADAPTIVE_QUIZ_PROFILE) =>
+    learningSource(pages, teaching, [section], NEMOTRON_QUIZ_COVERAGE_PLAN, "quiz", profile).coverage
+      .map(({ startPage, endPage, excluded }) => [startPage, endPage, excluded]);
+  expect(ranges()).toEqual([[1, 1, false], [2, 2, false], [3, 3, false], [4, 4, true]]);
+  expect(ranges(ADAPTIVE_QUIZ_PROFILE)).toEqual([[1, 2, false], [3, 3, false], [4, 4, true]]);
+});
 
 it("keeps an obvious page continuation in one source window for either learning output", () => {
   const section = { id: "section-1", title: "Một cơ chế liên tục", startPage: 1, endPage: 2, source: "heading" as const };

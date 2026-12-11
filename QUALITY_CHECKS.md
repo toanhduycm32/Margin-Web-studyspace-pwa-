@@ -1,0 +1,87 @@
+# Margin Quality Checks
+
+These criteria govern acceptance of the behaviors owned by the [project context](PROJECT_HANDOFF.md). The IDs resolve in the [Atlas](ATLAS.md). A test or report can supply evidence for a criterion within its stated scope. The [technical record](AI_QUALITY_DECISIONS.md) owns observed outcomes.
+
+## QC-01 · Account and source isolation · 1
+
+**Authority and applicability.** Per-account Drive and authorization policy apply to sign-in, library, ranges, operations, artifacts, cleanup and attempts.
+
+**Required property.** Enforce current Google identity at the server. Bind an operation and signed data to owner, document and fingerprint. Restrict storage changes to authorized account state and the operation's matching records.
+
+**Contrast.** Two authorized accounts can use the same PDF ID while each reads its own bank. Using account A's signed map from B, preserving access for a removed user or accepting a stale PDF is a failure.
+
+**Evidence.** Exercise both accounts concurrently across the endpoints with separate session/Drive state, include denials and compare durable effects. Simulated accounts establish logic. Real deployment and Drive sessions establish actual isolation across the exercised boundary. Recheck upon session, token, cache, permission, origin or storage partition changes.
+
+## QC-02 · Source fidelity and roles · 1
+
+**Authority and applicability.** The original PDF supplies evidence for source-grounded material. Applies to extraction, input selection, citation and navigation.
+
+**Required property.** Keep page mapping and relevant conditions, order, quantities and logical relations. Distinguish learning objectives, exercises, citations, body and visual material. If the decisive content is unreadable, retain that limitation.
+
+**Contrast.** A later section of teaching after self-assessment still belongs to the source. A correct quote from a mislabeled figure or reordered table fails semantic fidelity. An unreadable figure can support an honest limitation.
+
+**Evidence.** Replay ordinary and mixed-layout sources against the rendered PDF, with tables, visual-only pages and cross-page relationships. Confirm a published citation returns to decisive content. Changes to PDF extraction, classification, span generation or Reader rendering invalidate affected evidence.
+
+## QC-03 · Coverage and meaningful decisions · 1
+
+**Authority and applicability.** Whole-document Quiz scope, including fresh, repaired and continued banks.
+
+**Required property.** Assess the important relationships with distinct useful decisions. Reconcile the actual saved bank with an independently developed source reference. Keep uncovered essential work and unsupported targets distinct from passing coverage. Report exclusions separately.
+
+**Contrast.** IDs for every model-planned objective can still omit an independently identified classification. Several questions on one relationship can pass when each measures a different decision under a source-backed condition.
+
+**Evidence.** Compare source groups, plan, accepted bank and publication losses. Review the whole reference chapter and stratify larger samples by omitted topics, complexity, evidence type and revision. Invalidate on source, plan, schema, selection or meaning changes. Segment completion alone only establishes progress.
+
+## QC-04 · Professional question validity · 1
+
+**Authority and applicability.** The Vietnamese learning standard governs authored, repaired and published items.
+
+**Required property.** The stem establishes a determinate task, the key follows from source and case, options share a scope, every rationale matches its option, substantial reasoning uses actual influencing conditions and uncertainty. A possible finding can be supported for textual recognition. Clinical diagnosis requires evidence for its certainty. Multi-select uses independent correct choices.
+
+**Contrast.** A measured rate with a valid citation cannot establish a claim about size. Closely related diagnostic alternatives can remain valid distractors when one discriminating premise makes the key preferable. Separate clinical labels from decisions that require a case.
+
+**Evidence.** Read stem, every option, rationale, original source and independent solution. Compare shared-condition, unrelated measurement, modal and counterfactual controls. Preserve the 33-item defect audit and distinguish automated receipt from professional review. Invalidate on new wording that changes facts, conditions, option meaning or rationale, and on source or review-method changes.
+
+## QC-05 · Checkpoint and repair integrity · 1
+
+**Authority and applicability.** Continuations preserve durable work and distinguish draft from acceptance. Applies to new work, retries, deployment transitions and repairs.
+
+**Required property.** Replay uses exact relevant input and signed request identity. Only a verified repair can replace an affected item; siblings and original artifacts endure. A saved stage can enable progress without counting as reviewed coverage.
+
+**Contrast.** Correction limited to spelling can preserve underlying decision evidence. A materially new answer key cannot inherit the old solver verdict. A missing response or non-authorizing failure marker cannot stand in for a stage.
+
+**Evidence.** Interrupt after an individual receipt, reopen from a second simulated session, compare re-dispatch count and item IDs. Exercise altered proof, old/new operation profiles, timeout, rejection and accepted siblings. Reconsider when identity inputs, checkpoint readers, operations or policy phases change.
+
+## QC-06 · Admission, progress and provider work · 1
+
+**Authority and applicability.** Use the shared credential responsibly and give users practical resumable progress within the approved host.
+
+**Required property.** Enforce applicable process/account and quota controls before a send, count sent work accurately, distinguish deferred requests, keep retry bounds and respect provider waits. Increased reasoning requires a genuine decision benefit. Record usefulness, elapsed wall time, tokens, failures and context size.
+
+**Contrast.** A 429 can trigger a pause with no hidden extra dispatch. An apparent speed gain that skips an independent solve, drops core topics or stops after accepting a JSON shape fails. The user can resume another day when quota blocks work.
+
+**Evidence.** Use mocked queue/load faults, exact phase traces and same-source matched semantic trials. Qualify background continuation and cross-instance behavior separately when supported. Revalidate on provider, model, limits, topology, prompt, effort, workload or retries. Local elapsed time cannot establish deployment latency.
+
+## QC-07 · Publication, transport and study history · 1
+
+**Authority and applicability.** Save, reopen, grade and clean up against the original source and immutable learning artifact.
+
+**Required property.** Enforce wire and decoded size, signatures and storage bounds. Read back exactly before reporting completion. Retried same saves are idempotent. Current rank and historical retention coexist. Scoring uses stable option IDs and exact answer sets. Confirmed results alone can authorize temporary cleanup.
+
+**Contrast.** A compressed request can fit while its assembled record exceeds the cap. An older replay after a newer commit still opens its own attempts. A changed key or reordered choices cannot corrupt the stored score.
+
+**Evidence.** Run route/storage readback, oversized and forged inputs, ranking races, exact replay and old/mixed attempts. Confirm production envelope and true Drive behavior separately. Invalidate evidence on formats, artifact or ordering identity, compression, routing, cleanup or deployed limits.
+
+## QC-08 · Learner and export journey · 1
+
+**Authority and applicability.** iPhone-first reading, practice and private delivery apply from library to reopening work after interruption.
+
+**Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated, and links take the learner to original PDF evidence. A requested export represents the actual saved bank and preserves earlier comparisons.
+
+**Contrast.** Fitting a desktop screen and returning a success toast cannot establish that the file opens on mobile. A private TXT that reads back exactly is a valid comparison artifact. An edited transcript cannot qualify the generator.
+
+**Evidence.** Run authenticated, responsive Reader navigation, submit exact and mixed sets, reopen, jump to evidence and read back the export. Distinguish recorded account, artifact revision, device and storage. Reconsider on UI, browser/host, session, format and publication changes.
+
+## Evidence validity
+
+Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. It cannot certify academic meaning by itself.

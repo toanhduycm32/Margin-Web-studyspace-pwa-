@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, GenerationOperation } from "../shared/types";
 import type { AppDataMeta } from "./google";
 
 const drive = vi.hoisted(() => ({ files: new Map<string, Array<{ meta: AppDataMeta; value: unknown }>>(),
-  failCreate: false, failDelete: false, failList: false, failRead: false, sequence: 0 }));
+  failCreate: false, failDelete: false, failList: false, failRead: false, sequence: 0,
+  beforeCreate: undefined as ((properties: Record<string, string>) => Promise<void>) | undefined }));
 vi.mock("./google", () => ({
   findAppData: async (token: string, name: string) => drive.files.get(token)?.find((file) => file.meta.name === name)?.meta || null,
   readAppData: async (token: string, id: string) => {
@@ -19,6 +20,7 @@ vi.mock("./google", () => ({
   },
   createAppData: async (token: string, name: string, value: unknown, properties: Record<string, string>) => {
     if (drive.failCreate) throw new Error("Write failed before acceptance");
+    await drive.beforeCreate?.(properties);
     const meta = { id: `file00000000${++drive.sequence}`, name, createdTime: new Date().toISOString(), modifiedTime: new Date().toISOString(),
       appProperties: { app: "margin-v1", ...properties } };
     drive.files.set(token, [...drive.files.get(token) || [], { meta, value: structuredClone(value) }]);
@@ -30,10 +32,13 @@ vi.mock("./google", () => ({
   },
   driveFile: vi.fn(), updateAppData: vi.fn(),
 }));
-import { listArtifacts, readerLearningResources, saveArtifact, saveAttempt } from "./store";
+import { getArtifact, listArtifacts, listAttempts, readerLearningResources, saveArtifact, saveAttempt } from "./store";
+import { driveCheckpointStore } from "./checkpoint-store";
+import { checkpointInference, GenerationContinuation, withGenerationCheckpoints } from "./generation-checkpoints";
 
-beforeEach(() => { drive.files.clear(); drive.failCreate = false; drive.failDelete = false;
+beforeEach(() => { drive.files.clear(); drive.beforeCreate = undefined; drive.failCreate = false; drive.failDelete = false;
   drive.failList = false; drive.failRead = false; drive.sequence = 0; });
+afterEach(() => vi.unstubAllEnvs());
 function artifact(kind: "summary" | "quiz", number: number, documentId = "document12345678") {
   const operationId = `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
   return { operationId, data: { schema: 2, documentId, sourceMd5: "a".repeat(32), kind, ruleVersion: "test",
@@ -46,19 +51,19 @@ const save = (token: string, kind: "summary" | "quiz", number: number, documentI
   const item = artifact(kind, number, documentId); return saveArtifact(token, item.data, item.operationId);
 };
 
-it("discovers an earlier quiz checkpoint from the same Drive without browser state or a published quiz", async () => {
-  function seedGeneration(token: string, subject: string, number: number, map: boolean) {
-    const { operationId, data: { documentId, sourceMd5, generation: { startedAt } } } = artifact("quiz", number);
-    const operation: GenerationOperation = { schema: 1, id: operationId, subject, documentId, sourceMd5, kind: "quiz", startedAt };
-    const properties = { app: "margin-v1", documentId, sourceMd5, operationId };
-    const records = [{ meta: { id: `generationFile${number}`, name: `generation-${operationId}.json`, createdTime: startedAt,
-      appProperties: { ...properties, kind: "generation" } }, value: operation }];
-    if (map) records.push({ meta: { id: `checkpointFile${number}`, name: `map-${number}.json`, createdTime: startedAt,
-      appProperties: { ...properties, kind: "map" } }, value: operation });
-    drive.files.set(token, [...drive.files.get(token) || [], ...records]);
-    return operation;
-  }
+function seedGeneration(token: string, subject: string, number: number, map = false) {
+  const { operationId, data: { documentId, sourceMd5, generation: { startedAt } } } = artifact("quiz", number);
+  const operation: GenerationOperation = { schema: 1, id: operationId, subject, documentId, sourceMd5, kind: "quiz", startedAt };
+  const properties = { app: "margin-v1", documentId, sourceMd5, operationId };
+  const records = [{ meta: { id: `generationFile${number}`, name: `generation-${operationId}.json`, createdTime: startedAt,
+    appProperties: { ...properties, kind: "generation" } }, value: operation }];
+  if (map) records.push({ meta: { id: `checkpointFile${number}`, name: `map-${number}.json`, createdTime: startedAt,
+    appProperties: { ...properties, kind: "map" } }, value: operation });
+  drive.files.set(token, [...drive.files.get(token) || [], ...records]);
+  return operation;
+}
 
+it("discovers an earlier quiz map from the same Drive without browser state or a published quiz", async () => {
   const { id, documentId, sourceMd5 } = seedGeneration("A", "subject-a", 2, true);
   seedGeneration("A", "subject-a", 3, false);
   seedGeneration("A", "subject-b", 4, true);
@@ -70,6 +75,40 @@ it("discovers an earlier quiz checkpoint from the same Drive without browser sta
 
   const newer = await save("A", "quiz", 6);
   await expect(readerLearningResources(principal, documentId)).resolves.toMatchObject({ artifacts: [{ id: newer.id }], recoverable: [] });
+});
+
+it("discovers an operation stopped between inference stages and reuses its saved response", async () => {
+  vi.stubEnv("SESSION_SECRET", Buffer.alloc(32, 12).toString("base64"));
+  const principal = { accessToken: "A", sub: "subject-a" };
+  const operation = seedGeneration("A", principal.sub, 2);
+  const { id, documentId, sourceMd5 } = operation;
+  const checkpoints = driveCheckpointStore(principal, "synthetic segment", documentId, sourceMd5, id);
+  const key = `round-0-inference-${"a".repeat(64)}`;
+  await checkpoints.write("round-0-failed", { content: "validation-failed" });
+  await checkpoints.write(key, { content: "incomplete", exhausted: true });
+  await driveCheckpointStore({ ...principal, sub: "subject-b" }, "wrong account", documentId, sourceMd5, id)
+    .write(key, { content: "wrong account" });
+  await driveCheckpointStore(principal, "wrong source", documentId, "b".repeat(32), id)
+    .write(key, { content: "wrong source" });
+  const tampered = drive.files.get("A")!.at(-2)!.value as { record: { subject: string } };
+  tampered.record.subject = principal.sub;
+  await expect(readerLearningResources(principal, documentId)).resolves.toEqual({ artifacts: [], recoverable: [] });
+
+  const draft = vi.fn(async () => ({ content: "candidate" }));
+  const review = vi.fn(async () => ({ content: "accepted" }));
+  const run = () => withGenerationCheckpoints(checkpoints, async () => {
+    const sourceDraft = await checkpointInference(["draft-request", sourceMd5], draft);
+    return checkpointInference(["review-request", sourceDraft], review);
+  });
+  await expect(run()).rejects.toBeInstanceOf(GenerationContinuation);
+  expect(review).not.toHaveBeenCalled();
+  await expect(readerLearningResources(principal, documentId)).resolves.toEqual({ artifacts: [],
+    recoverable: [{ id, sourceMd5, kind: "quiz" }] });
+  await expect(readerLearningResources({ ...principal, sub: "subject-b" }, documentId))
+    .resolves.toEqual({ artifacts: [], recoverable: [] });
+  await expect(run()).resolves.toBe("accepted");
+  expect(draft).toHaveBeenCalledTimes(1);
+  expect(review).toHaveBeenCalledTimes(1);
 });
 
 describe("Drive artifact replacement", () => {
@@ -102,6 +141,43 @@ describe("Drive artifact replacement", () => {
     await expect(save("A", "summary", 2)).rejects.toMatchObject({ status: 409 });
     await expect(save("A", "summary", 2)).rejects.toMatchObject({ status: 409 });
     expect((await listArtifacts("A", newer.documentId))[0].id).toBe(newer.id);
+    expect(drive.files.get("A")).toHaveLength(1);
+  });
+  it("reopens an earlier accepted quiz and its attempts after replaying its save", async () => {
+    const old = await save("A", "quiz", 1);
+    const attempt = await saveAttempt("A", { schema: 2, artifactId: old.id, documentId: old.documentId,
+      answers: [], score: 0, questionCount: 0 });
+    const newer = await save("A", "quiz", 3);
+    await expect(save("A", "quiz", 1)).resolves.toEqual(old);
+    await expect(getArtifact("A", old.id)).resolves.toEqual(old);
+    await expect(listAttempts("A", old.id)).resolves.toEqual([attempt]);
+    expect((await listArtifacts("A", old.documentId)).map((item) => item.id)).toEqual([newer.id, old.id]);
+    expect(drive.files.get("A")).toHaveLength(3);
+  });
+  it("uses operation order when a preflight overlaps another device's publication", async () => {
+    const older = artifact("quiz", 1);
+    const reachedCreate = Promise.withResolvers<void>();
+    const resumeCreate = Promise.withResolvers<void>();
+    drive.beforeCreate = async ({ operationId }) => {
+      if (operationId !== older.operationId) return;
+      reachedCreate.resolve();
+      await resumeCreate.promise;
+    };
+    const pending = saveArtifact("A", older.data, older.operationId);
+    await reachedCreate.promise;
+    const newer = await save("A", "quiz", 2);
+    resumeCreate.resolve();
+    const olderSaved = await pending;
+    expect((await listArtifacts("A", older.data.documentId)).map((item) => item.id)).toEqual([newer.id, olderSaved.id]);
+    await expect(getArtifact("A", olderSaved.id)).resolves.toEqual(olderSaved);
+  });
+  it("keeps a completed operation from a different PDF revision out of the preflight", async () => {
+    const older = artifact("quiz", 1);
+    const newer = artifact("quiz", 2);
+    const revised = await saveArtifact("A", { ...newer.data, sourceMd5: "b".repeat(32) }, newer.operationId);
+    const original = await saveArtifact("A", older.data, older.operationId);
+    expect(original.sourceMd5).not.toBe(revised.sourceMd5);
+    expect((await listArtifacts("A", original.documentId)).map((item) => item.id)).toEqual([revised.id, original.id]);
   });
   it("keeps durable history even if deletion is unavailable and replays idempotently", async () => {
     const old = await save("A", "summary", 1);
@@ -128,7 +204,7 @@ describe("Drive artifact replacement", () => {
     expect((await saveArtifact("A", summary.data, summary.operationId)).id).toBe(publishedSummary.id);
     expect((await saveArtifact("A", first, quiz.operationId)).id).toBe(publishedQuiz.id);
   });
-  it("does not report a successful write as failed when cleanup discovery is unavailable", async () => {
+  it("retains a verified resource when the publication preflight is unavailable", async () => {
     drive.failList = true;
     const newer = await save("A", "summary", 2);
     drive.failList = false;

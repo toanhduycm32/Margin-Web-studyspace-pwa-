@@ -82,7 +82,9 @@ const objectiveHeading = /^(?:MỤC TIÊU(?: HỌC TẬP| BÀI HỌC)?|(?:LEARNI
 const objectiveLead = /^(?:sau khi học|học xong|kết thúc bài|after (?:studying|completing)|by the end|students? (?:can|will)|you (?:can|will))\b/iu;
 const objectiveItem = /^(?:(\d{1,2})[.)]|[-•–])\s+((?:trình bày|mô tả|giải thích|phân biệt|so sánh|liệt kê|nêu|nhận biết|nhận diện|xác định|phân tích|định nghĩa|vận dụng|áp dụng|hiểu|biết|describe|explain|distinguish|compare|list|identify|analy[sz]e|define|apply)(?=\s|$).*)$/iu;
 const exerciseHeading = /^(?:TỰ LƯỢNG GIÁ|TỰ ĐÁNH GIÁ|CÂU HỎI (?:ÔN TẬP|TỰ LƯỢNG GIÁ)|SELF[- ]ASSESSMENT|REVIEW QUESTIONS|EXERCISES)\s*[:.]?$/iu;
-const referenceHeading = /^(?:TÀI LIỆU THAM KHẢO|REFERENCES|BIBLIOGRAPHY|ĐÁP ÁN|ANSWER KEY)\s*[:.]?$/iu;
+const referenceHeading = /^(?:TÀI LIỆU THAM KHẢO|REFERENCES|BIBLIOGRAPHY)\s*[:.]?$/iu;
+const answerHeading = /^(?:ĐÁP ÁN|ANSWER KEY)\s*[:.]?$/iu;
+const instructionHeading = /^(?:NỘI DUNG (?:BÀI HỌC|HỌC TẬP)|LESSON CONTENT|INSTRUCTIONAL CONTENT)\s*[:.]?$/iu;
 const exerciseStem = /^(?:(?:Câu|Question)\s+)?\d{1,3}[.):-]\s*(.*)$/iu;
 const choiceLine = /^[A-H][.)]\s+/u;
 
@@ -116,12 +118,13 @@ function openingObjectives(lines: string[]) {
   return objectives.length ? { lines: [...lines.slice(0, start), "", ...lines.slice(end)], objectives } : { lines, objectives };
 }
 
-export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[]) {
+export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[], allowInstructionalResumption = false) {
   const guides = new Map<string, QuizStudyGuide>();
   const instructional = sections.flatMap((section) => {
     const objectives: string[] = [];
     const patterns = new Set<QuizStudyGuide["patterns"][number]>();
-    let role: "instruction" | "exercise" | "excluded" = section.role === "front_matter" ? "excluded" : "instruction";
+    let role: "instruction" | "exercise" | "answer_key" | "excluded" =
+      section.role === "front_matter" ? "excluded" : "instruction";
     let stem = "";
     const assessStem = () => {
       if (/bệnh nhân|người bệnh|tình huống|ca lâm sàng|\bpatient\b|\bcase\b/iu.test(stem)) patterns.add("interpret_case");
@@ -143,12 +146,21 @@ export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[
         if (referenceHeading.test(line)) {
           assessStem();
           role = "excluded";
+        } else if (answerHeading.test(line)) {
+          assessStem();
+          role = allowInstructionalResumption ? "answer_key" : "excluded";
+        } else if (allowInstructionalResumption && (role === "exercise" || role === "answer_key") && instructionHeading.test(line)) {
+          // Require an explicit teaching boundary. A numbered stem or choice
+          // can look like a section title and must stay outside factual input.
+          assessStem();
+          role = "instruction";
+          if (kept.at(-1)?.trim()) kept.push("");
         } else if (exerciseHeading.test(line)) {
           assessStem();
           role = "exercise";
         } else if (role === "instruction") {
           kept.push(raw);
-        } else {
+        } else if (role === "exercise") {
           const next = exerciseStem.exec(line);
           if (next || choiceLine.test(line)) assessStem();
           if (next) stem = next[1].slice(0, 400);

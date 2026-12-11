@@ -1,4 +1,34 @@
-> **Current owner model decision (5 December 2026):** Fresh summary and quiz runs use NVIDIA-hosted Nemotron 3.5 Super VL in the local qualification candidate. The model reads and authors independently by lesson window, returning the focused source-anchored understanding with the resource in one response. Google Drive generation identity, signed coverage and publication readback remain authoritative. Earlier MiniMax guidance below describes historical runs and their compatible continuations. See [ARCHITECTURE.md](ARCHITECTURE.md), [the development report](SYSTEM_REFINEMENT_REPORT.md) and [the educational contract](VIETNAMESE_LEARNING_CONTEXT.md).
+# Margin project context
+
+## Current authority and how to use it
+
+Margin is an iPhone-first PDF Reader for authorized Google users. Open a PDF from the library, read the original pages continuously and generate a source-linked Summary or Quiz for the whole document. Study materials, attempts and reading state belong to the signed-in account's Drive. The shared server credential serves NVIDIA Nemotron 3.5 Super VL. The original handoff below supplies product decisions. Dated model and single-owner passages are historical. [Current evidence and revision](STATUS.md).
+
+| Owner | What it governs |
+| --- | --- |
+| [This context](PROJECT_HANDOFF.md) | Product scope, constraints, use and continuity |
+| [Architecture](ARCHITECTURE.md) and [account boundaries](MULTI_USER_ARCHITECTURE.md) | Runtime, protocol, storage, permissions, recovery and compatibility |
+| [Vietnamese learning context](VIETNAMESE_LEARNING_CONTEXT.md) | Source authority, professional method and the learning standard |
+| [Quality Checks](QUALITY_CHECKS.md) and [Atlas](ATLAS.md) | The reusable acceptance criteria and actual responsibility/operation locators |
+| [Technical decisions and evidence](AI_QUALITY_DECISIONS.md) and [checkpoint](STATUS.md) | Dated observations, remaining gaps and which revision was delivered |
+
+## How Margin produces and accepts learning material
+
+An extracted page is a derived representation of the original. A **source role** controls use. Teaching text can support a claim, an objective indicates priority, and an exercise can illustrate assessment form. A **knowledge relationship** identifies what holds about an object under an actual condition. An **assessment opportunity** turns it into a decision the learner can make. An accepted **question** measures that decision with defensible choices and anchored reasons. **Coverage** depends on the material knowledge assessed by published questions and requires an independent source comparison. An empty retry queue or a full count of visited pages can coexist with missing knowledge.
+
+The Reader opens an account-bound operation for the PDF fingerprint. The runtime plans by owned instructional window, writes Vietnamese questions, solves independently, checks choices and reasons, and revalidates affected decisions after repairs. Signed work can resume. Finalization selects accepted questions and reconciles linked and unresolved objectives. The app confirms what it saves before allowing cleanup. Attempts stay with the exact bank that was graded. Summary uses its established study-block route. Read the [operational Atlas](ATLAS.md#operational-atlas) for entries and recovery.
+
+For example, when an old quiz save is retried after a newer one, an exact replay returns the immutable earlier bank. Reader ranking still picks the newer current bank and the older attempt can still open. For a professional example, a citation that names a measured rate cannot support a question about size. A question about a possible finding can ask whether it is mentioned in the source. A diagnostic conclusion needs the clinical conditions that support it. See [Quality Checks](QUALITY_CHECKS.md).
+
+## Protected decisions and engineering continuity
+
+Preserve the PWA, continuous original-PDF reading, whole-document scope, Nemotron, per-account Drive custody, source fidelity, resumable accepted work, scoring, historical artifacts and Summary compatibility. Model roles, task sizes, prompt composition and technical implementation can evolve with evidence. New hosted storage, payments, permission expansion and deployment actions require their own authority. Browser-led continuation and provider concurrency have the bounds described in the architecture.
+
+For engineering work, start with [AGENTS.md](AGENTS.md) and the current checkpoint. Follow the project workflow there, then trace the affected requirements from this context through the Atlas to code and Quality Checks. Preserve prior evidence with its revision and conditions. Use independent specialist work when a decision genuinely benefits from it and reconcile results in the lead's checkout. Follow the repository's GitHub delivery rule in AGENTS.md and confirm the exact remote revision. This engineering process is separate from Margin's learning workflow above.
+
+## Latest previously recorded legacy model decision
+
+> **5 December 2026:** Fresh Summary and Quiz used NVIDIA-hosted Nemotron 3.5 Super VL in the local qualification candidate. Summary still uses the applicable combined study window. Later Quiz designs split the educational stages. Earlier MiniMax guidance describes historical runs and their compatible continuations. See [Architecture](ARCHITECTURE.md), [development evidence](SYSTEM_REFINEMENT_REPORT.md) and [the educational contract](VIETNAMESE_LEARNING_CONTEXT.md).
 
 > **Model-centric learning amendment (30 November 2026):** MiniMax M3.1 Flash writes Vietnamese summaries and quizzes directly from task-specific prompts, relevant medical/dental context and PDF source. Approximate length, headings, difficulty and question count guide the model without blocking useful output. The application owns extraction, account/source integrity, bounded API execution, checkpoint recovery, Drive persistence and readable rendering. Useful partial resources can be saved separately while the prior complete resource remains. Earlier mandatory review and repair contracts below are historical where they conflict with this amendment.
 

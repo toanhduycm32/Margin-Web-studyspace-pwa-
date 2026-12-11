@@ -64,6 +64,37 @@ it("scopes cleanup to matching operation and leaves artifacts, attempts and othe
     .toEqual(["temporary_map_1", "semantic_1"]);
 });
 
+it("cleans a large confirmed operation in bounded batches, keeping its head through a retry", async () => {
+  vi.mocked(getArtifact).mockResolvedValue({ completion: "complete", generation: { operationId: input.operationId },
+    documentId: input.documentId, sourceMd5: input.sourceMd5, coveredThroughPage: 222,
+    pageCount: 222 } as Awaited<ReturnType<typeof getArtifact>>);
+  const shared = { app: "margin-v1", operationId: input.operationId,
+    documentId: input.documentId, sourceMd5: input.sourceMd5 };
+  const named = (id: string, kind: string) => ({ id, name: id, appProperties: { ...shared, kind } });
+  const head = named("generation_head", "generation");
+  const preserved = [named("artifact_keep", "artifact"), named("attempt_keep", "attempt")];
+  let files = [head, ...preserved,
+    ...Array.from({ length: 1001 }, (_, index) => named(`checkpoint_${index}`, "generation-checkpoint"))];
+  vi.mocked(listAppData).mockImplementation(async (_token, query) => {
+    const offset = Number(query?.pageToken || "0");
+    const end = offset + (query?.pageSize ?? 100);
+    return { files: files.slice(offset, end), ...(end < files.length ? { nextPageToken: String(end) } : {}) };
+  });
+  let failedOnce = false;
+  vi.mocked(deleteTemporaryAppData).mockImplementation(async (_token, file) => {
+    if (!failedOnce && file.id === "checkpoint_1") { failedOnce = true; throw new Error("Temporary failure"); }
+    files = files.filter(({ id }) => id !== file.id);
+  });
+  expect(await cleanupCompletedOperation("alice-token", input)).toEqual({ deleted: 99, failed: 1, pending: true });
+  expect(files).toContain(head);
+  for (let batch = 0; batch < 9; batch++) {
+    expect(await cleanupCompletedOperation("alice-token", input)).toEqual({ deleted: 100, failed: 0, pending: true });
+    expect(files).toContain(head);
+  }
+  expect(await cleanupCompletedOperation("alice-token", input)).toEqual({ deleted: 3, failed: 0 });
+  expect(files).toEqual(preserved);
+});
+
 it("retires a previously published operation and leaves an old resumable one alone", async () => {
   const pending = "33333333-3333-3333-3333-333333333333";
   const active = "44444444-4444-4444-4444-444444444444";
