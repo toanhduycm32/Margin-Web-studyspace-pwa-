@@ -1,5 +1,31 @@
 # AI quality decisions and evaluation
 
+## Follow-up run on the published V6 default · 11 December 2026
+
+One fresh local operation used commit `d47c33b`, the same 222-page dentistry PDF and the default V6 profile. The experimental profile was off. PDF extraction recreated the previous 133 windows with identical page boundaries, text and excluded ranges. The application used the real NVIDIA provider, signed checkpoints and a file-backed test adapter for the account and Drive app data. Offline replay exercised finalization, artifact readback and the attempts routes. There were no new application code changes for this trial.
+
+| Measurement | Earlier 222-page run | Follow-up |
+| --- | ---: | ---: |
+| Elapsed to readback | 3 h 32 min 51 s | **22 min 14 s** |
+| Provider dispatches | 840 | 721 |
+| HTTP outcomes | 712 success, 124 rate limited, 4 unavailable | 721 success |
+| Reported tokens | 3,961,668 | 4,186,445 |
+| Questions | 875 | 874 |
+| Multiple-response questions | 162 | 307 |
+| Clinical-labelled questions | 45 | 44 |
+| Linked planner objectives | 849/1,151 | 865/1,165 |
+| Essential objectives still unlinked | 227 | 233 |
+| Verified source locations | 1,823 | 1,873 |
+| Stored record bytes | 3,334,035 | 3,415,865 |
+
+Both runs were partial. The earlier elapsed interval included throttling, interruptions and recovery. The follow-up sent 719 requests with no reasoning effort and two with low effort, and saw no HTTP 429 or server queue deferral. Its elapsed time reflects those conditions. The lower total dispatch count coexisted with slightly more successful calls and more reported tokens. The observed speed difference does not establish repeatable provider capacity or an application speedup of the same magnitude.
+
+All 133 windows were accounted for, including 12 covering 33 excluded pages. Three teaching windows produced no accepted questions, on pages 106, 144–145 and 202–203. All 11 chapters had accepted items. Pages 96 and 104 each had seven linked questions, compared with three in each window after the earlier recovery. Page 125 produced one V6-accepted item but links to none of its planned objectives. Its options mix an action during a stage with an entry condition. The repeated stem group previously observed on page 210 did not recur. Two items on the chapter covering page 163 did share an equivalent normalized stem with distinct options.
+
+All 1,873 cited locations matched the extracted source and indexed span. Direct citations start on 178 pages. A purposeful sample of 21 questions across 11 chapters found four to retain, 12 to revise and five to replace. This sample gives concrete failure examples without estimating a bank-wide error rate. Some explanations attached valid PDF positions to conclusions absent from that passage. Some questions mixed categories within one answer set, repeated facts from their case or contained foreign-language fragments. Five explanation fields still displayed an internal source code. All 567 single-answer questions stored the correct option first. The Reader replay shuffled display order and preserved stable answer IDs.
+
+The 4,110,537-byte signed finalization JSON compressed to 488,833 bytes and decoded losslessly. The record fit the 3,500,000-byte limit with 84,135 bytes of headroom. Exact keys scored 874/874, invalid answer sets scored zero and a mixed attempt was reopened at 437/874 in isolated storage. This run did not exercise an authenticated Reader save on real Drive or a hosted deployment. The separate private TXT was replaced in place, verified by SHA-256 and downloaded through Drive. The same file retained the earlier version in its revision history. The public report contains aggregates only.
+
 ## Consolidation candidate · 11 December 2026
 
 ### Timings, compatibility and scope
