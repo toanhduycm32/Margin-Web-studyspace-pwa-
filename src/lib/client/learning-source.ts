@@ -2,11 +2,11 @@ import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
-import { ADAPTIVE_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, BOUNDED_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
 import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
 
-type LearningSource = {
+export type LearningSource = {
   section: DocumentSection;
   startPage: number;
   endPage: number;
@@ -31,11 +31,12 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
   const coveragePlan = executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
   const coverageQuiz = kind === "quiz" && coveragePlan;
   const adaptiveQuiz = coverageQuiz && quizProfile === ADAPTIVE_QUIZ_PROFILE;
+  const boundedQuiz = coverageQuiz && quizProfile === BOUNDED_QUIZ_PROFILE;
   const splitComplex = kind !== undefined && (executionPlan === NEMOTRON_COMPACT_PLAN ||
     executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     (kind === "summary" && executionPlan === NEMOTRON_PROFESSIONAL_PLAN));
-  const sourceBudget = coverageQuiz ? 3_200 : repairQuiz ? 7_000 : combined ? 22_000 : SOURCE_BUDGET;
-  const continuationBudget = coverageQuiz ? 4_000 : repairQuiz ? 8_500 : combined ? 25_000 : CONTINUATION_BUDGET;
+  const sourceBudget = boundedQuiz || repairQuiz ? 7_000 : coverageQuiz ? 3_200 : combined ? 22_000 : SOURCE_BUDGET;
+  const continuationBudget = boundedQuiz || repairQuiz ? 8_500 : coverageQuiz ? 4_000 : combined ? 25_000 : CONTINUATION_BUDGET;
   const headingBoundary = combined ? 16_000 : 10_000;
   const coverage: LearningSource[] = [], groups: LearningSource[] = [];
   let nextPage = 1;
@@ -65,9 +66,9 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
       const beginsHeading = current && current.text.length >= headingBoundary &&
         indexDocumentSource(rendered)[0]?.blocks.slice(0, 2).some((block) => block.kind === "heading");
       const beginsAssessmentTopic = current && (
-        repairQuiz && current.text.length >= 3_000 &&
+        (boundedQuiz || repairQuiz) && current.text.length >= 3_000 &&
           /^(?:\d+\.\s*)?(?:phân loại|chẩn đoán|triệu chứng|điều trị|dự phòng|classification|diagnosis|management)(?:\s|[:.]|$)/iu.test(text) ||
-        coverageQuiz && current.text.length >= 1_100 &&
+        coverageQuiz && !boundedQuiz && current.text.length >= 1_100 &&
           /^(?:\d+\.\s*)?(?:nguyên nhân|sinh lý|cơ chế|phân loại|chẩn đoán|triệu chứng|điều trị|dự phòng|etiology|mechanisms?|classification|diagnosis|management|prevention)(?:\s|[:.]|$)/iu.test(text));
       if (current) {
         const size = current.text.length + rendered.length + 2;
@@ -82,7 +83,7 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
         const priorMarker = current.text.lastIndexOf(`Page ${current.endPage}\n`);
         const continuation = size > pageBudget && size <= pageContinuationBudget &&
           indexDocumentSource(`${current.text.slice(priorMarker)}\n\n${rendered}`)[1]?.blocks[0]?.continuesPrevious;
-        const separateExcluded = coverageQuiz && !unreadable && current.excluded === Boolean(text);
+        const separateExcluded = coverageQuiz && !boundedQuiz && !unreadable && current.excluded === Boolean(text);
         if (separateExcluded || beginsHeading || (beginsAssessmentTopic && !continuation) || (size > pageBudget && !continuation)) flush();
       }
       current ||= { section, startPage: nextPage, endPage: nextPage, text: "", emptyPages: [], excluded: true, groupIndex: null };
@@ -93,14 +94,14 @@ export function learningSource(original: TextPage[], learning: TextPage[], secti
     }
     flush();
   }
-  if ((splitComplex || repairQuiz || coverageQuiz) && coverage.length > MAX_CHUNKS)
+  if (!boundedQuiz && (splitComplex || repairQuiz || coverageQuiz) && coverage.length > MAX_CHUNKS)
     return learningSource(original, learning, sections, executionPlan);
-  if (nextPage !== original.length + 1 || !coverage.length || coverage.length > MAX_CHUNKS)
+  if (nextPage !== original.length + 1 || !coverage.length || coverage.length > (boundedQuiz ? 5_000 : MAX_CHUNKS))
     throw new Error("Tài liệu vượt phạm vi xử lý theo bài hiện tại.");
   return { coverage, groups };
 }
 
-export function summaryBoundaryContext(coverage: LearningSource[], index: number, includeAdjacent = false): BoundaryContext | undefined {
+export function summaryBoundaryContext(coverage: readonly LearningSource[], index: number, includeAdjacent = false): BoundaryContext | undefined {
   const current = coverage[index];
   if (!current || current.excluded) return;
   const first = (range: LearningSource) => range.text.split(/\n\n(?=Page \d+\n)/u, 1)[0];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectHeadingSections, documentSections, quizStudyMaterials, sectionLearningText } from "./structure";
+import { boundedReadablePages, detectHeadingSections, documentSections, quizStudyMaterials, sectionLearningText } from "./structure";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { partitionSectionPages } from "./extract";
 
@@ -12,9 +12,50 @@ describe("source structure and processing segments", () => {
   });
   it("uses numeric PDF bookmarks including page zero", async () => {
     const pdf = { getOutline: async () => [{ title: "Foundations", dest: [0] }, { title: "Practice", dest: [1] }] } as unknown as PDFDocumentProxy;
-    const sections = await documentSections(pdf, [{ page: 1, text: "Intro" }, { page: 2, text: "Exercises" }]);
+    const pages = [{ page: 1, text: "Chapter 1 Introduction" }, { page: 2, text: "Chapter 2 Exercises" }];
+    const sections = await documentSections(pdf, pages);
     expect(sections.map((section) => section.title)).toEqual(["Foundations", "Practice"]);
     expect(sections.every((section) => section.source === "outline")).toBe(true);
+    expect(await documentSections(pdf, pages, true)).toEqual(sections);
+  });
+  it("restores actual chapter openings swallowed by references in a sparse outline", async () => {
+    const pdf = { getOutline: async () => [{ title: "Mở đầu", dest: [0] }, { title: "Tổng kết", dest: [9] }] } as unknown as PDFDocumentProxy;
+    const pages = [
+      "CHƯƠNG I: CẤU TẠO\nNội dung về cấu trúc.",
+      "TÀI LIỆU THAM KHẢO\nNguồn đầu tiên.",
+      "Tác giả thứ nhất.\nTác giả thứ hai.\nẤn phẩm bổ sung.\nChương IV trong sách trích dẫn\nDữ liệu thuộc thư mục.",
+      "MỤC LỤC\nCHƯƠNG IX: Một mục trong danh sách\nPhụ lục mục lục.",
+      "CHƯƠNG II: VẬN HÀNH\nVai trò của bộ điều khiển được giải thích tại đây.",
+      "Tài liệu tham khảo\nNguồn thứ hai.",
+      "CHƯƠNG II: VẬN HÀNH\nNhan đề đầu trang lặp trong thư mục.",
+      "CHƯƠNG III: KIỂM TRA\nCác bước xác nhận của quy trình.",
+      "Nội dung giảng tiếp theo.",
+      "CHƯƠNG IV: TỔNG KẾT\nTóm tắt quá trình.",
+    ].map((text, index) => ({ page: index + 1, text }));
+    const original = await documentSections(pdf, pages);
+    expect(original.map(({ startPage, endPage }) => [startPage, endPage])).toEqual([[1, 9], [10, 10]]);
+    expect(quizStudyMaterials(pages, original, true).pages[4].text).toBe("");
+
+    const recovered = await documentSections(pdf, pages, true);
+    expect(recovered.map(({ startPage, endPage, source }) => [startPage, endPage, source])).toEqual([
+      [1, 4, "outline"], [5, 7, "heading"], [8, 9, "heading"], [10, 10, "outline"],
+    ]);
+    const teaching = quizStudyMaterials(pages, recovered, true).pages.map(({ text }) => text);
+    expect(teaching[4]).toContain("Vai trò của bộ điều khiển");
+    expect(teaching[7]).toContain("Các bước xác nhận");
+    expect(teaching.slice(1, 4).concat(teaching.slice(5, 7))).toEqual(["", "", "", "", ""]);
+    expect(sectionLearningText(pages, recovered)[4].text).toContain("Vai trò của bộ điều khiển");
+  });
+  it("marks overwhelmingly repeated short standalone text as unreadable while retaining real source text", () => {
+    const marker = "Mã bản sao của tài liệu lưu hành";
+    const body = `Nội dung mới của chương viết về phương pháp đọc bảng.\n${marker}`;
+    const pages = Array.from({ length: 20 }, (_, index) => ({ page: index + 1, text: index === 3 ? body :
+      index === 7 ? "" : index === 13 ? "Câu ngắn có nội dung riêng." : marker }));
+    const screened = boundedReadablePages(pages);
+    expect(screened.map(({ page }) => page)).toEqual(pages.map(({ page }) => page));
+    expect(screened.filter(({ text }) => text).map(({ text }) => text)).toEqual([body, "Câu ngắn có nội dung riêng."]);
+    expect(pages[0].text).toBe(marker);
+    expect(boundedReadablePages(pages.slice(0, 10))).toEqual(pages.slice(0, 10));
   });
   it("uses observed chapter headings and keeps complete page coverage", () => {
     const pages = [

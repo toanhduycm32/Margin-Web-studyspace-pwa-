@@ -78,6 +78,7 @@ export type QuizAssessmentOpportunity = {
   format?: "single_best" | "select_all";
   demand: QuizQuestionV2["cognitiveDemand"];
   priority: "essential" | "supporting";
+  sourcePulpCondition?: string;
 };
 
 export type QuizEducationalCoverage = {
@@ -85,6 +86,8 @@ export type QuizEducationalCoverage = {
   covered: number;
   remaining: Array<{ id: string; concept: string; objective: string }>;
   status: "complete" | "incomplete";
+  budget?: { allocated: number; minimum: number; sourceRanges: number; selectedRanges: number;
+    unselectedRanges: number; inspectedPages: number; detectedSignals: number; openSlots: number };
 };
 
 export type DocumentSection = {
@@ -113,7 +116,9 @@ export type GenerationOperation = {
   understandingFormat?: "source-spans-v1";
   quizPlan?: "coherent-quiz-v1";
   executionPlan?: import("./limits").NemotronLearningPlan;
-  quizProfile?: typeof import("./limits").ADAPTIVE_QUIZ_PROFILE;
+  quizProfile?: typeof import("./limits").ADAPTIVE_QUIZ_PROFILE | typeof import("./limits").BOUNDED_QUIZ_PROFILE;
+  quizBudget?: import("./quiz-budget").QuizBudget;
+  summaryVerification?: 1;
 };
 
 export type GenerationIntent = "fresh" | "resume";
@@ -191,6 +196,7 @@ export type MapRecord = {
   plannedFamilies?: string[];
   digest?: string;
   summaryBlocks?: SummaryStudyBlock[];
+  summaryTargets?: SummaryClaimTarget[];
   summarySelections?: SummarySelectionBlock[];
   summaryReviewRevision?: string;
   summaryReviewBaseSignature?: string;
@@ -211,6 +217,8 @@ export type MapRecord = {
   questionReviewRevision?: string;
   reviewBaseSignature?: string;
 };
+
+export type SummaryClaimTarget = { id: string; relation: string; sources: string[] };
 
 export type SummaryStudyBlock = {
   heading?: string;

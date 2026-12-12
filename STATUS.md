@@ -1,10 +1,10 @@
-# Margin · 11 tháng 12 năm 2026
+# Margin · 12 tháng 12 năm 2026
 
-**Đã chạy lại đủ 222 trang trên `d47c33b` với V6 mặc định.** Tạo và đọc lại 874 câu trong kho thử local sau **22 phút 14 giây**. Cấu hình Quiz thử nghiệm vẫn tắt.
+**Bản hợp nhất dựa trên `f63ab90`.** Luồng Quiz có giới hạn và bước kiểm chứng Summary đều tắt mặc định. Phiên cũ và ngân hàng đã lưu tiếp tục dùng dữ liệu cũ.
 
-- **Lượt này.** 133/133 đoạn đã xử lý, gồm 121 đoạn học. NVIDIA trả 721 phản hồi HTTP 200, không có 429, tổng 4.186.445 token. Tài liệu có câu ở cả 11 chương. Ba cửa sổ học không có câu được giữ.
-- **Chất lượng.** Bộ mới vẫn một phần. Có 865/1.165 mục tiêu liên kết và 233 mục trọng tâm còn thiếu. Đối chiếu 1.873 vị trí nguồn, chấm đúng toàn bộ được 874/874 và mở lại bài xen kẽ được 437/874. Mẫu 21 câu ở 11 chương gồm 4 giữ, 12 sửa và 5 thay. Lỗi còn gặp gồm suy luận ngoài đoạn được dẫn, lẫn loại phương án và lộ mã dẫn chứng.
-- **So với bộ cũ.** Bộ cũ có 875 câu, 227 mục trọng tâm còn thiếu và mất 3 giờ 32 phút 51 giây trong điều kiện có 429 và khôi phục. Chênh lệch thời gian giữa hai lượt chưa đủ để dự báo tốc độ các lần sau. Tệp TXT riêng đã cập nhật đúng trên cùng đường dẫn Drive. Phiên bản cũ còn trong lịch sử tệp.
-- **Phạm vi kiểm chứng.** NVIDIA thật, lưu và chấm qua kho thử local. Chưa kiểm thử Reader đã đăng nhập trên Vercel hay hai tài khoản Drive thật. Giữ những cải tiến khôi phục và bảo toàn lịch sử ở `d47c33b`. Báo cáo này ghi số liệu tổng hợp, còn bộ câu và dẫn chứng nằm trên Drive riêng.
+- **Ngân sách Quiz.** Cố định suất theo nguồn trước khi soạn. Bước đọc thử sách 222 trang cấp 270 suất ở 11 chương. Kiểm qua API với kho thử đạt các ca sửa phạm vi, nguồn sai, worker trùng suất, tiếp tục và mở lại. Thử cơ học nguồn 1.000 vùng hoàn tất đối chiếu phạm vi mà chỉ mang map được chọn.
+- **Chất lượng.** Lượt 10 trang gần nhất lưu và mở lại 7/12 câu trong 37 giây, 2 câu lâm sàng, 10 lượt NVIDIA. Đối chiếu toàn bộ 7 câu thấy lỗi nguồn và lời giải. Các kiểm tra mới giữ ca có chứng cứ, chặn lỗi đổi trục hoặc bác nhầm vế, nhưng bước rà soát model vẫn loại một ca đối chứng đã sửa. Chưa đủ điều kiện chạy 222 trang mới.
+- **Summary và nguồn.** Kiểm chứng NVIDIA trên ba tình huống tổng hợp đã giữ đoạn đúng, đánh dấu thiếu mục tiêu và loại đoạn đảo điều kiện. Quiz giữ lại chương bị thiếu bookmark và phát hiện nhiều trang chỉ có chữ chân trang. Học liệu thuộc PDF cũ giữ trích dẫn nhưng không nhảy sai sang bản hiện tại.
+- **Việc còn mở.** Kiểm lâm sàng độc lập, lượt 222 trang mới và bản xuất của lượt đó, luồng iPhone đã đăng nhập, hai Drive thật đồng thời, quyền Picker hẹp và OCR/bố cục tổng quát. Bộ thử 7 câu là tài liệu đối chiếu một phần.
 
-[So sánh kỹ thuật](AI_QUALITY_DECISIONS.md) · [Context](PROJECT_HANDOFF.md) · [Atlas](ATLAS.md) · [Quality Checks](QUALITY_CHECKS.md)
+[Chi tiết kỹ thuật](AI_QUALITY_DECISIONS.md) · [Context](PROJECT_HANDOFF.md) · [Atlas](ATLAS.md) · [Quality Checks](QUALITY_CHECKS.md)

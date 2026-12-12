@@ -37,7 +37,7 @@ function fromMarkers(markers: Marker[], pages: TextPage[]): DocumentSection[] {
     role: marker.title.startsWith("Phần đầu tài liệu") ? "front_matter" : "instruction" }));
 }
 
-export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
+function headingMarkers(pages: TextPage[], openingChaptersOnly = false): Marker[] {
   const markers: Marker[] = [];
   const major: Marker[] = [];
   const seen = new Set<string>();
@@ -47,11 +47,16 @@ export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
     // number and title across two lines, including the Vietnamese reference book.
     if (lines.filter((line) => /\.{3}|…{2}/.test(line)).length >= 2 || lines.some((line) => /^MỤC LỤC$/iu.test(line))) continue;
     const majorIndex = lines.findIndex((line) => /^(?:chapter|unit|part|chương|phần|bài)\s+(?:\d+|[IVX]+)(?:\s|[:.\-]|$)/iu.test(line) && !/\.{3}|…{2}/.test(line));
-    if (majorIndex >= 0) {
+    // Recovery only accepts a chapter at the opening of a page. A chapter
+    // mentioned inside a bibliography can match the general heading detector.
+    const opening = !openingChaptersOnly || (majorIndex < 3 && lines.slice(0, majorIndex).every((line) => line.length <= 48) &&
+      !lines.some((line) => /^(?:MỤC LỤC|TABLE OF CONTENTS|CONTENTS)\s*[:.]?$/iu.test(line)));
+    if (majorIndex >= 0 && opening) {
       let title = lines[majorIndex];
       if (/^(?:chapter|unit|part|chương|phần|bài)\s+(?:\d+|[IVX]+)\s*[:.\-]?$/iu.test(title) && lines[majorIndex + 1]) title += `: ${lines[majorIndex + 1]}`;
       if (!major.some((item) => item.title === title)) major.push({ page: page.page, title: cleanTitle(title), source: "heading" });
     }
+    if (openingChaptersOnly) continue;
     const heading = lines.find((line) => line.length >= 5 && line.length <= 95 && (
       /^(?:chapter|unit|part|section|chương|phần|bài)\s+(?:\d+|[IVX]+)/i.test(line) ||
       /^\d{1,2}(?:\.\d{1,2})?\s+[A-ZÀ-Ỹ][^.!?]{4,85}$/.test(line)
@@ -60,7 +65,26 @@ export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
     seen.add(heading.toLocaleLowerCase());
     markers.push({ page: page.page, title: heading, source: "heading" });
   }
-  return major.length ? fromMarkers(major, pages) : markers.length ? fromMarkers(markers, pages) : [];
+  return major.length || openingChaptersOnly ? major : markers;
+}
+
+export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
+  return fromMarkers(headingMarkers(pages), pages);
+}
+
+export function boundedReadablePages(pages: TextPage[]): TextPage[] {
+  const minimumRepeat = Math.max(12, Math.ceil(pages.length * 0.8));
+  if (pages.length < minimumRepeat) return pages;
+  const shortText = pages.map(({ text }) => {
+    const normalized = text.trim().normalize("NFC");
+    return normalized.length <= 64 && !/[\r\n]/u.test(normalized) ? normalized.replace(/\s+/gu, " ") : "";
+  });
+  const counts = new Map<string, number>();
+  for (const text of shortText) if (text) counts.set(text, (counts.get(text) || 0) + 1);
+  // A dominant short line on its own can be a scan footer or title marker.
+  // Retain source text elsewhere, including pages with a distinct body.
+  const repeated = [...counts].find(([, count]) => count >= minimumRepeat)?.[0];
+  return repeated ? pages.map((page, index) => shortText[index] === repeated ? { ...page, text: "" } : page) : pages;
 }
 
 export function sectionLearningText(pages: TextPage[], sections: DocumentSection[]): TextPage[] {
@@ -196,11 +220,33 @@ async function outlineMarkers(pdf: PDFDocumentProxy): Promise<Marker[]> {
   return markers;
 }
 
-export async function documentSections(pdf: PDFDocumentProxy, pages: TextPage[]): Promise<DocumentSection[]> {
+function missingChapterMarkers(pages: TextPage[], sections: DocumentSection[]): Marker[] {
+  const byPage = new Map(headingMarkers(pages, true).map((marker) => [marker.page, marker]));
+  const recovered: Marker[] = [];
+  for (const section of sections) {
+    if (section.role === "front_matter") continue;
+    let referencesStarted = false;
+    for (let page = section.startPage; page <= section.endPage; page++) {
+      const marker = byPage.get(page);
+      if (referencesStarted && marker) {
+        recovered.push(marker);
+        referencesStarted = false;
+      }
+      if (pages[page - 1].text.split(/\r?\n/u).some((line) => referenceHeading.test(line.trim().normalize("NFC"))))
+        referencesStarted = true;
+    }
+  }
+  return recovered;
+}
+
+export async function documentSections(pdf: PDFDocumentProxy, pages: TextPage[], recoverOutline = false): Promise<DocumentSection[]> {
   let markers: Marker[] = [];
   try { markers = await outlineMarkers(pdf); } catch { /* Fall back to text headings. */ }
   const fromOutline = markers.length ? fromMarkers(markers, pages) : [];
-  if (fromOutline.length) return fromOutline;
+  if (fromOutline.length) {
+    const recovered = recoverOutline ? missingChapterMarkers(pages, fromOutline) : [];
+    return recovered.length ? fromMarkers([...markers, ...recovered], pages) : fromOutline;
+  }
   const fromText = detectHeadingSections(pages);
   if (fromText.length) return fromText;
   // No source heading evidence: expose the uncertainty instead of inventing chapters.

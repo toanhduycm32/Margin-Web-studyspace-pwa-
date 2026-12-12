@@ -60,6 +60,17 @@ export function assessmentKnowledge(task: Pick<AssessmentTask, "understanding">)
   return professionalBackground(evidence).slice(0, 2);
 }
 
-export function professionalBackground(source: string) {
-  return professionalKnowledge.filter((note) => note.relevance.test(source));
+export function professionalBackground(source: string, sourceScoped = false) {
+  const notes = professionalKnowledge.filter((note) => note.relevance.test(source));
+  // Earlier operations can still resume the exact prompt bound to their saved inference.
+  if (!sourceScoped) return notes;
+  const periodontalPremises = /chảy máu/iu.test(source) &&
+    /mất bám dính|giảm (?:mô|chiều cao) nha chu|túi (?:nha chu|quanh răng)|attachment loss|periodontal pocket/iu.test(source);
+  return notes.flatMap((note) => {
+    if (note.id !== "periodontal-findings") return [note];
+    if (!periodontalPremises) return [];
+    return [{ ...note,
+      text: "Nếu thân bài mô tả cả dấu hiệu hiện tại và tình trạng mô hoặc tiền sử, lập bảng đối chiếu từng quan sát với kết luận tài liệu cho phép. Xác định hai phép đo hoặc hai mốc thời gian có mô tả cùng một tình trạng hay không. Dẫn đoạn quyết định cho từng vế. Nếu nguồn chỉ mô tả một dấu hiệu, giới hạn nhiệm vụ ở dấu hiệu đó và không bổ sung diễn biến hoặc bệnh sử từ kiến thức nền.",
+    }];
+  });
 }

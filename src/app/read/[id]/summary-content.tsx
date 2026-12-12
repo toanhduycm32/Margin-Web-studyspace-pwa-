@@ -86,9 +86,10 @@ export default function SummaryContent({ text, studySections, sections = [], onO
         return <div key={index} className="summary-study-block">
           {heading && <h4>{emphasis(block.heading!)}</h4>}
           <ReadableBlocks text={block.text} />
-          {onOpenPage && pages.length > 0 && <div className="summary-source-links" aria-label="Nguồn PDF">
-            {pages.map((page) => <button type="button" className="text-link" key={page}
-              onClick={() => onOpenPage(page)} aria-label={`Mở trang ${page} trong PDF`}>Trang {page} ↗</button>)}
+          {pages.length > 0 && <div className="summary-source-links" aria-label="Nguồn PDF">
+            {pages.map((page) => onOpenPage ? <button type="button" className="text-link" key={page}
+              onClick={() => onOpenPage(page)} aria-label={`Mở trang ${page} trong PDF`}>Trang {page} ↗</button> :
+              <span className="quiet" key={page}>Trang {page}</span>)}
           </div>}
         </div>;
       })}

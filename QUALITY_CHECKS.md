@@ -12,7 +12,7 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Exercise both accounts concurrently across the endpoints with separate session/Drive state, include denials and compare durable effects. Simulated accounts establish logic. Real deployment and Drive sessions establish actual isolation across the exercised boundary. Recheck upon session, token, cache, permission, origin or storage partition changes.
 
-## QC-02 · Source fidelity and roles · 1
+## QC-02 · Source fidelity and roles · 2
 
 **Authority and applicability.** The original PDF supplies evidence for source-grounded material. Applies to extraction, input selection, citation and navigation.
 
@@ -22,21 +22,21 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Replay ordinary and mixed-layout sources against the rendered PDF, with tables, visual-only pages and cross-page relationships. Confirm a published citation returns to decisive content. Changes to PDF extraction, classification, span generation or Reader rendering invalidate affected evidence.
 
-## QC-03 · Coverage and meaningful decisions · 1
+## QC-03 · Coverage and meaningful decisions · 2
 
 **Authority and applicability.** Whole-document Quiz scope, including fresh, repaired and continued banks.
 
-**Required property.** Assess the important relationships with distinct useful decisions. Reconcile the actual saved bank with an independently developed source reference. Keep uncovered essential work and unsupported targets distinct from passing coverage. Report exclusions separately.
+**Required property.** Allocate one 50–300-slot budget before authoring a complete book and allow a smaller bank for excerpts. Rank by academic importance, distinct decisions and source-backed theory or clinical opportunities. Reconcile source inspection, detected topics, intentional omissions, selected slots, completed slots, unresolved slots and unreadable content. Use an independent source reference for coverage.
 
-**Contrast.** IDs for every model-planned objective can still omit an independently identified classification. Several questions on one relationship can pass when each measures a different decision under a source-backed condition.
+**Contrast.** Trimming 874 finished drafts to 300 fails. A retry can replace a rejected draft in its slot. A larger repertoire of genuinely different decisions can warrant more slots than a similarly long repetitive resource. A selected bank can be complete while minor material was intentionally left out.
 
-**Evidence.** Compare source groups, plan, accepted bank and publication losses. Review the whole reference chapter and stratify larger samples by omitted topics, complexity, evidence type and revision. Invalidate on source, plan, schema, selection or meaning changes. Segment completion alone only establishes progress.
+**Evidence.** Compare source groups, sealed plan, actual author and repair workload, accepted bank and publication losses. Exercise concurrent and resumed work, a short chapter and dense books. Review the full qualification bank against an independent topic outline. Invalidate on source, plan, schema, selection or meaning changes.
 
-## QC-04 · Professional question validity · 1
+## QC-04 · Professional question validity · 2
 
 **Authority and applicability.** The Vietnamese learning standard governs authored, repaired and published items.
 
-**Required property.** The stem establishes a determinate task, the key follows from source and case, options share a scope, every rationale matches its option, substantial reasoning uses actual influencing conditions and uncertainty. A possible finding can be supported for textual recognition. Clinical diagnosis requires evidence for its certainty. Multi-select uses independent correct choices.
+**Required property.** The stem establishes a determinate task, the key follows from source and case, options share a scope and each rationale matches its option. Check consequential claims with their subject, attribute, unit, condition, exceptions and modality. Clinical reasoning uses a learner-visible influencing finding and keeps the source's uncertainty. Multi-select uses independent correct choices.
 
 **Contrast.** A measured rate with a valid citation cannot establish a claim about size. Closely related diagnostic alternatives can remain valid distractors when one discriminating premise makes the key preferable. Separate clinical labels from decisions that require a case.
 
@@ -52,11 +52,11 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Interrupt after an individual receipt, reopen from a second simulated session, compare re-dispatch count and item IDs. Exercise altered proof, old/new operation profiles, timeout, rejection and accepted siblings. Reconsider when identity inputs, checkpoint readers, operations or policy phases change.
 
-## QC-06 · Admission, progress and provider work · 1
+## QC-06 · Admission, progress and provider work · 2
 
 **Authority and applicability.** Use the shared credential responsibly and give users practical resumable progress within the approved host.
 
-**Required property.** Enforce applicable process/account and quota controls before a send, count sent work accurately, distinguish deferred requests, keep retry bounds and respect provider waits. Increased reasoning requires a genuine decision benefit. Record usefulness, elapsed wall time, tokens, failures and context size.
+**Required property.** Enforce applicable process/account, immutable slot allocation and quota controls before a send. Distinguish drafts and repairs per slot, actual sends, queued deferrals and uncertain cross-instance retries. Reserve stronger reasoning for a decision that benefits from it. Record useful output, elapsed wall time, tokens, failures and context size.
 
 **Contrast.** A 429 can trigger a pause with no hidden extra dispatch. An apparent speed gain that skips an independent solve, drops core topics or stops after accepting a JSON shape fails. The user can resume another day when quota blocks work.
 
@@ -72,11 +72,11 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Run route/storage readback, oversized and forged inputs, ranking races, exact replay and old/mixed attempts. Confirm production envelope and true Drive behavior separately. Invalidate evidence on formats, artifact or ordering identity, compression, routing, cleanup or deployed limits.
 
-## QC-08 · Learner and export journey · 1
+## QC-08 · Learner and export journey · 2
 
 **Authority and applicability.** iPhone-first reading, practice and private delivery apply from library to reopening work after interruption.
 
-**Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated, and links take the learner to original PDF evidence. A requested export represents the actual saved bank and preserves earlier comparisons.
+**Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated. Navigate to a source page only in the matching PDF revision and preserve stored excerpts when the revision differs. A requested export represents the actual saved bank and preserves earlier comparisons.
 
 **Contrast.** Fitting a desktop screen and returning a success toast cannot establish that the file opens on mobile. A private TXT that reads back exactly is a valid comparison artifact. An edited transcript cannot qualify the generator.
 

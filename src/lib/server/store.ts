@@ -252,7 +252,8 @@ export async function beginGeneration(subject: string, accessToken: string,
   input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, requireExisting = false,
   understandingFormat?: GenerationOperation["understandingFormat"],
   executionPlan?: GenerationOperation["executionPlan"],
-  quizProfile?: GenerationOperation["quizProfile"]): Promise<GenerationOperation> {
+  quizProfile?: GenerationOperation["quizProfile"],
+  options: Pick<GenerationOperation, "quizBudget" | "summaryVerification"> = {}): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
@@ -265,6 +266,8 @@ export async function beginGeneration(subject: string, accessToken: string,
       ...(understandingFormat ? { understandingFormat } : {}),
       ...(executionPlan ? { executionPlan } : {}),
       ...(quizProfile && kind === "quiz" ? { quizProfile } : {}),
+      ...(options.quizBudget && kind === "quiz" ? { quizBudget: options.quizBudget } : {}),
+      ...(options.summaryVerification && kind === "summary" ? { summaryVerification: options.summaryVerification } : {}),
       ...(understandingFormat && !executionPlan && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}),
       startedAt: new Date().toISOString() };
     meta = await createAppData(accessToken, `generation-${input.id}.json`, record,

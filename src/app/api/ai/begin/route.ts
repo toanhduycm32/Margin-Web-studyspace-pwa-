@@ -5,13 +5,16 @@ import { cleanupPublishedOperations } from "@/lib/server/temporary-cleanup";
 import { AppError } from "@/lib/server/errors";
 import { aiDailyCallLimit } from "@/lib/server/ai-admission";
 import type { GenerationIntent, GenerationOperation } from "@/lib/shared/types";
-import { ADAPTIVE_QUIZ_PROFILE, NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN } from "@/lib/shared/limits";
+import { ADAPTIVE_QUIZ_PROFILE, BOUNDED_QUIZ_PROFILE, NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN } from "@/lib/shared/limits";
+import { createBoundedQuiz } from "@/lib/server/bounded-quiz";
+import type { QuizBudgetInput } from "@/lib/shared/quiz-budget";
 
 export const runtime = "nodejs";
 export async function POST(request: Request) {
   return withSession(request, async (session) => {
     const input = await readJsonBody<Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind"> &
-      { intent?: GenerationIntent; resumeSaved?: boolean; continuing?: boolean; quizProfile?: GenerationOperation["quizProfile"] }>(request, 4000);
+      { intent?: GenerationIntent; resumeSaved?: boolean; continuing?: boolean; quizProfile?: GenerationOperation["quizProfile"];
+        budgetSource?: QuizBudgetInput; budgetNonce?: string }>(request, 2_500_000);
     if (!input || (input.intent !== undefined && !["fresh", "resume"].includes(input.intent)))
       throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
     const intent = input.intent ?? (input.continuing || input.resumeSaved ? "resume" : "fresh");
@@ -25,13 +28,25 @@ export async function POST(request: Request) {
     const fresh = intent === "fresh";
     const freshPlan = input.kind === "quiz" ? NEMOTRON_QUIZ_COVERAGE_PLAN : NEMOTRON_COMPACT_PLAN;
     const supportsAdaptive = input.quizProfile === ADAPTIVE_QUIZ_PROFILE;
-    const quizProfile = fresh && input.kind === "quiz" && supportsAdaptive &&
+    const bounded = fresh && input.kind === "quiz" && process.env.MARGIN_BOUNDED_QUIZ === "1";
+    if (fresh && input.quizProfile === BOUNDED_QUIZ_PROFILE && !bounded)
+      throw new AppError(409, "Cấu hình tạo câu hỏi đã đổi. Tải lại Margin trước khi tạo.");
+    if (bounded && (input.quizProfile !== BOUNDED_QUIZ_PROFILE || !input.budgetSource))
+      throw new AppError(409, "Tải lại Margin để lập ngân sách trước khi tạo câu hỏi.");
+    const plan = bounded && input.budgetSource ? createBoundedQuiz({ ...input, id: input.budgetNonce || "" }, input.budgetSource) : undefined;
+    if (plan && plan.id !== input.id) throw new AppError(409, "Ngân sách câu hỏi không khớp mã phiên.");
+    const quizProfile = plan ? BOUNDED_QUIZ_PROFILE : fresh && input.kind === "quiz" && supportsAdaptive &&
       process.env.MARGIN_ADAPTIVE_QUIZ === "1" ? ADAPTIVE_QUIZ_PROFILE : undefined;
+    const summaryVerification = fresh && input.kind === "summary" && process.env.MARGIN_VERIFY_SUMMARY === "1";
+    const verificationOptions = { ...(plan ? { quizBudget: plan.quizBudget } : {}),
+      ...(summaryVerification ? { summaryVerification: 1 as const } : {}) };
     const operation = await beginGeneration(session.sub, session.accessToken, input, !fresh,
-      fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined, quizProfile);
+      fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined, quizProfile,
+      ...((plan || summaryVerification) ? [verificationOptions] as const : []));
     if (fresh && (operation.executionPlan !== freshPlan || operation.quizProfile !== quizProfile))
       throw new AppError(409, "Lượt này đã được bắt đầu với cấu hình cũ. Chọn tiếp tục hoặc tạo lượt mới.");
-    if (operation.quizProfile && input.quizProfile !== operation.quizProfile)
+    if (operation.quizProfile && input.quizProfile !== operation.quizProfile &&
+        !(intent === "resume" && input.quizProfile === BOUNDED_QUIZ_PROFILE && operation.quizProfile === ADAPTIVE_QUIZ_PROFILE))
       throw new AppError(409, "Tải lại Margin để tiếp tục lượt tạo học liệu này.");
     if (intent === "fresh") try {
       const result = await cleanupPublishedOperations(session.accessToken, operation.documentId, operation.id);

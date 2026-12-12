@@ -18,6 +18,14 @@ Use the [project context](PROJECT_HANDOFF.md) for authority, the [Quality Checks
 
 ## Operational Atlas
 
+The bounded-assessment candidate adds document-wide authorization of question slots.
+
+| Journey | Implementation and evidence owner |
+| --- | --- |
+| Prepare a bounded Quiz | R02 extracts ranges. [Source planning](src/lib/client/quiz-budget-source.ts) records structural signals and commits the text plus adjacent support used by each range. [Budget allocator](src/lib/shared/quiz-budget.ts) distributes slots within the document limit. The [begin route](src/app/api/ai/begin/route.ts) binds the validated budget to the operation identity. QC-03 and QC-06 exercise global allocation and the workload before authoring. |
+| Work or resume within a slot | R03 validates selected ranges through [bounded Quiz validation](src/lib/server/bounded-quiz.ts). R04 assigns stable slot identities. R05 requests separate source judgments for explanations and option rationales in [source grounding](src/lib/server/source-grounding-review.ts). R07 can account for unselected ranges without dispatching author work. QC-03, QC-04 and QC-05 distinguish a held, repaired or excluded item. |
+| Compare an earlier artifact with its source | R09 can preserve the stored questions and excerpts across PDF revisions. [Source navigation](src/lib/client/artifact-source.ts) requires the matching PDF fingerprint before links can open a page. QC-02 and QC-08 exercise both source revisions. |
+
 | Journey or trigger | Responsibilities and sequence | Consumer, failure and evidence |
 | --- | --- | --- |
 | Open an original PDF | R01 authorizes access and checks the Drive fingerprint; R02 renders pages and prepares the extracted representation. | Reader can still display a page whose text cannot support Quiz generation. Use authenticated range requests, visual checks and source navigation. |

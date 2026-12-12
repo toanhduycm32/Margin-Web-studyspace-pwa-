@@ -15,6 +15,8 @@ export const NEMOTRON_QUIZ_REPAIR_PLAN = "nemotron-professional-v5";
 export const QUIZ_REPAIR_CONTINUATION_STEPS = 5;
 export const NEMOTRON_QUIZ_COVERAGE_PLAN = "nemotron-coverage-v6";
 export const ADAPTIVE_QUIZ_PROFILE = "adaptive-work-v1";
+export const BOUNDED_QUIZ_PROFILE = "bounded-assessment-v1";
+export const MAX_BOUNDED_QUIZ_ITEMS = 300;
 // Planning can use two requests, followed by authoring, three first-pass
 // checks and three repair checks. Each HTTP exchange admits one fresh call.
 export const QUIZ_COVERAGE_CONTINUATION_STEPS = 9;

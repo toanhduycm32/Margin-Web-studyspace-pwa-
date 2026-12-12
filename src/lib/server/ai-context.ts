@@ -17,12 +17,12 @@ export function assessmentContext(domain: StudyDomain): string {
 }
 export const CALIBRATION_EXAMPLES = "Select-all: at least two defensible correct options and one false option. Select-N: required count, answer key and explanation agree. Single-best: one defensible answer under an explicit decision criterion. Do not use letter-linked options, all/none shortcuts or unnecessary negative stems. Explain the violated condition in each distractor.";
 
-export function professionalLearningContext(kind: "quiz" | "summary", coreText: string) {
+export function professionalLearningContext(kind: "quiz" | "summary", coreText: string, sourceScoped = false) {
   const source = coreText.normalize("NFC");
   const profiles = selectMedicalProfiles(source).slice(0, 2);
   const { clinical, reasoning } = sourceLearningDemands(source);
   const quantitative = /\d\s*%|chỉ số|nồng độ|tỷ lệ|tỉ lệ|denominator|index score/iu.test(source);
-  const background = reasoning ? professionalBackground(source)[0] : undefined;
+  const background = reasoning ? professionalBackground(source, sourceScoped)[0] : undefined;
   const method = clinical
     ? "Nối bối cảnh, cơ chế và dấu hiệu. Tách quan sát khỏi diễn giải. Giữ dấu hiệu phân biệt hai giả thuyết và nói rõ dữ kiện còn thiếu. Dấu hiệu thường gặp giúp so sánh mức độ phù hợp. Vắng dấu hiệu đó chỉ loại trừ khi nguồn thực sự cho phép. Nếu nguồn chỉ nêu dấu hiệu A chung cho hai thể, hãy hỏi cần thêm dữ kiện nào hoặc kết luận nào được hỗ trợ. Không tự ghi nhận âm tính hay phối hợp các dấu hiệu từ những ca khác nhau."
     : reasoning ? "Xác định đại lượng hoặc kết quả cần giải thích, điều kiện và bước trung gian. Ví dụ, nếu cùng một biến được đo dưới hai điều kiện khác nhau, gọi chênh lệch đó là ưu thế chung sẽ vượt chứng cứ. Giữ điều kiện khi giải thích hoặc đổi đúng điều kiện đó để người học nhận ra giới hạn."
