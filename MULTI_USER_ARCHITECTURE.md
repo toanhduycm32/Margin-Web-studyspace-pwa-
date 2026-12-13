@@ -1,5 +1,9 @@
 # Multi-user authorization decision — 2026-11-25
 
+## Cumulative knowledge authorization
+
+The planned persistent knowledge capability inherits the current account and source authority. Check the signed-in subject and current source access before returning private claims, retrievable excerpts, compacted context or exports. Partition reusable records, indexes and caches by authorized owner and source revision. A shared PDF ID, matching title or matching content does not authorize another account's private interpretation or study state. A separately qualified public reference can be shared within its permission and provenance. Private contributions derived from an owner's PDFs stay separated from that reference. Revoke affected reuse on lost access or source deletion while applying existing rules to immutable saved study artifacts. Qualify with two independent authenticated accounts. [Context](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
+
 ## Integrated AI execution update — 3 December 2026
 
 The current default is **five** admitted AI requests per account and **five** per Node process across all accounts. The browser starts five tasks for one user's quiz and applies cooldown, bounded retry and gradual recovery after a provider 429. Tasks include semantic preparation, research, Drive I/O and generation; an admitted task is not necessarily an in-flight NVIDIA request. NVIDIA requests share the same server-side key. Provider observations from the new whole-book trials, rather than an assumed fixed concurrency entitlement, determine whether five is sustainable. The process counters and browser scheduler are local to their runtime; the existing Drive usage ledger is still a best-effort daily quota, not a distributed atomic cap. The 2026-11-25 values below are historical where they conflict with this update.

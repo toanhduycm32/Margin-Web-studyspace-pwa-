@@ -1,10 +1,7 @@
-# Margin · 12 tháng 12 năm 2026
+# Margin · 13 tháng 12 năm 2026
 
-**Bản hợp nhất dựa trên `f63ab90`.** Luồng Quiz có giới hạn và bước kiểm chứng Summary đều tắt mặc định. Phiên cũ và ngân hàng đã lưu tiếp tục dùng dữ liệu cũ.
+**Context đã cập nhật.** Handoff mới quy định cách Margin tích lũy kiến thức từ các PDF được phép, chọn và rút gọn ngữ cảnh theo tác vụ, dùng model chuyên trách khi có ích, và xuất Markdown tương thích Obsidian. Atlas có thêm góc nhìn chuyên môn và QC-09 xác định bằng chứng cần có từ đầu vào đến học liệu đã lưu. [Context](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) · [Domain Atlas](ATLAS.md#domain-atlas) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
 
-- **Ngân sách Quiz.** Cố định suất theo nguồn trước khi soạn. Bước đọc thử sách 222 trang cấp 270 suất ở 11 chương. Kiểm qua API với kho thử đạt các ca sửa phạm vi, nguồn sai, worker trùng suất, tiếp tục và mở lại. Thử cơ học nguồn 1.000 vùng hoàn tất đối chiếu phạm vi mà chỉ mang map được chọn.
-- **Chất lượng.** Lượt 10 trang gần nhất lưu và mở lại 7/12 câu trong 37 giây, 2 câu lâm sàng, 10 lượt NVIDIA. Đối chiếu toàn bộ 7 câu thấy lỗi nguồn và lời giải. Các kiểm tra mới giữ ca có chứng cứ, chặn lỗi đổi trục hoặc bác nhầm vế, nhưng bước rà soát model vẫn loại một ca đối chứng đã sửa. Chưa đủ điều kiện chạy 222 trang mới.
-- **Summary và nguồn.** Kiểm chứng NVIDIA trên ba tình huống tổng hợp đã giữ đoạn đúng, đánh dấu thiếu mục tiêu và loại đoạn đảo điều kiện. Quiz giữ lại chương bị thiếu bookmark và phát hiện nhiều trang chỉ có chữ chân trang. Học liệu thuộc PDF cũ giữ trích dẫn nhưng không nhảy sai sang bản hiện tại.
-- **Việc còn mở.** Kiểm lâm sàng độc lập, lượt 222 trang mới và bản xuất của lượt đó, luồng iPhone đã đăng nhập, hai Drive thật đồng thời, quyền Picker hẹp và OCR/bố cục tổng quát. Bộ thử 7 câu là tài liệu đối chiếu một phần.
+**Mốc mã ứng dụng `852645a`.** Đối chiếu tài liệu với luồng bản hiểu tạm theo lượt tạo, kiểm tra nguồn khi tiếp tục và điều kiện dọn dữ liệu. Quiz có giới hạn và kiểm chứng Summary vẫn là lựa chọn thử nghiệm, tắt mặc định. Lượt này kiểm tra tài liệu và đường dẫn. Kho kiến thức lâu dài, bộ chọn ngữ cảnh, model chuyên trách và bản xuất kiến thức còn ở phạm vi yêu cầu xây dựng.
 
-[Chi tiết kỹ thuật](AI_QUALITY_DECISIONS.md) · [Context](PROJECT_HANDOFF.md) · [Atlas](ATLAS.md) · [Quality Checks](QUALITY_CHECKS.md)
+**Bằng chứng và bước tiếp theo.** Lượt 10 trang trước lưu 7/12 câu trong 37 giây và còn lỗi chất lượng lâm sàng. Bước lập kế hoạch cho sách 222 trang cấp 270 suất ở 11 chương. Sau khi triển khai, cần kiểm liên thông chương bệnh lý tủy với một nguồn liên quan được phép, xác nhận tái sử dụng, cách ly, nguồn gốc và học liệu thực tế rồi mới chạy một lượt 222 trang mới. Giữ các nghĩa vụ F01–F09 và bản đối chiếu cũ. [Bằng chứng và việc còn mở](AI_QUALITY_DECISIONS.md#retained-consolidation-findings) · [Thứ tự kiểm chứng](PROJECT_HANDOFF.md#qualification-order).

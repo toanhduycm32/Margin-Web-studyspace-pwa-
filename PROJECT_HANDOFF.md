@@ -2,17 +2,45 @@
 
 ## Current authority and how to use it
 
-Margin is an iPhone-first PDF Reader for authorized Google users. Open a PDF from the library, read the original pages continuously and generate a source-linked Summary or Quiz for the whole document. Study materials, attempts and reading state belong to the signed-in account's Drive. The shared server credential serves NVIDIA Nemotron 3.5 Super VL. The original handoff below supplies product decisions. Dated model and single-owner passages are historical. [Current evidence and revision](STATUS.md).
+Margin is an iPhone-first PDF Reader for authorized Google users. Open a PDF from the library, read the original pages continuously and generate a source-linked Summary or Quiz for the whole document. Study materials, attempts and reading state belong to the signed-in account's Drive. Fresh work uses NVIDIA Nemotron 3.5 Super VL. The cumulative knowledge requirements below govern future development. The dated handoffs preserve product history. [Current evidence and revision](STATUS.md).
 
 | Owner | What it governs |
 | --- | --- |
 | [This context](PROJECT_HANDOFF.md) | Product scope, constraints, use and continuity |
 | [Architecture](ARCHITECTURE.md) and [account boundaries](MULTI_USER_ARCHITECTURE.md) | Runtime, protocol, storage, permissions, recovery and compatibility |
 | [Vietnamese learning context](VIETNAMESE_LEARNING_CONTEXT.md) | Source authority, professional method and the learning standard |
-| [Quality Checks](QUALITY_CHECKS.md) and [Atlas](ATLAS.md) | The reusable acceptance criteria and actual responsibility/operation locators |
+| [Quality Checks](QUALITY_CHECKS.md) and [Atlas](ATLAS.md) | Acceptance criteria and the structural, operational and domain views of each responsibility |
 | [Technical decisions and evidence](AI_QUALITY_DECISIONS.md) and [checkpoint](STATUS.md) | Dated observations, remaining gaps and which revision was delivered |
 
 ## How Margin produces and accepts learning material
+
+### Cumulative knowledge and task context
+
+**Owner direction · 13 December 2026.** Understanding a PDF should leave reusable, source-grounded knowledge. Subsequent work should recover the relevant knowledge, build on related authorized sources and send only the material needed for the current decision. This applies to Summary and Quiz. The current baseline has operation-bound semantic reuse and recovery. Persistent Document and Domain Knowledge, task context composition and their learner-facing qualification remain build obligations. [Runtime boundary](ARCHITECTURE.md#knowledge-and-context-lifecycle).
+
+| Object | Authority and use |
+| --- | --- |
+| Original source and evidence | The authorized PDF revision, its original pages and source spans. Extraction and source roles affect how each span may be used. |
+| Document Knowledge | Versioned interpretation of one PDF, organized by chapter, topic and objective. Retain important mechanisms, cross-section relationships, terminology, quantities, evidence, conditions, uncertainty and verification state. Every reusable interpretation can be traced to its support. |
+| Domain Knowledge | Versioned relationships, contrasts and applicable claims reconciled across authorized sources. Keep source-specific claims and unresolved conflicts available. Private contributions stay under the owner's custody. Shared references require verified authority and permission. |
+| Educational Knowledge | Reusable assessment methods, Vietnamese terminology guidance, calibration and misconceptions. Keep held-out evaluation isolated. [Professional standard](VIETNAMESE_LEARNING_CONTEXT.md#professional-knowledge-and-source-authority). |
+| Operation state | The selected scope and slots, accepted work, remaining decisions and resumable checkpoints for an exact operation and source. |
+| Active context | The instructions, source spans, applicable knowledge, professional methods and operation state supplied for one task. |
+| Compacted context | A bounded representation of previous decisions and current work that preserves decisive meaning and links back to original evidence. |
+
+Reuse Document Knowledge only for an authorized owner, document ID and fingerprint with a compatible extraction, schema and applicable evidence. A new revision or corrected extraction triggers revalidation of affected material and dependent links. A loss of source access or deletion excludes the affected knowledge from retrieval and compaction reuse. Update compatible parts incrementally. Historical learning artifacts keep their saved identity and source references under existing authorization rules.
+
+These are logical responsibilities within Margin's existing infrastructure. The knowledge store can grow while active context remains bounded to the actual task. Accumulation updates source-backed records in Margin and leaves model weights alone.
+
+For each task, retrieve decisive original spans, applicable knowledge and the state needed to continue. Compact when completed work, redundancy, a task shift, continuation or context pressure justifies it. Keep exact terminology, quantities and units, conditions, negation, level of certainty, source pointers, accepted work and unresolved decisions. Validate reusable context against its authority and source revision. Rebuild missing context from its source and records to avoid accumulating omissions over successive compactions. Context compaction reduces working input, reconciliation develops knowledge, and transport compression encodes payloads.
+
+Provide meaningful Obsidian-compatible Markdown for representative Document and Domain Knowledge. A reader can follow stable IDs, provenance, links and backlinks to inspect and compare actual relationships and uncertainty. The representation and folder layout remain design choices within authorized Drive custody. Account access and export permissions apply to the source, derived knowledge, retrieval and every delivered projection.
+
+### Learning workflow and capability selection
+
+Identify the original PDF and recover compatible knowledge. Interpret missing or changed source material and reconcile applicable findings across authorized sources. Select the important learning decisions within the Quiz budget, or the intended instructional structure and material relationships for Summary. Compose task-specific context, choose the appropriate model and reasoning, generate, and verify against original evidence. Repair affected portions, reconcile bank or Summary scope, confirm saved content, then retain qualified knowledge for later work. Batching, retrieval and parallelism may combine operations when the same obligations remain observable.
+
+Nemotron remains the primary path. Qualify and integrate a Mistral or MiniMax specialist where the current NVIDIA entitlement and terms permit a useful additional capability. Candidate responsibilities include difficult synthesis, clinical reasoning and independent challenge. Compare the same task and evidence against the primary path. Use actual hosted limits, reasoning support, resource usage, structured output and recovery behavior. Disagreement goes back to the decisive evidence. Deterministic code owns authorization, budgets, checkpointing, scoring and persistence. A bounded runtime decision can request more evidence, stronger reasoning or independent review when the result warrants it. [Execution boundary](ARCHITECTURE.md#knowledge-and-context-lifecycle).
 
 ### Bounded book assessment
 
@@ -24,9 +52,13 @@ Each substantive proposition in a Summary, answer or explanation must preserve w
 
 An extracted page is a derived representation of the original. A **source role** controls use. Teaching text can support a claim, an objective indicates priority, and an exercise can illustrate assessment form. A **knowledge relationship** identifies what holds about an object under an actual condition. An **assessment opportunity** turns it into a decision the learner can make. An accepted **question** measures that decision with defensible choices and anchored reasons. **Coverage** depends on the material knowledge assessed by published questions and requires an independent source comparison. An empty retry queue or a full count of visited pages can coexist with missing knowledge.
 
-The Reader opens an account-bound operation for the PDF fingerprint. The runtime plans by owned instructional window, writes Vietnamese questions, solves independently, checks choices and reasons, and revalidates affected decisions after repairs. Signed work can resume. Finalization selects accepted questions and reconciles linked and unresolved objectives. The app confirms what it saves before allowing cleanup. Attempts stay with the exact bank that was graded. Summary uses its established study-block route. Read the [operational Atlas](ATLAS.md#operational-atlas) for entries and recovery.
+In the current baseline, the Reader opens an account-bound operation for the PDF fingerprint. The runtime plans by owned instructional window, writes Vietnamese questions, solves independently, checks choices and reasons, and revalidates affected decisions after repairs. Signed work can resume. Finalization selects accepted questions and reconciles linked and unresolved objectives. The app confirms what it saves before allowing cleanup. Attempts stay with the exact bank that was graded. Summary uses its established study-block route. The bounded Quiz and Summary verification flags are opt-in. [Operational Atlas](ATLAS.md#operational-atlas) · [Current evidence](STATUS.md).
 
 For example, when an old quiz save is retried after a newer one, an exact replay returns the immutable earlier bank. Reader ranking still picks the newer current bank and the older attempt can still open. For a professional example, a citation that names a measured rate cannot support a question about size. A question about a possible finding can ask whether it is mentioned in the source. A diagnostic conclusion needs the clinical conditions that support it. See [Quality Checks](QUALITY_CHECKS.md).
+
+### Qualification order
+
+Before a fresh 222-page run, qualify the integrated workflow with the existing pulp pathology chapter and an authorized related source. Compare first use and reuse on matched tasks. Check evidence recovery, conflicting claims, compacted context, changed revisions, account isolation, continuation, specialist contribution and meaningful Markdown readback. Verify long-document mechanics on appropriate 300–1,000-page inputs separately from full inference. Then run one fresh 222-page qualification with 100–300 accepted questions, review the entire bank against source and professional criteria, and verify a distinct private Drive export and representative knowledge artifacts. Preserve the historical bank and report material limitations. Keep the approximately 30-minute reference for one isolated Quiz as a measurement target, with workload, capacity, costs and quality attached. [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1) · [Consolidation obligations](AI_QUALITY_DECISIONS.md#retained-consolidation-findings).
 
 ## Protected decisions and engineering continuity
 

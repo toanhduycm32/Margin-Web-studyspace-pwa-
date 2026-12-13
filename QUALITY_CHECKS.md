@@ -82,6 +82,16 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Run authenticated, responsive Reader navigation, submit exact and mixed sets, reopen, jump to evidence and read back the export. Distinguish recorded account, artifact revision, device and storage. Reconsider on UI, browser/host, session, format and publication changes.
 
+## QC-09 · Cumulative knowledge and context fidelity · 1
+
+**Authority and applicability.** Apply the [cumulative knowledge contract](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) to persistent Document and Domain Knowledge, context assembly and compaction, and their use in Summary, Quiz and private Markdown exports. The [Domain Atlas](ATLAS.md#domain-atlas) identifies the source-to-output responsibilities.
+
+**Required property.** Reuse only compatible and currently authorized source-backed knowledge. Reconciling another source preserves applicable conditions, uncertainty and open conflicts. Compaction preserves decisive meanings, exact evidence references, accepted work and outstanding decisions. Model selection stays within resource and provider boundaries. Qualified reuse produces a meaningful learning result with less unnecessary repeated work. Durable knowledge and history survive operation cleanup.
+
+**Contrast.** The same PDF in a new operation can recover its existing qualified knowledge. A changed revision, changed extraction, withdrawn authorization or foreign account invalidates the affected reuse even if the title is the same. An export can contain many valid links while repeating source text and teaching no new relationship. A shorter prompt fails when it loses the qualifier that makes an answer correct. A resumed session fails when it finds its note but silently resets accepted slots.
+
+**Evidence.** Compare matched tasks on a new and reopened PDF, a related second source, an explicit conflict, a new source revision, compacted context, interruption and resumption, two isolated accounts, a difficult case using the specialist and real Markdown readback. Check source recovery and decisive meaning in every focused output. Include valid paraphrase and unsupported inference controls, with both false acceptance and false rejection. Record first-use and repeat request, token, Drive and elapsed costs, plus useful accepted scope. Requalify on changed retrieval, compaction, model, eligibility, record or export schema. QC-01/QC-05 protect authority and replay, and QC-02/QC-04 protect fidelity and professional meaning. [Qualification sequence](PROJECT_HANDOFF.md#qualification-order).
+
 ## Evidence validity
 
 Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. It cannot certify academic meaning by itself.

@@ -1,5 +1,22 @@
 # MARGIN — VIETNAMESE MEDICAL & DENTAL LEARNING UPGRADE
 
+## Professional knowledge and source authority
+
+The current [cumulative knowledge requirement](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) applies to theory and clinical work in Vietnamese. Preserve the source's clinical axis, population, finding, evidence type, conditions, qualifiers and original terms where they carry meaning. Keep observations, interpretations, investigations and management decisions distinguishable. A source can support an observation and leave its clinical interpretation unresolved. Secondary guidance can clarify applicability when authorized and explicitly identified. Each source retains its original authority and scope.
+
+| Source registry role | Permitted use |
+| --- | --- |
+| Primary PDF | Establish source scope and decisive evidence for the requested resource. Cite the applicable revision and span. |
+| Professional reference | Support an explicitly attributed distinction or resolve a qualified cross-source claim. Check population, classification, date and scope before applying it. |
+| Assessment method | Guide blueprint, stems, choices, explanations and calibration. NBME guidance is a reference for constructing items. |
+| Reference questions | Illustrate theory or clinical item form with permission. A reference key does not establish an external clinical claim. |
+| Held-out evaluation | Independently assess source fidelity, reasoning and educational validity. Keep inputs and answers outside authoring, retrieval and calibration. |
+| Regression evidence | Reproduce known defects and preserve valid controls. A generated item becomes reusable knowledge only after its evidence and applicability are qualified. |
+
+For each admitted source record provenance, version, access and license, role, applicable scope and evidence limitations. Keep conflicting claims tied to their decisive passages and applicability. Separate an actual disagreement from different diagnoses, axes, populations or conditions. Source candidates and benchmarks require approval for their proposed use before ingestion. Use the [NBME Item-Writing Guide](https://www.nbme.org/institutions/nbme-item-writing-guide/) for assessment method.
+
+Consider an excerpt that describes a *possible* response to an examination under stated conditions. A valid Summary preserves its uncertainty. A valid Quiz can assess which inference the passage supports, with plausible alternatives on the same diagnostic axis. A key that turns the response into a definitive diagnosis or prescribes treatment exceeds that excerpt. A reviewer must also accept a well-supported cautious paraphrase. A second authorized source can add another applicable sign or a conflicting condition. Keep both sources and the open question until the decisive meaning can be reconciled. Exercise this contrast alongside the recorded rate-versus-size, mandible-versus-maxilla, pulpal-versus-apical, scope, rationale, template repetition and Vietnamese readability regressions. [QC-02 through QC-04](QUALITY_CHECKS.md#qc-02--source-fidelity-and-roles--2) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
+
 ## Source roles and coverage for Quiz V6 — 10 December 2026
 
 Use learning objectives to prioritize and body text to establish the answer. Use self-assessment to calibrate the kind of reasoning, such as comparing mechanisms under the same condition. Create original questions. The PDF evidence for a key must come from the lesson body. Reference lists and unevaluated visual content establish no answer.

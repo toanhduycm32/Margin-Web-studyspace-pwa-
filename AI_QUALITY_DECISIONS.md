@@ -1,5 +1,25 @@
 # AI quality decisions and evaluation
 
+## Cumulative knowledge context · 13 December 2026
+
+The owner's cumulative knowledge handoff sets the [product contract](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context), [domain relationships](ATLAS.md#domain-atlas) and [acceptance boundary](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1). At `852645a`, inspection found operation-bound semantic records and compatible replay, with cleanup after confirmed complete output. Existing bounded assessment and Summary verification are opt-in. The context review establishes the requirement and scope of the current mechanism. It supplies no runtime evidence for cross-operation knowledge reuse, domain reconciliation, compaction, specialist execution or Obsidian exports.
+
+Use the partial seven-question chapter export and relevant historical banks as regression evidence with their original source and conditions. The latest focused run saved 7/12 questions in 37 seconds, with 10 provider requests and 43,516 reported tokens. It still has open clinical quality defects. The 270-slot, 49-range, 11-chapter 222-page preflight qualifies allocation at that input. The prior two full-book timings below reflect different provider and recovery conditions. None of these results qualifies the combined knowledge workflow or its full-book speed. [Prior focused evidence](#bounded-assessment-consolidation-candidate--11-december-2026) · [Qualification order](PROJECT_HANDOFF.md#qualification-order).
+
+### Retained consolidation findings
+
+| Finding | Retained qualification obligation |
+| --- | --- |
+| F01 · Summary integrity | Joined-source, missing-target and reversed-condition controls passed in a focused NVIDIA check. Full-PDF preserved meaning and instructional scope stay open. |
+| F02 · Professional Quiz validity | Narrow source/reason checks improved known controls. The reviewer still rejected a corrected clinical control. Qualify representative clinical and theory outputs against the source. |
+| F03 · Source roles | Reopening instructional content after an incomplete outline has evidence on a representative extraction. Check roles across other layouts and continuations. |
+| F04 · Long-document inputs | Real extraction and mechanical planning have large-document evidence. A fresh full learning-resource result with the bounded knowledge workflow is pending. |
+| F05 · Provider work and latency | Preserve daily admission and resume controls. Measure first use, reuse and costly decisions under the default configuration and actual provider conditions. |
+| F06 · Picker authority | Qualify the narrower grant, consent and account binding before changing the current Picker path. |
+| F07 · Historical navigation | Stale-fingerprint controls preserved excerpts and avoided incorrect page navigation. Authenticated historical reopening and navigation on the target device remain to be checked. |
+| F08 · Artifact integrity | Local replay and readback cover envelopes, immutable history and attempts. Qualify destination envelopes and real Drive reopening for the new learning and knowledge artifacts. |
+| F09 · Extraction fidelity | Footer-only scan detection has a sampled control. Arbitrary tables, columns, visual material and OCR remain open. |
+
 ## Bounded assessment consolidation candidate · 11 December 2026
 
 The local candidate commits a document assessment budget before an authoring request. Browser and server compute the same plan identity from the PDF fingerprint, source ranges, adjacent support and study guide. The server constrains each selected range to its assigned slots. For an interrupted generation, it verifies the same assignments. Finalization accounts for unscheduled source ranges from the stored plan and checks submitted slots. The author, blind reviewer and evidence checker use deliberate shared stages, with a narrower challenge for difficult cases. Drive remains the state owner. The identity is a logical allocation guarantee. Cross-instance provider dispatch and quota remain best effort.
