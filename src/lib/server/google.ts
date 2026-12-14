@@ -9,6 +9,7 @@ import { MAX_LEARNING_RECORD_BYTES } from "@/lib/shared/limits";
 export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 export const APP_DATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 export const GOOGLE_SCOPES = `openid email ${DRIVE_FILE_SCOPE} ${APP_DATA_SCOPE}`;
+export const PICKER_SCOPES = `openid ${DRIVE_FILE_SCOPE}`;
 
 type TokenResult = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
 export type GoogleTokens = { accessToken: string; refreshToken: string; expiresAt: number };
@@ -36,11 +37,13 @@ async function currentDriveToken(supplied: string): Promise<string> {
   return current.tokens.accessToken;
 }
 
-export function authorizationUrl(state: string): string {
+export function authorizationUrl(state: string, challenge: string, pickerSubject?: string): string {
   const { clientId, redirectUri } = googleCredentials();
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   for (const [key, value] of Object.entries({ client_id: clientId, redirect_uri: redirectUri,
-    response_type: "code", scope: GOOGLE_SCOPES, access_type: "offline", prompt: "consent", state })) {
+    response_type: "code", state, code_challenge_method: "S256", code_challenge: challenge,
+    ...(pickerSubject ? { scope: PICKER_SCOPES, access_type: "online", login_hint: pickerSubject,
+      include_granted_scopes: "false" } : { scope: GOOGLE_SCOPES, access_type: "offline", prompt: "consent" }) })) {
     url.searchParams.set(key, value);
   }
   return url.toString();
@@ -61,8 +64,13 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenResult
   return data;
 }
 
-export async function exchangeCode(code: string): Promise<GoogleTokens> {
-  const token = await tokenRequest({ code, redirect_uri: googleCredentials().redirectUri, grant_type: "authorization_code" });
+function authorizationCode(code: string, verifier: string) {
+  return tokenRequest({ code, code_verifier: verifier,
+    redirect_uri: googleCredentials().redirectUri, grant_type: "authorization_code" });
+}
+
+export async function exchangeCode(code: string, verifier: string): Promise<GoogleTokens> {
+  const token = await authorizationCode(code, verifier);
   const scopes = (token.scope || "").split(" ");
   if (!token.refresh_token || !scopes.includes(DRIVE_FILE_SCOPE) || !scopes.includes(APP_DATA_SCOPE)) {
     throw new AppError(403, "Google did not grant reusable Drive access. Connect again and approve both Drive permissions.");
@@ -77,16 +85,32 @@ export async function refreshAccessToken(refreshToken: string): Promise<GoogleTo
     expiresAt: Date.now() + Math.max(60, (token.expires_in || 3600) - 60) * 1000 };
 }
 
-export async function googleIdentity(accessToken: string): Promise<GoogleIdentity> {
+async function userInfo(accessToken: string): Promise<Partial<GoogleIdentity>> {
   const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
     headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new AppError(502, "Could not verify Google account.");
-  const identity = await response.json() as GoogleIdentity;
+  return response.json();
+}
+
+export async function exchangePickerCode(code: string, verifier: string, subject: string): Promise<string> {
+  const token = await authorizationCode(code, verifier);
+  const scopes = new Set((token.scope || "").trim().split(/\s+/));
+  if (scopes.size !== 2 || !scopes.has("openid") || !scopes.has(DRIVE_FILE_SCOPE) ||
+      token.refresh_token || !token.expires_in || token.expires_in < 120)
+    throw new AppError(403, "Google chưa cấp đúng quyền riêng cho trình chọn PDF.");
+  // A login hint is not proof of the account that authorized the narrow grant.
+  if ((await userInfo(token.access_token!)).sub !== subject)
+    throw new AppError(403, "Hãy chọn tài khoản Google đang đăng nhập trong Margin.");
+  return token.access_token!;
+}
+
+export async function googleIdentity(accessToken: string): Promise<GoogleIdentity> {
+  const identity = await userInfo(accessToken);
   if (!identity.sub || !identity.email || identity.email_verified !== true) {
     throw new AppError(403, "A verified Google email is required.");
   }
-  return identity;
+  return { sub: identity.sub, email: identity.email, email_verified: true };
 }
 
 export async function revokeGoogle(refreshToken: string): Promise<void> {
@@ -115,6 +139,7 @@ export async function driveFetch(accessToken: string, url: string | URL, options
     throw new AppError(403, "Google Drive access was denied for this file.");
   }
   if (response.status === 404) throw new AppError(404, "Google Drive file was not found.");
+  if (response.status === 409) throw new AppError(409, "Google Drive đã nhận mã tệp này.", "DRIVE_ID_CONFLICT");
   if (!response.ok) throw new AppError(502, `Google Drive request failed (${response.status}).`);
   return response;
 }
@@ -122,7 +147,7 @@ export async function driveFetch(accessToken: string, url: string | URL, options
 export async function driveFile(accessToken: string, id: string): Promise<DriveFile> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid Drive file ID.");
   const url = new URL(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`);
-  url.searchParams.set("fields", "id,name,mimeType,size,md5Checksum,version,modifiedTime,capabilities(canDownload)");
+  url.searchParams.set("fields", "id,name,mimeType,trashed,size,md5Checksum,version,modifiedTime,capabilities(canDownload)");
   return driveFetch(accessToken, url).then((response) => response.json() as Promise<DriveFile>);
 }
 
@@ -130,6 +155,32 @@ export type AppDataMeta = {
   id: string; name: string; description?: string; modifiedTime?: string; createdTime?: string;
   appProperties?: Record<string, string>;
 };
+
+export async function generateAppDataIds(accessToken: string, count: number): Promise<string[]> {
+  const url = new URL("https://www.googleapis.com/drive/v3/files/generateIds");
+  url.searchParams.set("space", "appDataFolder");
+  url.searchParams.set("count", String(count));
+  const { ids } = await (await driveFetch(accessToken, url)).json() as { ids?: string[] };
+  if (!Array.isArray(ids) || ids.length !== count || new Set(ids).size !== count ||
+      ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(id)))
+    throw new AppError(502, "Drive chưa cấp đủ mã tệp hợp lệ. Hãy thử lại.");
+  return ids;
+}
+
+export async function appDataMetadata(accessToken: string, id: string): Promise<AppDataMeta | null> {
+  if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
+  const url = new URL(`https://www.googleapis.com/drive/v3/files/${id}`);
+  url.searchParams.set("fields", "id,name,createdTime,appProperties,spaces,trashed");
+  try {
+    const meta = await (await driveFetch(accessToken, url)).json() as AppDataMeta & { spaces?: string[]; trashed?: boolean };
+    if (meta.id !== id || meta.trashed || !meta.spaces?.includes("appDataFolder") || meta.appProperties?.app !== "margin-v1")
+      throw new AppError(409, "Mã tệp không thuộc vùng dữ liệu riêng của Margin.");
+    return meta;
+  } catch (error) {
+    if (error instanceof AppError && error.status === 404) return null;
+    throw error;
+  }
+}
 
 function quote(value: string): string { return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`; }
 
@@ -144,17 +195,31 @@ export async function listAppData(accessToken: string, filters: { kind?: string;
   if (filters.quotaDay) clauses.push(`appProperties has { key='quotaDay' and value=${quote(filters.quotaDay)} }`);
   if (filters.name) clauses.push(`name = ${quote(filters.name)}`);
   url.searchParams.set("q", clauses.join(" and "));
-  url.searchParams.set("fields", "nextPageToken,files(id,name,description,createdTime,modifiedTime,appProperties)");
+  url.searchParams.set("fields", "nextPageToken,incompleteSearch,files(id,name,description,createdTime,modifiedTime,appProperties)");
   url.searchParams.set("pageSize", String(Math.min(1000, Math.max(1, filters.pageSize || 100))));
   if (filters.orderBy) url.searchParams.set("orderBy", filters.orderBy);
   if (filters.pageToken) url.searchParams.set("pageToken", filters.pageToken);
   const response = await driveFetch(accessToken, url);
-  return response.json() as Promise<{ nextPageToken?: string; files?: AppDataMeta[] }>;
+  const page = await response.json() as { nextPageToken?: string; incompleteSearch?: boolean; files?: AppDataMeta[] };
+  if (page.incompleteSearch) throw new AppError(503, "Drive chưa trả đủ kết quả. Vui lòng thử lại.");
+  return page;
 }
 
-export async function findAppData(accessToken: string, name: string): Promise<AppDataMeta | null> {
-  const result = await listAppData(accessToken, { name, pageSize: 2, orderBy: "createdTime asc" });
-  return result.files?.[0] || null;
+export async function findAppData(accessToken: string, name: string, options: { unique?: boolean } = {}): Promise<AppDataMeta | null> {
+  let pageToken: string | undefined;
+  let match: AppDataMeta | null = null;
+  for (let page = 0; page < 8; page++) {
+    const result = await listAppData(accessToken, { name, pageSize: 2, orderBy: "createdTime asc", pageToken });
+    if (result.files?.length) {
+      if (!options.unique) return result.files[0];
+      match ??= result.files[0];
+      if (result.files.some((candidate) => candidate.id !== match!.id))
+        throw new AppError(409, "Drive có nhiều bản ghi cho cùng một lượt. Hãy mở lại tài liệu và tạo lượt mới.", "AMBIGUOUS_RECORD");
+    }
+    if (!result.nextPageToken) return match;
+    pageToken = result.nextPageToken;
+  }
+  throw new AppError(503, "Drive chưa xác nhận bản ghi. Vui lòng thử lại.");
 }
 
 export async function readAppData<T>(accessToken: string, id: string): Promise<T> {
@@ -168,8 +233,9 @@ export async function readAppData<T>(accessToken: string, id: string): Promise<T
 }
 
 export async function createAppData(accessToken: string, name: string, value: unknown,
-  properties: Record<string, string>, description = ""): Promise<AppDataMeta> {
-  const metadata = { name, mimeType: "application/json", parents: ["appDataFolder"],
+  properties: Record<string, string>, description = "", id?: string): Promise<AppDataMeta> {
+  if (id !== undefined && !/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
+  const metadata = { ...(id ? { id } : {}), name, mimeType: "application/json", parents: ["appDataFolder"],
     description: description.slice(0, 200), appProperties: { app: "margin-v1", ...properties } };
   const boundary = `margin_${randomBytes(12).toString("hex")}`;
   const json = JSON.stringify(value);
@@ -186,7 +252,7 @@ export async function createAppData(accessToken: string, name: string, value: un
 
 export async function deleteAppData(accessToken: string, meta: AppDataMeta): Promise<void> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(meta.id) || meta.appProperties?.app !== "margin-v1" ||
-      !["artifact", "attempt"].includes(meta.appProperties?.kind || "")) {
+      meta.appProperties.publicationRoot || !["artifact", "attempt"].includes(meta.appProperties?.kind || "")) {
     throw new AppError(400, "Không thể xóa bản ghi ngoài phạm vi học liệu.");
   }
   try { await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, { method: "DELETE" }); }

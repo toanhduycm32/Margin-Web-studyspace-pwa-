@@ -72,11 +72,14 @@ export function detectHeadingSections(pages: TextPage[]): DocumentSection[] {
   return fromMarkers(headingMarkers(pages), pages);
 }
 
-export function boundedReadablePages(pages: TextPage[]): TextPage[] {
+export function boundedReadablePages(pages: TextPage[], legacy = false): TextPage[] {
   const minimumRepeat = Math.max(12, Math.ceil(pages.length * 0.8));
   if (pages.length < minimumRepeat) return pages;
-  const shortText = pages.map(({ text }) => {
+  const shortText = pages.map(({ text, marginOnly }) => {
     const normalized = text.trim().normalize("NFC");
+    // Frequency cannot distinguish a repeated lesson from a scan footer.
+    // For text-only imports accept explicit copy stamps, never arbitrary prose.
+    if (!legacy && !marginOnly && !/^(?:mã bản sao|bản sao lưu hành|copy id|watermark)\s/iu.test(normalized)) return "";
     return normalized.length <= 64 && !/[\r\n]/u.test(normalized) ? normalized.replace(/\s+/gu, " ") : "";
   });
   const counts = new Map<string, number>();
@@ -142,7 +145,8 @@ function openingObjectives(lines: string[]) {
   return objectives.length ? { lines: [...lines.slice(0, start), "", ...lines.slice(end)], objectives } : { lines, objectives };
 }
 
-export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[], allowInstructionalResumption = false) {
+export function studyMaterials(pages: TextPage[], sections: DocumentSection[],
+  kind: "summary" | "quiz", allowInstructionalResumption = true) {
   const guides = new Map<string, QuizStudyGuide>();
   const instructional = sections.flatMap((section) => {
     const objectives: string[] = [];
@@ -158,7 +162,7 @@ export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[
     };
     const selected = pages.slice(section.startPage - 1, section.endPage).map((page) => {
       let lines = page.text.normalize("NFC").split(/\r?\n/u);
-      if (page.page === section.startPage && role === "instruction") {
+      if (kind === "quiz" && page.page === section.startPage && role === "instruction") {
         const opening = openingObjectives(lines);
         lines = opening.lines;
         objectives.push(...opening.objectives);
@@ -184,7 +188,7 @@ export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[
           role = "exercise";
         } else if (role === "instruction") {
           kept.push(raw);
-        } else if (role === "exercise") {
+        } else if (kind === "quiz" && role === "exercise") {
           const next = exerciseStem.exec(line);
           if (next || choiceLine.test(line)) assessStem();
           if (next) stem = next[1].slice(0, 400);
@@ -198,6 +202,10 @@ export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[
     return selected;
   });
   return { pages: instructional, guides };
+}
+
+export function quizStudyMaterials(pages: TextPage[], sections: DocumentSection[], allowInstructionalResumption = false) {
+  return studyMaterials(pages, sections, "quiz", allowInstructionalResumption);
 }
 
 async function outlineMarkers(pdf: PDFDocumentProxy): Promise<Marker[]> {

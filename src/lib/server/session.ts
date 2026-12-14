@@ -1,5 +1,5 @@
 import { appOrigin, isAuthorizedEmail } from "./config";
-import { seal, unseal } from "./crypto";
+import { seal, signMap, unseal } from "./crypto";
 import { AppError, failure } from "./errors";
 import { refreshAccessToken, withGoogleTokenRefresh } from "./google";
 
@@ -14,6 +14,7 @@ export type Session = {
 
 const SESSION_COOKIE = "margin_session";
 const NONCE_COOKIE = "margin_oauth_nonce";
+const PICKER_COOKIE = "margin_picker";
 
 function cookieValue(request: Request, name: string): string | null {
   const pair = request.headers.get("cookie")?.split(";").map((item) => item.trim())
@@ -41,6 +42,27 @@ export function clearNonceCookie(): string {
 
 export function readNonce(request: Request): string | null { return cookieValue(request, NONCE_COOKIE); }
 
+// Hand off only the restricted grant to the same browser session, never via a URL.
+export function pickerCookie(session: Session, accessToken: string): string {
+  const value = seal({ type: "picker", sub: session.sub, connectedAt: session.connectedAt, accessToken,
+    expiresAt: Date.now() + 90_000 });
+  return `${PICKER_COOKIE}=${value}; Path=/api/google/picker-token; HttpOnly; SameSite=Strict; Max-Age=90${secureFlag()}`;
+}
+
+export function clearPickerCookie(): string {
+  return `${PICKER_COOKIE}=; Path=/api/google/picker-token; HttpOnly; SameSite=Strict; Max-Age=0${secureFlag()}`;
+}
+
+export function readPickerGrant(request: Request, session: Session): string {
+  const cookie = cookieValue(request, PICKER_COOKIE);
+  if (cookie) try {
+    const grant = unseal<{ type: string; sub: string; connectedAt: string; expiresAt: number; accessToken: string }>(cookie);
+    if (grant.type === "picker" && grant.sub === session.sub && grant.connectedAt === session.connectedAt &&
+        grant.expiresAt > Date.now() && grant.accessToken && grant.accessToken !== session.accessToken) return grant.accessToken;
+  } catch { /* A malformed picker grant must never sign out the primary account. */ }
+  throw new AppError(403, "Phiên chọn tệp đã hết hạn hoặc đã đổi tài khoản. Hãy chọn lại PDF.");
+}
+
 export async function readSession(request: Request): Promise<{ session: Session; renewed: boolean }> {
   const value = cookieValue(request, SESSION_COOKIE);
   if (!value) throw new AppError(401, "Connect your Google account first.");
@@ -67,9 +89,17 @@ export async function withSession(request: Request,
   try {
     checkOrigin(request);
     const { session, renewed } = await readSession(request);
+    // An open Reader or Picker can outlive a cookie switch in another tab.
+    const marker = signMap(["tab-v1", session.sub, session.connectedAt]);
+    const pinned = request.headers.get("X-Margin-Session");
+    const path = new URL(request.url).pathname;
+    const requiresMarker = request.method === "POST" && (path === "/api/library" || path.endsWith("/knowledge"));
+    if ((pinned !== null || requiresMarker) && pinned !== marker)
+      throw new AppError(409, "Phiên Google đã thay đổi. Tải lại trang để kiểm tra tài khoản trước khi tiếp tục.", "SESSION_CHANGED");
     const initialToken = session.accessToken;
     const response = await withGoogleTokenRefresh(session, () => handler(session));
     response.headers.set("Cache-Control", "no-store");
+    if (path === "/api/auth/me") response.headers.set("X-Margin-Session", marker);
     if ((renewed || initialToken !== session.accessToken) && !response.headers.get("Set-Cookie")?.includes(`${SESSION_COOKIE}=`)) {
       response.headers.append("Set-Cookie", sessionCookie(session));
     }

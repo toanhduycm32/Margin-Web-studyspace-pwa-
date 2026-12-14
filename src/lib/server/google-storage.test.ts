@@ -1,7 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAppData, readAppData, updateAppData } from "./google";
+import { createAppData, deleteAppData, findAppData, readAppData, updateAppData } from "./google";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("does not treat a partial Drive search as proof that an assignment is absent", async () => {
+  const next = vi.fn().mockResolvedValueOnce(Response.json({ nextPageToken: "cursor", files: [] }))
+    .mockResolvedValueOnce(Response.json({ files: [{ id: "assigned-record" }] }))
+    .mockResolvedValueOnce(Response.json({ incompleteSearch: true, files: [] }));
+  vi.stubGlobal("fetch", next);
+  await expect(findAppData("token", "knowledge.json")).resolves.toMatchObject({ id: "assigned-record" });
+  expect(new URL(next.mock.calls[1][0]).searchParams.get("pageToken")).toBe("cursor");
+  await expect(findAppData("token", "knowledge.json")).rejects.toMatchObject({ status: 503 });
+});
+
+it("protects records that carry durable publication assignments from cleanup", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(deleteAppData("token", { name: "artifact.json", id: "record12345678",
+    appProperties: { app: "margin-v1", kind: "artifact", publicationRoot: "drive-assigned" } }))
+    .rejects.toMatchObject({ status: 400 });
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 describe("large Unicode learning resources", () => {
   it("saves and reopens a 300-item bank with Vietnamese explanations", async () => {

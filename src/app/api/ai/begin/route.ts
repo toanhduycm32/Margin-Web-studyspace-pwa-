@@ -1,5 +1,6 @@
 import { withSession } from "@/lib/server/session";
 import { readJsonBody } from "@/lib/server/body";
+import { pinKnowledge } from "@/lib/server/knowledge-store";
 import { beginGeneration, publishedGeneration } from "@/lib/server/store";
 import { cleanupPublishedOperations } from "@/lib/server/temporary-cleanup";
 import { AppError } from "@/lib/server/errors";
@@ -14,7 +15,7 @@ export async function POST(request: Request) {
   return withSession(request, async (session) => {
     const input = await readJsonBody<Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind"> &
       { intent?: GenerationIntent; resumeSaved?: boolean; continuing?: boolean; quizProfile?: GenerationOperation["quizProfile"];
-        budgetSource?: QuizBudgetInput; budgetNonce?: string }>(request, 2_500_000);
+        sourceFormat?: "layout-v2"; knowledgeId?: string; budgetSource?: QuizBudgetInput; budgetNonce?: string }>(request, 2_500_000);
     if (!input || (input.intent !== undefined && !["fresh", "resume"].includes(input.intent)))
       throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
     const intent = input.intent ?? (input.continuing || input.resumeSaved ? "resume" : "fresh");
@@ -38,12 +39,17 @@ export async function POST(request: Request) {
     const quizProfile = plan ? BOUNDED_QUIZ_PROFILE : fresh && input.kind === "quiz" && supportsAdaptive &&
       process.env.MARGIN_ADAPTIVE_QUIZ === "1" ? ADAPTIVE_QUIZ_PROFILE : undefined;
     const summaryVerification = fresh && input.kind === "summary" && process.env.MARGIN_VERIFY_SUMMARY === "1";
-    const verificationOptions = { ...(plan ? { quizBudget: plan.quizBudget } : {}),
+    const sourceFormat = fresh && input.sourceFormat === "layout-v2" ? input.sourceFormat : undefined;
+    const knowledge = fresh && sourceFormat && input.knowledgeId && (plan || summaryVerification) &&
+      process.env.MARGIN_KNOWLEDGE === "1" ? await pinKnowledge(session, input, input.knowledgeId) : undefined;
+    const verificationOptions = { ...(sourceFormat ? { sourceFormat } : {}), ...(knowledge ? { knowledge } : {}),
+      ...(plan ? { quizBudget: plan.quizBudget } : {}),
       ...(summaryVerification ? { summaryVerification: 1 as const } : {}) };
     const operation = await beginGeneration(session.sub, session.accessToken, input, !fresh,
       fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined, quizProfile,
-      ...((plan || summaryVerification) ? [verificationOptions] as const : []));
-    if (fresh && (operation.executionPlan !== freshPlan || operation.quizProfile !== quizProfile))
+      ...((plan || summaryVerification || sourceFormat) ? [verificationOptions] as const : []));
+    if (fresh && (operation.executionPlan !== freshPlan || operation.quizProfile !== quizProfile ||
+        operation.sourceFormat !== sourceFormat || operation.knowledge?.id !== knowledge?.id))
       throw new AppError(409, "Lượt này đã được bắt đầu với cấu hình cũ. Chọn tiếp tục hoặc tạo lượt mới.");
     if (operation.quizProfile && input.quizProfile !== operation.quizProfile &&
         !(intent === "resume" && input.quizProfile === BOUNDED_QUIZ_PROFILE && operation.quizProfile === ADAPTIVE_QUIZ_PROFILE))

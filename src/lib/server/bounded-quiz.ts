@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { allocateQuizBudget, quizBudgetOperationId, quizBudgetOperationIdentity, quizBudgetSourceIdentity,
   type QuizBudget, type QuizBudgetInput } from "../shared/quiz-budget";
 import type { GenerationOperation, MapRecord, QuizQuestion } from "../shared/types";
@@ -26,7 +27,7 @@ export function boundedRangeLimit(budget: QuizBudget, input: ChunkInput) {
   if (!range || !limit || input.chunkCount !== budget.ranges.length || input.pageCount !== budget.pageCount ||
       input.startPage !== range.startPage || input.endPage !== range.endPage || !!input.excluded !== range.excluded ||
       JSON.stringify(input.emptyPages) !== JSON.stringify(range.emptyPages) ||
-      JSON.stringify(input.section) !== JSON.stringify(budget.sections[range.sectionIndex]) ||
+      !isDeepStrictEqual(input.section, budget.sections[range.sectionIndex]) ||
       digest(quizBudgetSourceIdentity(input.text, input.boundaryContext, input.quizStudyGuide)) !== range.sourceHash) {
     throw new AppError(409, "Phần nguồn không khớp ngân sách câu hỏi đã lưu.", "QUIZ_SCOPE_MISMATCH");
   }
@@ -45,7 +46,7 @@ export function checkBoundedMap(budget: QuizBudget, map: MapRecord) {
       questions.some((id) => !id || !tasks.includes(id)) ||
       map.pageCount !== budget.pageCount || map.chunkCount !== budget.ranges.length ||
       range.startPage !== map.startPage || range.endPage !== map.endPage ||
-      JSON.stringify(map.section) !== JSON.stringify(budget.sections[range.sectionIndex]) ||
+      !isDeepStrictEqual(map.section, budget.sections[range.sectionIndex]) ||
       JSON.stringify(map.emptyPages) !== JSON.stringify(range.emptyPages)) {
     throw new AppError(400, "Học liệu không khớp các suất đánh giá đã được cấp.");
   }
@@ -81,7 +82,12 @@ export function boundedCoverage(budget: QuizBudget, maps: MapRecord[], questions
   const settled = new Set(questions.flatMap((q) => "objectiveId" in q && q.objectiveId ? [q.objectiveId] : []));
   const selectedRanges = budget.limits.filter(Boolean).length;
   return {
-    allocated: budget.total, minimum: budget.minimum, sourceRanges: budget.ranges.length, selectedRanges,
+    allocated: budget.total, minimum: budget.minimum,
+    sourceRanges: budget.ranges.reduce((n, range) => n + (range.parts?.length ?? 1), 0),
+    plannedBatches: budget.ranges.length, selectedRanges,
+    reviewedBatches: maps.filter(m => budget.limits[m.chunkIndex] && m.quizBlueprint?.length).length,
+    selectedPages: budget.ranges.reduce((n, range, index) => n + (budget.limits[index] ?
+      range.endPage - range.startPage + 1 - range.emptyPages.length : 0), 0),
     unselectedRanges: budget.ranges.filter((range, index) => !range.excluded && !budget.limits[index]).length,
     detectedSignals: new Set(budget.ranges.flatMap((range) => range.educationalSignals)).size,
     inspectedPages, openSlots: Math.max(0, budget.total - settled.size),

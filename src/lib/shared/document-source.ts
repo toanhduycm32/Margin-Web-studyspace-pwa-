@@ -35,7 +35,7 @@ export function indexDocumentSource(source: string): SourcePage[] {
       const kind = /^\[Excluded from learning input/iu.test(line) ? "excluded" :
         /^\[No extractable text\]/iu.test(line) ? "unreadable" :
         /^(?:hình|figure)\s*\d/iu.test(line) ? "caption" :
-        /^(?:bảng|table)\s*\d/iu.test(line) ? "table_text" :
+        /^(?:bảng|table)\s*\d/iu.test(line) || line.includes(" │ ") ? "table_text" :
         (/^(?:chương|bài|phần|chapter)\s+\d/iu.test(line) || /^\d+(?:\.\d+)+\.?\s+\p{Lu}/u.test(line)) &&
           line.length <= 120 && !/[.!?]$/u.test(line) ? "heading" :
         /^(?:[-•–]|\d+[.)]|[a-z][.)])\s+/iu.test(line) ? "list" : "prose";

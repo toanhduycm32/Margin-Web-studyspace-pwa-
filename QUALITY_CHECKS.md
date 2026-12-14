@@ -4,6 +4,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-01 · Account and source isolation · 1
 
+**Consolidation checks · 14 December 2026.** R01. Swap the session while Picker or export is open. Require the original opaque connection marker before import or export and reject a foreign or expanded Picker grant. Repeat when OAuth state, scopes, connection timing or cookie policy changes.
+
 **Authority and applicability.** Per-account Drive and authorization policy apply to sign-in, library, ranges, operations, artifacts, cleanup and attempts.
 
 **Required property.** Enforce current Google identity at the server. Bind an operation and signed data to owner, document and fingerprint. Restrict storage changes to authorized account state and the operation's matching records.
@@ -13,6 +15,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 **Evidence.** Exercise both accounts concurrently across the endpoints with separate session/Drive state, include denials and compare durable effects. Simulated accounts establish logic. Real deployment and Drive sessions establish actual isolation across the exercised boundary. Recheck upon session, token, cache, permission, origin or storage partition changes.
 
 ## QC-02 · Source fidelity and roles · 2
+
+**Consolidation checks · 14 December 2026.** R02/R09. Replace the PDF mid-range and between ranges. A matching page count is insufficient. Preserve repeated teaching text, paired quantities, columns, true headers and sparse body pages. Test every historical jump, including each answer rationale. Repeat after layout, marker or range changes.
 
 **Authority and applicability.** The original PDF supplies evidence for source-grounded material. Applies to extraction, input selection, citation and navigation.
 
@@ -24,6 +28,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-03 · Coverage and meaningful decisions · 2
 
+**Consolidation checks · 14 December 2026.** R02–R04. Compare a decisive short mechanism against incidental density. Count original ranges, batches, represented sections, decisions, unselected pages and accepted slots separately. Exercise a 12-slot budget with only eight valid tasks and a no-evidence control. Recheck selection and hashes after changing packing.
+
 **Authority and applicability.** Whole-document Quiz scope, including fresh, repaired and continued banks.
 
 **Required property.** Allocate one 50–300-slot budget before authoring a complete book and allow a smaller bank for excerpts. Rank by academic importance, distinct decisions and source-backed theory or clinical opportunities. Reconcile source inspection, detected topics, intentional omissions, selected slots, completed slots, unresolved slots and unreadable content. Use an independent source reference for coverage.
@@ -33,6 +39,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 **Evidence.** Compare source groups, sealed plan, actual author and repair workload, accepted bank and publication losses. Exercise concurrent and resumed work, a short chapter and dense books. Review the full qualification bank against an independent topic outline. Invalidate on source, plan, schema, selection or meaning changes.
 
 ## QC-04 · Professional question validity · 2
+
+**Consolidation checks · 14 December 2026.** R04/R05. Trace a reference distinction into applicability, misconception and a visible decision. The blind solver needs independent source proof. Reverse the key finding, remove it, then change irrelevant age. Test wrong option reasons, altered units, unsupported certainty and legitimate cautious answers. Repeat when the source registry, prompt or judge changes.
 
 **Authority and applicability.** The Vietnamese learning standard governs authored, repaired and published items.
 
@@ -44,6 +52,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-05 · Checkpoint and repair integrity · 1
 
+**Consolidation checks · 14 December 2026.** R03/R05. Keep all eight accepted IDs while recovering only four empty slots. Check a sparse prior plan, exhaustion, repeated resume and a corrected rationale. Pin the source representation and current knowledge dependencies. Recheck when scope or checkpoint identity changes.
+
 **Authority and applicability.** Continuations preserve durable work and distinguish draft from acceptance. Applies to new work, retries, deployment transitions and repairs.
 
 **Required property.** Replay uses exact relevant input and signed request identity. Only a verified repair can replace an affected item; siblings and original artifacts endure. A saved stage can enable progress without counting as reviewed coverage.
@@ -53,6 +63,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 **Evidence.** Interrupt after an individual receipt, reopen from a second simulated session, compare re-dispatch count and item IDs. Exercise altered proof, old/new operation profiles, timeout, rejection and accepted siblings. Reconsider when identity inputs, checkpoint readers, operations or policy phases change.
 
 ## QC-06 · Admission, progress and provider work · 2
+
+**Consolidation checks · 14 December 2026.** R06. Measure protected quota and useful work separately. Test one bounded challenge, unsupported reasoning modes, missing support, exhaustion, failed output, SSE usage and replay using controlled responses. Reject unauthorized activation. Repeat after adapter, timeout or admission changes.
 
 **Authority and applicability.** Use the shared credential responsibly and give users practical resumable progress within the approved host.
 
@@ -64,6 +76,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-07 · Publication, transport and study history · 1
 
+**Consolidation checks · 14 December 2026.** R07. Simultaneous begin and finalize, hidden write, duplicate head and conflicting replay must converge or stop safely. Verify durable assignment reachability after head cleanup and complete JSON readback by physical ID. Requalify against real Drive consistency and property limits.
+
 **Authority and applicability.** Save, reopen, grade and clean up against the original source and immutable learning artifact.
 
 **Required property.** Enforce wire and decoded size, signatures and storage bounds. Read back exactly before reporting completion. Retried same saves are idempotent. Current rank and historical retention coexist. Scoring uses stable option IDs and exact answer sets. Confirmed results alone can authorize temporary cleanup.
@@ -74,6 +88,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-08 · Learner and export journey · 2
 
+**Consolidation checks · 14 December 2026.** R09. Inspect a downloaded Markdown file with Vietnamese text, chapter links, recoverable IDs, backlinks and uncertainty. Check no executable embeds or credentials. Separate HTTP readback from actual Files or Obsidian opening on iPhone. Recheck when the export or viewer changes.
+
 **Authority and applicability.** iPhone-first reading, practice and private delivery apply from library to reopening work after interruption.
 
 **Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated. Navigate to a source page only in the matching PDF revision and preserve stored excerpts when the revision differs. A requested export represents the actual saved bank and preserves earlier comparisons.
@@ -83,6 +99,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 **Evidence.** Run authenticated, responsive Reader navigation, submit exact and mixed sets, reopen, jump to evidence and read back the export. Distinguish recorded account, artifact revision, device and storage. Reconsider on UI, browser/host, session, format and publication changes.
 
 ## QC-09 · Cumulative knowledge and context fidelity · 1
+
+**Consolidation checks · 14 December 2026.** R01–R09. Recover the same signed interpretation after cleanup. A warm hit must still reject a withdrawn PDF. Remove one support and keep a valid second source. Test two directions in one clause, negation, changed classification, repeated compaction and missing evidence. Review what was omitted as well as the selected context. Recheck on selector, schema, guide or model changes.
 
 **Authority and applicability.** Apply the [cumulative knowledge contract](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) to persistent Document and Domain Knowledge, context assembly and compaction, and their use in Summary, Quiz and private Markdown exports. The [Domain Atlas](ATLAS.md#domain-atlas) identifies the source-to-output responsibilities.
 

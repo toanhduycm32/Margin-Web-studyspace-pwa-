@@ -1,5 +1,60 @@
 # AI quality decisions and evaluation
 
+## Offline consolidation · 14 December 2026
+
+**Boundary.** This change set builds on f62af76 and the earlier code at 852645a. It includes the versioned Reader, knowledge route, assessment and publication changes in this commit. No new model output, external account write, textbook trial or live model comparison was performed. Counts below are deterministic preflights or controlled tests. The independent review and source files remain private.
+
+### Decision evidence
+
+| Problem | Evidence and choice | Limit |
+| --- | --- | --- |
+| Source identity and layout | [Drive file version](https://developers.google.com/workspace/drive/api/reference/rest/v3/files), PDF.js types and direct page probes support revision checks, positional footer evidence and aligned numeric cells. Recover sparse instructional structure for both resources. | Text-layer geometry cannot infer a missing image or establish complete reading order. A 447-page scan retained one page with body text. |
+| Competing saves | [Generated IDs](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds) support appDataFolder. [Idempotent creation](https://developers.google.com/workspace/drive/api/guides/create-file) only works when the identity is shared before either retry. Persist a separate assignment before publishing. Simulate interrupted begin, lost acknowledgements, incompatible content, duplicate heads and post-cleanup replay. | Validate Drive indexing and simultaneous first import or root bootstrap with real accounts. History is read in pages up to 1,000 records per reconciliation. A larger unresolved listing is rejected. |
+| Account switching | [OAuth web flow](https://developers.google.com/identity/protocols/oauth2/web-server) and [OAuth security practice](https://www.rfc-editor.org/rfc/rfc9700) inform S256, separate Picker scope and a page-bound check after selection. | A Google prompt can recur. Test actual grants, cookies, account switching and mobile return. Existing redirects are unchanged. |
+| Clinical and theory meaning | [Illness scripts](https://pmc.ncbi.nlm.nih.gov/articles/PMC4795084/), [evidence-centered design](https://cresst.org/publication/a-brief-introduction-to-evidence-centered-design/) and [clinical blueprinting](https://pmc.ncbi.nlm.nih.gov/articles/PMC10749188/) motivate conditional comparisons and assessment decisions with observable proof. A constructed example follows AAE reasoning guidance to an independent source judgment. [Source registry](VIETNAMESE_LEARNING_CONTEXT.md#professional-knowledge-and-source-authority). | The clinical studies concern particular education settings. The textbook example differs from AAE. Source attribution and unresolved conflicts matter. These controls cannot establish psychometric validity. |
+| Retrieval | [Medical RAG evaluation](https://arxiv.org/abs/2511.06738) motivates checking relevance separately from answer quality. [Contextual retrieval](https://www.anthropic.com/research/contextual-retrieval) and [incremental graph work](https://arxiv.org/abs/2410.05779) informed a lighter signed chapter catalogue. Recompute scope comparisons from current evidence, bound context and require primary support. [Hidden app data](https://developers.google.com/workspace/drive/api/guides/appdata) requires a separate Markdown download. | Only bounded compatible peers are considered. A device transcript is a candidate. Conflicts outside the comparison rules and selected passages can escape detection. No embedding service or graph extraction. |
+| Professional review | [Atomic support](https://aclanthology.org/2023.emnlp-main.741/), [citation quality](https://aclanthology.org/2023.emnlp-main.398/) and [behavioral tests](https://aclanthology.org/2020.acl-main.442/) motivate scoped witnesses, option-specific contrast, polarity changes, missing decisive information and irrelevant-detail controls. | Verification can still miss a false clause in an otherwise supported field. Include false rejection and Vietnamese clarity in independent review. |
+
+### What the controls established
+
+- **F01.** A verified Summary can surface an omitted source mechanism even when the author proposed no such target. The Reader separates processing from the number of selected, unresolved and unreviewed targets. Academic completeness still requires an independent comparison.
+- **F02.** The constructed comparison retains source-specific ambiguity. A missing blind proof and a citation of method as evidence are withheld. A faulty rationale can be repaired without rewriting the correct key. The earlier seven marked questions still have their original assessment of one retainable, three needing revision and three needing replacement or review.
+- **F03, F07 and F09.** Repeated body text, numbered lists, mixed prose and tables, revision drift and historical jumps have focused controls. In the 780-page fixture, 15 sections became 33 and teaching-page retention increased from 126 to 762 on the new Summary and V6 preparation. Retention is a role count, not factual verification.
+- **F04 and F05.** The opt-in book allocation keeps 50–300 as its acceptance interval. Short excerpts may use fewer. The 12-slot pipeline kept 8 accepted questions, recovered 4 empty slots and replayed without a new request. Reordered equivalent section metadata no longer blocks recovery. The unqualified profile stays off by default. Existing V6 can exceed the interval and is labeled accordingly.
+- **F06 and F08.** Controlled sessions reject mismatched identity and stale links. Concurrent writers recover the assigned physical ID or stop. No existing record or historical attempt was migrated in a live account. Verify an actual Picker token, real Drive conflict response, quota under multiple instances and post-cleanup history.
+- **QC-09.** The knowledge endpoint survived simulated cleanup and exported private linked Markdown. It excluded a changed or withdrawn source while preserving independent support. Repeated composition on identical input was stable. Initial probes missed a drilling comparison, lost symptom headings, split a negation and failed to recognize opposite effects following the same input change. The revised controls cover these failures.
+
+### Local workload and evidence selection
+
+| Final offline measure | 222 pages | 780 pages |
+| --- | ---: | ---: |
+| Teaching chapters with selected work | 11/11 | 33/33 |
+| Original windows → execution groups → selected groups | 51 → 51 → 49 | 360 → 347 → 70 |
+| Authorized slots, before any authoring | 293 | 300 |
+| Teaching pages touched by selected groups | 189/189 | 170/762 |
+| Sampled decision fingerprints in selected groups | 331/331 | 491/2,310 |
+| Selected witnesses and represented teaching pages | 516 over 184 | 800 of 2,200 over 750 |
+| Developed JSON bytes, before signature | 810,099 | 1,438,331 |
+| PDF extraction / initial witness selection and development | 1.319 s / 28.7 ms | 3.349 s / 103.8 ms |
+| Composition over selected groups / repeat in memory | 46.5 / 45.5 ms | 32.6 / 28.9 ms |
+| Repeated per-group median / p95 | 0.926 / 1.363 ms | 0.386 / 0.649 ms |
+| Additional context characters, mean / maximum | 2,039 / 2,398 | 1,179 / 2,025 |
+| Four / five stages per group, illustrative requests | 196 / 245 | 280 / 350 |
+
+Measurements use local Node and existing private fixtures. They exclude Drive, network, inference, repair and mobile rendering. The final sources were present on their original page under normalization. Both preparations reproduced their resume inputs. The 222-page context retained the shared symptom comparison and isolated drill-rate relationship. The largest section has 89 of 293 slots. The longer book reaches every section but omits many decisions. Human reviewers must sample omitted high-value material. Class presence alone is insufficient.
+
+Most of the estimated reduction on the larger book comes from reusing selected evidence for multiple assessments. With that ranking held fixed, adjacent packing changed 71 selected groups to 70 and raised selected page reach from 164 to 170. The earlier 289 selected ranges were a different preflight. A 200-call day cannot guarantee either workload. Per pinned snapshot, each load normally uses a metadata lookup, library lookup and record, and PDF metadata, plus one content read on a cold miss. Warm controlled reads reused the signed body while rechecking permission. Discovery and publication add separate I/O. Real Drive latency and useful accepted items per request remain unknown.
+
+At d47c33b the previous 222-page V6 run consumed 721 successful sends over 1,334 seconds, with 3,214,401 input and 972,044 output tokens. Authoring and adjudication contributed 1,743,170 input tokens. The 874 questions remained partial. A separate high-effort author used 13,774 of 14,000 output tokens on reasoning and exhausted the response in 87.266 seconds. That history supports bounded reuse, targeted recovery and stopping after exhaustion. It does not predict new end-to-end latency.
+
+### Specialist and later qualification
+
+The [hosted Mistral specification](https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b/apireference) accepts low, medium and high reasoning. Its published maximum is not a tested usable context. Margin's test harness caps the input at 32,768 UTF-8 bytes and output at 8,192 tokens. It exercises terminal SSE, usage when provided, strict local evidence references, quota admission, exhaustion and model-specific checkpoints. Missing evidence first requests the missing relationship. Ambiguous cases can be challenged once in controlled tests. A consistent answer returns to independent verification. There is no production specialist switch.
+
+[NVIDIA API Trial Terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf) restrict trial use and sensitive data. No observed account agreement establishes production entitlement, model-specific capacity or permitted processing of private data. Establish applicable terms before sending real material. Keep identifiable clinical records out.
+
+After separate authorization, compare matched primary and challenger decisions on the pulp chapter with an allowed peer source, blinded judgments, supported and unsupported controls, refusal errors, Vietnamese comprehension, coverage, latency, tokens, quota and cold/warm storage costs. Require actual two-account Drive and iPhone readback. Only then run the separate 222-page qualification targeting 100–300 accepted questions and review the whole bank and private export. Retain the prior bank. [Quality checks](QUALITY_CHECKS.md).
+
 ## Cumulative knowledge context · 13 December 2026
 
 The owner's cumulative knowledge handoff sets the [product contract](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context), [domain relationships](ATLAS.md#domain-atlas) and [acceptance boundary](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1). At `852645a`, inspection found operation-bound semantic records and compatible replay, with cleanup after confirmed complete output. Existing bounded assessment and Summary verification are opt-in. The context review establishes the requirement and scope of the current mechanism. It supplies no runtime evidence for cross-operation knowledge reuse, domain reconciliation, compaction, specialist execution or Obsidian exports.

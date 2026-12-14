@@ -2,7 +2,13 @@
 
 ## Cumulative knowledge authorization
 
-The planned persistent knowledge capability inherits the current account and source authority. Check the signed-in subject and current source access before returning private claims, retrievable excerpts, compacted context or exports. Partition reusable records, indexes and caches by authorized owner and source revision. A shared PDF ID, matching title or matching content does not authorize another account's private interpretation or study state. A separately qualified public reference can be shared within its permission and provenance. Private contributions derived from an owner's PDFs stay separated from that reference. Revoke affected reuse on lost access or source deletion while applying existing rules to immutable saved study artifacts. Qualify with two independent authenticated accounts. [Context](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
+The signed chapter store inherits the current account and source authority. Check the signed-in subject and current source access before returning private claims, retrievable excerpts, compacted context or exports. Partition reusable records, indexes and caches by authorized owner and source revision. A shared PDF ID, matching title or matching content does not authorize another account's private interpretation or study state. A separately qualified public reference can be shared within its permission and provenance. Private contributions derived from an owner's PDFs stay separated from that reference. Revoke affected reuse on lost access or source deletion while applying existing rules to immutable saved study artifacts. Qualify with two independent authenticated accounts. [Context](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
+
+### Connection and publication changes · 14 December 2026
+
+The [OAuth broker](src/lib/server/oauth.ts) uses S256 PKCE and state. Picker obtains its own online grant with openid and drive.file, checks subject and scopes, and returns it through a short-lived encrypted HTTP-only cookie scoped to the token endpoint. The principal Drive token with appData access stays server-side. The same callback serves both transactions. Login and consent may require another Google interaction. No extra scope or redirect was added.
+
+An in-memory page marker from /api/auth/me binds subsequent Reader and library requests to the same subject and connection. A stale tab gets 409 on mismatch. Import and knowledge export require the marker. Reload older tabs after upgrade. [Knowledge records](src/lib/server/knowledge-store.ts) recheck source permission even on a warm hit. Snapshots and assignment links are outside temporary cleanup. A revoked PDF invalidates dependent reuse. Files already downloaded by the owner are outside that revocation boundary. Real consent, Drive visibility during simultaneous first import, actual device switching and cross-instance quota enforcement remain separate qualification obligations.
 
 ## Integrated AI execution update — 3 December 2026
 
@@ -19,7 +25,7 @@ Margin serves multiple explicitly authorized Google accounts at one deployed ori
 | State | Owner and enforcement |
 | --- | --- |
 | OAuth access/refresh tokens | Encrypted HTTP-only, SameSite=Lax cookie on each browser; 30-day absolute session lifetime. No server token table or browser JavaScript access to refresh tokens. |
-| PDF bytes and metadata | Google Drive token from the current session. The range-proxy verification cache is keyed by a hash of that token and file ID, with a 60-second lifetime. |
+| PDF bytes and metadata | Google Drive token from the current session. Range proofs are bound to token, file and revision. A fresh metadata read checks for drift after fetching. |
 | Library, progress, artifacts, attempts | Google `appDataFolder` for the current token; no cross-user database or global record lookup. |
 | Incomplete AI maps | Schema 2 contains Google `sub` inside the signed record. Finalization rejects a map whose `sub` differs from the current session, even for a shared PDF with the same file ID and MD5. Old schema 1 maps are not reused; existing finished artifacts remain readable. |
 | AI usage | A reservation record in the current user's app data before each non-cached NVIDIA call. The server never sends the NVIDIA key to a browser. |

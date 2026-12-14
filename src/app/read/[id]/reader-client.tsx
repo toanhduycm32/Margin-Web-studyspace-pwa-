@@ -7,7 +7,9 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { api, ApiError } from "@/lib/client/api";
 import { finalizeRequest } from "@/lib/client/finalize-request";
 import { extractTextPages, type TextPage } from "@/lib/client/extract";
-import { boundedReadablePages, documentSections, quizStudyMaterials, sectionLearningText } from "@/lib/client/structure";
+import { NEMOTRON_COMPACT_PLAN } from "@/lib/shared/limits";
+import { selectWitnesses } from "@/lib/shared/academic-relations";
+import { tabHeaders } from "@/lib/client/api";
 import { correctOptionIds, responseType } from "@/lib/shared/quiz";
 import { newOptionOrders } from "@/lib/shared/attempt-order";
 import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules";
@@ -17,10 +19,10 @@ import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { otherQuizGaps, quizPracticeNavigation } from "@/lib/client/quiz-practice-navigation";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
-import { learningSource, summaryBoundaryContext } from "@/lib/client/learning-source";
+import { prepareStudySource, summaryBoundaryContext } from "@/lib/client/learning-source";
 import { createQuizBudgetInput } from "@/lib/client/quiz-budget-source";
 import { allocateQuizBudget, quizBudgetOperationId, quizBudgetOperationIdentity } from "@/lib/shared/quiz-budget";
-import { canNavigateArtifactSource } from "@/lib/client/artifact-source";
+import { ArtifactPageLabel, artifactSourceNavigation } from "@/lib/client/artifact-source";
 import { learningRequest } from "@/lib/client/learning-request";
 import { ProviderBackpressure } from "@/lib/client/provider-backpressure";
 import { artifactResumeOperation, generationKey, generationStorage, rememberedGeneration, rememberGeneration, forgetGeneration, waitForReader } from "@/lib/client/generation-session";
@@ -106,14 +108,14 @@ export default function ReaderClient({ id }: { id: string }) {
   const positionRef = useRef({ page: 1, offset: 0 });
   const layoutPositionRef = useRef<{ page: number; offset: number } | null>(null);
   const measuredWidthRef = useRef(760);
-  const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy;
-    sections: Awaited<ReturnType<typeof documentSections>>;
-    pages: TextPage[]; learningPages: TextPage[] } | null>(null);
+  const preparedRef = useRef<{ key: string; pdf: PDFDocumentProxy; pages: TextPage[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       try {
+        const account = await api<{ email: string }>("/api/auth/me");
+        if (cancelled) return;
         const [document, saved] = await Promise.all([
           api<{ record: DocumentRecord; file: DriveFile; changed: boolean }>(`/api/library/${encodeURIComponent(id)}`),
           api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`),
@@ -124,7 +126,6 @@ export default function ReaderClient({ id }: { id: string }) {
         setCurrentPage(document.record.progress.page);
         positionRef.current = { page: document.record.progress.page, offset: document.record.progress.offset };
         if (document.changed) setNotice("PDF đã thay đổi trong Drive. Học liệu cũ thuộc phiên bản trước của tài liệu.");
-        const account = await api<{ email: string }>("/api/auth/me");
         if (!cancelled) accountRef.current = account.email;
         if (!cancelled && document.file.md5Checksum) setResumable(new Set((["summary", "quiz"] as const).filter((kind) =>
           rememberedGeneration(generationKey(account.email, workRevision(kind),
@@ -154,7 +155,7 @@ export default function ReaderClient({ id }: { id: string }) {
 
   useEffect(() => {
     if (!file) return;
-    const fileSize = Number(file.size);
+    const source = file;
     let cancelled = false;
     let task: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null = null;
     let rangeFailure: Error | null = null;
@@ -162,9 +163,13 @@ export default function ReaderClient({ id }: { id: string }) {
       try {
         const { openDrivePdf } = await import("@/lib/client/pdf-range");
         if (cancelled) return;
-        task = openDrivePdf(id, fileSize, (failure) => {
+        task = openDrivePdf(id, source, (failure) => {
           rangeFailure = failure;
-          if (!cancelled) { setError(failure.message); setPdf(null); void task?.destroy(); }
+          if (!cancelled) {
+            abortRef.current?.abort();
+            preparedRef.current = null;
+            setError(failure.message); setPdf(null); void task?.destroy();
+          }
         });
         const loaded = await task.promise;
         if (cancelled) { await loaded.destroy(); return; }
@@ -174,7 +179,7 @@ export default function ReaderClient({ id }: { id: string }) {
     }
     void open();
     return () => { cancelled = true; void task?.destroy(); };
-  }, [file?.id, id]);
+  }, [file, id]);
 
   useEffect(() => {
     if (!contentRef.current) return;
@@ -296,6 +301,37 @@ export default function ReaderClient({ id }: { id: string }) {
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not open saved resource."); }
   }
 
+  const knowledgePath = "/api/library/" + encodeURIComponent(id) + "/knowledge";
+  async function downloadKnowledge() {
+    if (!pdf || !file?.md5Checksum || abortRef.current) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    processingStartedRef.current = Date.now();
+    setError(""); setNotice("");
+    setRunning({ stage: "Đang đọc toàn bộ tài liệu", done: 0, total: pdf.numPages });
+    try {
+      const pages = await extractTextPages(pdf, (done, total) =>
+        setRunning({ stage: "Đang đọc toàn bộ tài liệu", done, total }), controller.signal);
+      const study = await prepareStudySource(pdf, pages, { kind: "summary", executionPlan: NEMOTRON_COMPACT_PLAN, sourceFormat: "layout-v2" });
+      setRunning({ stage: "Đang lưu ghi chú riêng vào Drive", done: 0, total: 1 });
+      const selection = selectWitnesses(study.materials?.pages ?? study.pages, study.sections);
+      const response = await fetch(knowledgePath, { method: "POST", signal: controller.signal,
+        headers: { ...tabHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ sourceMd5: file.md5Checksum, selection, export: true }) });
+      if (!response.ok) throw new Error((await response.json()).error || "Chưa thể tải ghi chú.");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "Margin-" + file.md5Checksum.slice(0, 12) + ".md";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setNotice("Đã lưu ghi chú trên Drive và yêu cầu tải bản Markdown. Kiểm tra các ý đã chọn với trang gốc.");
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Chưa thể tải ghi chú.");
+    } finally { abortRef.current = null; setRunning(null); }
+  }
+
   async function run(kind: "summary" | "quiz", intent: GenerationIntent, targetOperationId?: string) {
     if (!pdf || !file?.md5Checksum || abortRef.current) return;
     const controller = new AbortController(); abortRef.current = controller;
@@ -312,18 +348,16 @@ export default function ReaderClient({ id }: { id: string }) {
     setError(""); setNotice(""); setSheetOpen(true);
     setRunning({ stage: "Đang chuẩn bị tài liệu", done: 0, total: 1 });
     try {
-      const [config, account] = await Promise.all([api<{ missing: string[]; aiWorkers: number; boundedQuiz?: boolean }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
+      const [config, account] = await Promise.all([api<{ missing: string[]; aiWorkers: number; boundedQuiz?: boolean; verifiedSummary?: boolean; knowledge?: boolean }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
       if (config.missing.includes("NVIDIA_API_KEY")) throw new Error("Add NVIDIA_API_KEY to .env.local before using AI.");
       setRunning({ stage: "Đang đọc toàn bộ tài liệu", done: 0, total: pdf.numPages });
       const preparedKey = `${account.email}:${id}:${file.md5Checksum}:${STUDY_RULE_VERSION}`;
       if (preparedRef.current?.key !== preparedKey || preparedRef.current.pdf !== pdf) {
         preparedRef.current = null;
         const pages = await extractTextPages(pdf, (done, total) => setRunning({ stage: "Đang đọc toàn bộ tài liệu", done, total }), controller.signal);
-        const sections = await documentSections(pdf, pages);
-        const learningPages = sectionLearningText(pages, sections);
-        preparedRef.current = { key: preparedKey, pdf, sections, pages, learningPages };
+        preparedRef.current = { key: preparedKey, pdf, pages };
       }
-      const { sections, pages, learningPages } = preparedRef.current;
+      const { pages } = preparedRef.current;
       operationKey = generationKey(account.email, workRevision(kind), id, file.md5Checksum, kind);
       const remembered = rememberedGeneration(operationKey, ...generationStorage());
       const savedOperation = artifacts.find((item) => item.kind === kind && item.sourceMd5 === file.md5Checksum &&
@@ -351,16 +385,13 @@ export default function ReaderClient({ id }: { id: string }) {
         setRunning((old) => old?.paused ? { ...old, paused: false } : old);
       };
       await waitUntilReady();
-      const initialPages = freshBounded ? boundedReadablePages(pages) : undefined;
-      const initialSections = initialPages ? await documentSections(pdf, initialPages, true) : undefined;
-      const initialMaterials = initialPages && initialSections ? quizStudyMaterials(initialPages, initialSections, true) : undefined;
-      const initialPlan = initialPages && initialSections && initialMaterials ? learningSource(initialPages, initialMaterials.pages, initialSections,
-        NEMOTRON_QUIZ_COVERAGE_PLAN, "quiz", BOUNDED_QUIZ_PROFILE) : undefined;
+      const initial = freshBounded ? await prepareStudySource(pdf, pages, { kind: "quiz", sourceFormat: "layout-v2",
+        executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN, quizProfile: BOUNDED_QUIZ_PROFILE }) : undefined;
       let budgetSource;
       let budgetNonce;
-      if (initialPages && initialSections && initialPlan) {
+      if (initial) {
         setRunning({ stage: "Đang lập phạm vi và ngân sách câu hỏi", done: 0, total: 1 });
-        budgetSource = await createQuizBudgetInput(initialPages, initialPlan.coverage, initialSections, initialMaterials?.guides);
+        budgetSource = await createQuizBudgetInput(initial.pages, initial.semanticPlan.coverage, initial.sections, initial.materials?.guides);
         budgetNonce = operationId;
         const identity = quizBudgetOperationIdentity(budgetNonce, id, file.md5Checksum, allocateQuizBudget(budgetSource));
         const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
@@ -369,10 +400,21 @@ export default function ReaderClient({ id }: { id: string }) {
         rememberGeneration(operationKey, operationId, ...generationStorage());
         setResumable((old) => new Set(old).add(kind));
       }
+      let knowledgeId: string | undefined;
+      if (intent === "fresh" && config.knowledge && (freshBounded || kind === "summary" && config.verifiedSummary)) {
+        const study = initial ?? await prepareStudySource(pdf, pages, { kind, sourceFormat: "layout-v2", executionPlan: NEMOTRON_COMPACT_PLAN });
+        const selection = selectWitnesses(study.materials?.pages ?? study.pages, study.sections);
+        if (selection.witnesses.length) {
+          setRunning({ stage: "Đang đối chiếu ghi chú theo chương", done: 0, total: 1 });
+          knowledgeId = (await api<{ id: string }>(knowledgePath, { method: "POST", signal: controller.signal,
+            body: JSON.stringify({ sourceMd5: file.md5Checksum, selection }) })).id;
+        }
+      }
       const opened = await api<{ artifact?: ArtifactRecord; operation?: GenerationOperation; dailyCallLimit?: number }>("/api/ai/begin", { method: "POST", signal: controller.signal,
         body: JSON.stringify({ id: operationId, documentId: id, sourceMd5: file.md5Checksum, kind, intent,
+          ...(intent === "fresh" ? { sourceFormat: "layout-v2" } : {}),
           ...(kind === "quiz" ? { quizProfile: freshBounded || intent === "resume" ? BOUNDED_QUIZ_PROFILE : ADAPTIVE_QUIZ_PROFILE } : {}),
-          budgetSource, budgetNonce }) });
+          budgetSource, budgetNonce, knowledgeId }) });
       if (opened.artifact) {
         forgetGeneration(operationKey, ...generationStorage(), operationId, true);
         setResumable((old) => { const next = new Set(old); if (!rememberedGeneration(operationKey, ...generationStorage())) next.delete(kind); return next; });
@@ -383,16 +425,14 @@ export default function ReaderClient({ id }: { id: string }) {
           operationId, documentId: id, sourceMd5: file.md5Checksum }) }).catch(() => {});
         return;
       }
-      const executionPlan = opened.operation?.executionPlan;
+      if (!opened.operation || (intent === "fresh" && opened.operation.sourceFormat !== "layout-v2"))
+        throw new Error("Phiên bản xử lý tài liệu đã thay đổi. Hãy tải lại Margin.");
+      const executionPlan = opened.operation.executionPlan;
       const combined = isNemotronLearningPlan(executionPlan);
       const coverageQuiz = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
-      const quizProfile = opened.operation?.quizProfile;
-      const budget = opened.operation?.quizBudget;
-      const plannedPages = initialPages ?? (budget ? boundedReadablePages(pages) : pages);
-      const plannedSections = budget?.sections ?? sections;
-      const quizMaterials = initialMaterials ?? (coverageQuiz ? quizStudyMaterials(plannedPages, plannedSections,
-        quizProfile === ADAPTIVE_QUIZ_PROFILE || quizProfile === BOUNDED_QUIZ_PROFILE) : undefined);
-      const semanticPlan = initialPlan ?? learningSource(plannedPages, quizMaterials?.pages ?? learningPages, plannedSections, executionPlan, kind, quizProfile);
+      const budget = opened.operation.quizBudget;
+      const { sections: plannedSections, materials: quizMaterials, semanticPlan } =
+        initial ?? await prepareStudySource(pdf, pages, opened.operation);
       const chunks = semanticPlan.coverage;
       const workIndices = chunks.flatMap((_, index) => !budget || budget.limits[index] ? [index] : []);
       if (!semanticPlan.groups.length) throw new Error("Chưa tìm thấy đủ chữ trong phần học để tạo học liệu.");
@@ -586,7 +626,6 @@ export default function ReaderClient({ id }: { id: string }) {
 
   if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
   const activeResumeOperation = artifactResumeOperation(active, artifacts, file.md5Checksum);
-  const sourceNavigationAvailable = !!active && canNavigateArtifactSource(active.sourceMd5, file.md5Checksum);
   const educationalCoverage = active?.kind === "quiz" ? active.educationalCoverage : undefined;
   const supportingGaps = otherQuizGaps(active);
   const usesExternalEvidence = active?.evidenceMode === "research" && !educationalCoverage;
@@ -618,6 +657,8 @@ export default function ReaderClient({ id }: { id: string }) {
     if (window.matchMedia("(max-width: 999px)").matches) setSheetOpen(false);
     document.getElementById(`pdf-page-${page}`)?.scrollIntoView({ behavior, block: "start" });
   };
+  const { matches: sourceNavigationAvailable, openSourcePage } =
+    artifactSourceNavigation(active?.sourceMd5, file.md5Checksum, pdf?.numPages, jumpToPage);
   const resizePanel = (event: React.PointerEvent<HTMLButtonElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -639,8 +680,12 @@ export default function ReaderClient({ id }: { id: string }) {
         {!sourceNavigationAvailable && <p className="quiet">Dẫn chứng thuộc phiên bản PDF đã dùng khi tạo học liệu. Bạn vẫn có thể xem các trích đoạn đã lưu.</p>}
         {educationalCoverage && <div className={educationalCoverage.status === "incomplete" ? "coverage-warning" : "resource-meta"}>
           <p>Đã xử lý đến trang {active.coveredThroughPage ?? active.pageCount}/{active.pageCount} và lưu {questions.length} câu.</p>
-          {educationalCoverage.budget ? <p>{educationalCoverage.covered}/{educationalCoverage.budget.allocated} suất đã có câu đạt. Đã xem văn bản của {educationalCoverage.budget.inspectedPages} trang. Có {educationalCoverage.budget.unselectedRanges} phần học ngoài phạm vi ngân hàng.</p> :
-            <p>{educationalCoverage.covered}/{educationalCoverage.planned} mục tiêu đã có câu đánh giá.</p>}
+          {educationalCoverage.budget ? <p>{educationalCoverage.covered}/{educationalCoverage.budget.allocated} suất đã có câu đạt.
+            Đã lập phạm vi cho {educationalCoverage.budget.inspectedPages} trang.
+            {educationalCoverage.budget.selectedPages !== undefined && <> Đã chọn {educationalCoverage.budget.selectedPages} trang đọc được trong {educationalCoverage.budget.selectedRanges} nhóm.
+              Còn {educationalCoverage.budget.unscheduledSlots} suất chưa xác định mục tiêu.</>}
+            {" "}Có {educationalCoverage.budget.unselectedRanges} phần học ngoài phạm vi ngân hàng.</p> :
+            <p>{educationalCoverage.covered}/{educationalCoverage.planned} mục tiêu đã có câu đánh giá. Bản này không áp dụng ngân sách 50–300 câu cho cả sách.</p>}
           {educationalCoverage.status === "incomplete" && <p>{activeResumeOperation
             ? "Bạn có thể tiếp tục bổ sung phần còn thiếu."
             : "Bản này còn một số phần chưa hoàn tất. Bạn vẫn có thể làm các câu đã lưu và xem lại nguồn."}</p>}
@@ -665,17 +710,20 @@ export default function ReaderClient({ id }: { id: string }) {
           ? <details className="coverage-warning"><summary><strong>Nguồn bổ sung đã cung cấp · {active.evidenceReferences.length}</strong></summary><p>Các nguồn này có vai trò khác nhau và không tự xác minh từng câu hỏi: {active.evidenceReferences.map((reference, index) =>
             <span key={reference.url}>{index ? "; " : ""}<a href={reference.url} target="_blank" rel="noopener noreferrer">{reference.title} ({reference.year})</a>{reference.kind === "assessment_pattern" ? " — cách cấu tạo câu, không là chứng cứ đáp án" : reference.kind === "case_report" ? " — ca bệnh riêng lẻ" : reference.kind === "curated_guideline_note" ? ` — ghi chú đối chiếu ${reference.reviewedAt || "đã tuyển chọn"}` : " — tóm lược nghiên cứu"}</span>)}</p></details>
           : <p className="coverage-warning">Chưa lấy được nguồn ngoài phù hợp. Học liệu này chỉ dựa trên PDF.</p>)}
+        {active.kind === "summary" && <p className="resource-meta">{active.academicReview
+          ? `Đã đối chiếu ${active.academicReview.considered} ý được chọn. Còn ${active.academicReview.unresolved} ý chưa xác nhận và ${active.academicReview.unreviewed} phần chưa có mục tiêu đối chiếu.`
+          : "Số trang đã xử lý không cho biết mọi ý quan trọng đã được tóm tắt."}</p>}
         {active.emptyPages.length > 0 && <p className="coverage-warning">Không trích xuất được chữ ở {active.emptyPages.length} trang. Hình ảnh, sơ đồ và bản quét chưa được diễn giải.</p>}
         {active.kind === "quiz" && active.sections && active.assessedSectionIds && active.assessedSectionIds.length < active.sections.filter((section) => section.role !== "front_matter").length &&
           <p className="coverage-warning">Bộ câu hỏi đánh giá {active.assessedSectionIds.length}/{active.sections.filter((section) => section.role !== "front_matter").length} phần học tập đã nhận diện. Chưa đánh giá đủ các phần còn lại.</p>}
         {!!active.planningLimitations?.length && <details className="coverage-warning"><summary><strong>{active.kind === "summary" ? "Lưu ý về nguồn PDF" : "Lưu ý về nguồn và số câu"} · {[...new Set(active.planningLimitations)].length}</strong></summary><ul>{[...new Set(active.planningLimitations)].map((item, index) => <li key={index}>{item}</li>)}</ul></details>}{active.kind === "summary" ? <SummaryContent
           {...(active.payload as { text: string; studySections?: SummaryStudySection[] })}
-          sections={active.sections} onOpenPage={sourceNavigationAvailable ? jumpToPage : undefined} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
+          sections={active.sections} onOpenPage={openSourcePage} /> : <div className="quiz-body">{previousAttempt && !submitted && <p className="previous-attempt">Lần làm trước: {previousAttempt.score}/{previousAttempt.questionCount} · {humanDate(previousAttempt.createdAt)}</p>}
           {submitted && <div className="quiz-score"><strong>{submitted.score}/{submitted.questionCount}</strong><span>câu trả lời đúng</span></div>}
           <p className="resource-meta">Đã trả lời {answeredCount}/{questions.length} câu</p>
           {!!groups.length && <div className="lesson-navigation"><label>Bài đang học<select value={quizPage} onChange={(e) => { setQuizPage(Number(e.target.value)); setSubtopic(""); }}>{groups.map((g, i) => <option value={i} key={g.id}>{g.title} · {g.indices.filter((index) => !!answers[index]?.length).length}/{g.indices.length} câu</option>)}</select></label>
             {!!groupTopics.length && <label>Đề mục<select value={selectedTopic} onChange={(e) => setSubtopic(e.target.value)}><option value="">Tất cả đề mục</option>{groupTopics.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
-            {sourceNavigationAvailable && <button className="text-link" onClick={() => jumpToPage(group.startPage)}>Đọc bài trong PDF · trang {group.startPage} ↗</button>}</div>}
+            {openSourcePage && <button className="text-link" onClick={() => openSourcePage(group.startPage)}>Đọc bài trong PDF · trang {group.startPage} ↗</button>}</div>}
           {visibleItems.map(({ index, topic }) => {
             const question = questions[index];
             const selected = answers[index] || [];
@@ -686,7 +734,9 @@ export default function ReaderClient({ id }: { id: string }) {
             const sourceLocations = "sourceLocations" in question && question.sourceLocations?.length
               ? question.sourceLocations : [{ startPage: question.startPage, endPage: question.endPage, excerpt: question.sourceExcerpt }];
             return <section className="quiz-question" key={"id" in question ? question.id : index}>
-              <div className="question-kicker">CÂU {index + 1}/{questions.length} · <button className="text-link" onClick={() => jumpToPage(question.startPage)}>TRANG {question.startPage}{question.endPage !== question.startPage ? `–${question.endPage}` : ""} ↗</button>{"grounding" in question && question.grounding === "clinical_research" ? " · CA LÂM SÀNG THAM KHẢO" : ""}</div>
+              <div className="question-kicker">CÂU {index + 1}/{questions.length} · <ArtifactPageLabel header
+                startPage={question.startPage} endPage={question.endPage} onOpenPage={openSourcePage} />
+                {"grounding" in question && question.grounding === "clinical_research" ? " · CA LÂM SÀNG THAM KHẢO" : ""}</div>
               {topic && <p className="question-topic">{topic}</p>}
               {"clinicalCase" in question && question.clinicalCase && <div className="clinical-case"><strong>Tình huống giả định</strong><p>{repairVietnameseWordMixups(question.clinicalCase)}</p></div>}
               <h3>{repairVietnameseWordMixups(question.question)}</h3>
@@ -704,11 +754,10 @@ export default function ReaderClient({ id }: { id: string }) {
               {submitted && <div className="answer-explanation"><strong>{isCorrect ? "Chính xác" :
                 `Đáp án đúng: ${correct.map((id) => String.fromCharCode(65 + displayOrder.indexOf(id))).join(", ")}`}</strong>
                 <p>{displayQuestionExplanation(question.explanation)}</p><details className="question-sources"><summary>Đối chiếu với PDF · {sourceLocations.length} vị trí</summary>
-                  {sourceNavigationAvailable && <p className="quiet">Mở trang PDF để đọc đầy đủ ngữ cảnh.</p>}
+                  {openSourcePage && <p className="quiet">Mở trang PDF để đọc đầy đủ ngữ cảnh.</p>}
                   {sourceLocations.map((location, locationIndex) => <div className="question-source" key={`${location.startPage}-${locationIndex}`}>
                     {"role" in location && location.role === "related" && <span className="quiet">Đọc thêm · </span>}
-                    {sourceNavigationAvailable ? <button className="text-link" onClick={() => jumpToPage(location.startPage)}>Trang {location.startPage}{location.endPage !== location.startPage ? `–${location.endPage}` : ""} ↗</button> :
-                      <span className="quiet">Trang {location.startPage}{location.endPage !== location.startPage ? `–${location.endPage}` : ""}</span>}
+                    <ArtifactPageLabel startPage={location.startPage} endPage={location.endPage} onOpenPage={openSourcePage} />
                     <blockquote>{location.excerpt}</blockquote>
                   </div>)}
                 </details>{"externalSources" in question && question.externalSources?.length ? <details className="question-sources"><summary>Nguồn ca lâm sàng tham khảo · {question.externalSources.length}</summary><p className="quiet">Nguồn ca dùng để dựng tình huống học tập. Đáp án vẫn cần được đối chiếu với PDF; ca riêng lẻ không phải khuyến cáo chung.</p>{question.externalSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a>{source.license ? ` · ${source.license}` : ""}</p>)}</details> : null}{"assessmentMethodSources" in question && question.assessmentMethodSources?.length ? <details className="question-sources"><summary>Nguồn phương pháp AI ghi nhận</summary><p className="quiet">Nguồn chỉ gợi ý cách đặt câu; mức độ AI áp dụng chưa được xác minh và đáp án phải đối chiếu với PDF.</p>{question.assessmentMethodSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a></p>)}</details> : null}</div>}
@@ -731,7 +780,12 @@ export default function ReaderClient({ id }: { id: string }) {
             {kind === "quiz" && resumable.has(kind) && <button className="text-link regenerate" disabled={!!running || !pdf}
               onClick={() => void clearPendingQuizUnderstanding()}>Xóa bản hiểu tạm của lượt dở</button>}
           </div>;
-        })}</div>{olderArtifacts.length > 0 && <details className="resource-history-panel"><summary>Các bản học liệu trước · {olderArtifacts.length}</summary><div className="resource-history">{olderArtifacts.map((item) => <button key={item.id} className="text-link" onClick={() => void openArtifact(item.id)}>{item.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · {humanDate(item.createdAt)}{item.completion === "partial" ? " · một phần" : ""}</button>)}</div></details>}<p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
+        })}</div>
+        <button type="button" className="text-link" disabled={!!running} onClick={() => void downloadKnowledge()}>
+          Lưu ghi chú vào Drive và tải Markdown
+        </button>
+        <p className="privacy-note">Ghi chú chọn lọc có thể liên kết các PDF khác trong thư viện riêng. Tệp tải xuống có thể chứa nội dung riêng tư. Không gọi AI khi xuất.</p>
+        {olderArtifacts.length > 0 && <details className="resource-history-panel"><summary>Các bản học liệu trước · {olderArtifacts.length}</summary><div className="resource-history">{olderArtifacts.map((item) => <button key={item.id} className="text-link" onClick={() => void openArtifact(item.id)}>{item.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · {humanDate(item.createdAt)}{item.completion === "partial" ? " · một phần" : ""}</button>)}</div></details>}<p className="privacy-note">Bản hiện hành được giữ đến khi bản mới tạo và lưu thành công. Khi tạo học liệu, văn bản PDF được gửi đến NVIDIA. Không sử dụng hồ sơ có thông tin nhận diện người bệnh. Tài liệu scan và hình ảnh có thể chưa đọc được.</p></>}
     </div></aside></>}
   </div>;
 }

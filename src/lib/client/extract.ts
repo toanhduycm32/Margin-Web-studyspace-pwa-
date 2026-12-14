@@ -2,7 +2,13 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { DocumentSection } from "@/lib/shared/types";
 import { readablePageText, sourceWindow, type BoundaryContext } from "@/lib/shared/source-context";
 
-export type TextPage = { page: number; text: string };
+export type TextPage = {
+  page: number; text: string;
+  /** Only set when every nonblank glyph is in a narrow page margin. */
+  marginOnly?: true;
+  /** Rebuild old checkpoint identities only on pages whose layout changed. */
+  legacyText?: string;
+};
 export type TextChunk = { startPage: number; endPage: number; text: string; emptyPages: number[]; section?: DocumentSection; boundaryContext?: BoundaryContext };
 
 // Vietnamese text needs substantially more output tokens than English. Keep each
@@ -12,15 +18,86 @@ const TARGET_CHUNK_CHARACTERS = 6_000;
 export const MAX_CHUNKS = 160;
 
 type PdfTextItems = Awaited<ReturnType<Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["getTextContent"]>>["items"];
+type PositionedLine = { items: PdfTextItems; x: number; right: number; y: number; text: string };
+
+function looksTabular(cells: PositionedLine[], caption: boolean): boolean {
+  const prose = (cell: PositionedLine) => /[.!?]$/u.test(cell.text);
+  if (caption) return !cells.every(prose);
+  const [label, ...values] = cells;
+  return label.text.length <= 64 && !prose(label) && values.some(cell =>
+    cell.text.length <= 64 && !prose(cell) && /\d/u.test(cell.text.replace(/^\d+[.)]\s+/u, "")));
+}
+
+// A gutter alone cannot tell a table from independent prose. Demand a run of
+// aligned cells and either a caption or compact labels paired with quantities.
+// Keep the remaining lines in page order, including a heading above the table.
+function tabularRows(lines: PositionedLine[], view: number[]): PdfTextItems | undefined {
+  if (lines.length < 4) return;
+  const width = view[2] - view[0];
+  const rows: PositionedLine[][] = [];
+  for (const line of [...lines].sort((a, b) => b.y - a.y || a.x - b.x)) {
+    const last = rows.at(-1);
+    if (last && Math.abs(last[0].y - line.y) <= 2) last.push(line);
+    else rows.push([line]);
+  }
+  const paired = new Set<PositionedLine[]>();
+  for (let start = 0; start < rows.length;) {
+    const first = rows[start].sort((a, b) => a.x - b.x);
+    if (first.length < 2) { start++; continue; }
+    let end = start;
+    while (end < rows.length && rows[end].length === first.length) {
+      const row = rows[end].sort((a, b) => a.x - b.x);
+      if (row.some((cell, i) => Math.abs(cell.x - first[i].x) > width * 0.025 ||
+        i > 0 && cell.x - row[i - 1].right < width * 0.04)) break;
+      end++;
+    }
+    const caption = /^(?:bảng|table)(?:\s|\d|[.:])/iu.test(rows[start - 1]?.[0].text ?? "");
+    // A page can shift from a table into two-column discussion with the same
+    // gutter. Stop at prose and do not treat a list's ordinal as a measurement.
+    let run = start;
+    for (let i = start; i <= end; i++) {
+      if (i < end && looksTabular(rows[i], caption)) continue;
+      if (i - run >= 2) {
+        if (run === start + 1 && first.every(cell => cell.text.length <= 48 && !/[.!?]$/u.test(cell.text))) paired.add(first);
+        for (let j = run; j < i; j++) paired.add(rows[j]);
+      }
+      run = i + 1;
+    }
+    start = Math.max(start + 1, end);
+  }
+  if (!paired.size) return;
+  const output: PdfTextItems = [];
+  let prose: PdfTextItems = [];
+  const flush = () => {
+    if (prose.length) output.push(...orderTwoColumnText(prose, view, false));
+    prose = [];
+  };
+  for (const row of rows) {
+    if (!paired.has(row)) {
+      for (const line of row) prose.push(...line.items);
+      continue;
+    }
+    flush();
+    for (const [i, line] of row.entries()) {
+      const last = line.items.at(-1)!;
+      if (!("str" in last)) continue;
+      const end = i === row.length - 1;
+      output.push(...line.items.slice(0, -1), { ...last, hasEOL: end });
+      if (!end) output.push({ ...last, str: " │ ", hasEOL: false });
+    }
+  }
+  flush();
+  return output;
+}
 
 // PDF content-stream order is not reading order. Reorder only when two clear
 // text columns have a gutter and their shared headings/footers stay outside
 // the column body. Ambiguous layouts retain the original stream order.
-export function orderTwoColumnText(items: PdfTextItems, view: number[]): PdfTextItems {
+export function orderTwoColumnText(items: PdfTextItems, view: number[], preserveTables = true): PdfTextItems {
   const [left, , right] = view;
   const width = right - left;
   if (!(width > 0)) return items;
-  const lines: Array<{ items: PdfTextItems; x: number; right: number; y: number; text: string }> = [];
+  const lines: PositionedLine[] = [];
   let current: PdfTextItems = [];
   let invalid = false;
   const addLine = (part: PdfTextItems) => {
@@ -50,7 +127,9 @@ export function orderTwoColumnText(items: PdfTextItems, view: number[]): PdfText
   };
   for (const item of items) { current.push(item); if ("str" in item && item.hasEOL) flush(); }
   flush();
-  if (invalid || !lines.length || lines.some((line) => !Number.isFinite(line.x) || !line.text)) return items;
+  if (invalid || !lines.length || lines.some((line) => !Number.isFinite(line.x) || !Number.isFinite(line.y) || !line.text)) return items;
+  const table = preserveTables && tabularRows(lines, view);
+  if (table) return table;
   const midpoint = (left + right) / 2, margin = width * 0.025;
   const leftLines = lines.filter((line) => line.right < midpoint - margin && line.text.length >= 15);
   const rightLines = lines.filter((line) => line.x > midpoint + margin && line.text.length >= 15);
@@ -247,12 +326,24 @@ export async function extractTextPages(pdf: PDFDocumentProxy, onProgress: (page:
   const pages: TextPage[] = [];
   for (let number = 1; number <= pdf.numPages; number++) {
     if (signal?.aborted) throw new Error("Processing stopped.");
-    let text: string;
     try {
       const pdfPage = await pdf.getPage(number);
-      text = extractPageText(withoutMarginPageNumbers((await pdfPage.getTextContent()).items, pdfPage.view), pdfPage.view);
+      const view = pdfPage.view;
+      const items = withoutMarginPageNumbers((await pdfPage.getTextContent()).items, view);
+      const text = extractPageText(items, view);
+      const page: TextPage = { page: number, text };
+      if (text.includes(" │ ")) {
+        const legacy = extractPageText(orderTwoColumnText(items, view, false));
+        if (legacy !== text) page.legacyText = legacy;
+      }
+      const [, bottom, , top] = view;
+      if (text && text.length <= 64 && top > bottom && items.every((item) => {
+        if (!("str" in item) || !item.str.trim()) return true;
+        const y = (item.transform?.[5] - bottom) / (top - bottom);
+        return y >= 0 && y <= 0.065 || y >= 0.965 && y <= 1;
+      })) page.marginOnly = true;
+      pages.push(page);
     } catch { throw new Error(`Text extraction failed on page ${number}. No partial resource was saved.`); }
-    pages.push({ page: number, text });
     onProgress(number, pdf.numPages);
     if (number % 4 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }

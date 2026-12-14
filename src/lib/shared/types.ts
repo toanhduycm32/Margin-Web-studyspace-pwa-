@@ -79,6 +79,8 @@ export type QuizAssessmentOpportunity = {
   demand: QuizQuestionV2["cognitiveDemand"];
   priority: "essential" | "supporting";
   sourcePulpCondition?: string;
+  /** Present on new bounded plans. Older signed blueprints remain usable. */
+  assessment?: { applicability: string; misconception: string; demonstration: string };
 };
 
 export type QuizEducationalCoverage = {
@@ -87,6 +89,7 @@ export type QuizEducationalCoverage = {
   remaining: Array<{ id: string; concept: string; objective: string }>;
   status: "complete" | "incomplete";
   budget?: { allocated: number; minimum: number; sourceRanges: number; selectedRanges: number;
+    plannedBatches?: number; reviewedBatches?: number; selectedPages?: number; unscheduledSlots?: number;
     unselectedRanges: number; inspectedPages: number; detectedSignals: number; openSlots: number };
 };
 
@@ -119,6 +122,8 @@ export type GenerationOperation = {
   quizProfile?: typeof import("./limits").ADAPTIVE_QUIZ_PROFILE | typeof import("./limits").BOUNDED_QUIZ_PROFILE;
   quizBudget?: import("./quiz-budget").QuizBudget;
   summaryVerification?: 1;
+  sourceFormat?: "layout-v2";
+  knowledge?: { id: string; peers: string[] };
 };
 
 export type GenerationIntent = "fresh" | "resume";
@@ -147,6 +152,8 @@ export type ArtifactRecord = {
   learningObjectives?: LearningObjective[];
   assessedObjectiveIds?: string[];
   educationalCoverage?: QuizEducationalCoverage;
+  academicReview?: { considered: number; unresolved: number; unreviewed: number };
+  knowledgeRefs?: string[];
   planningLimitations?: string[];
   completion?: "complete" | "partial";
   resumable?: boolean;
@@ -197,6 +204,8 @@ export type MapRecord = {
   digest?: string;
   summaryBlocks?: SummaryStudyBlock[];
   summaryTargets?: SummaryClaimTarget[];
+  summaryUncovered?: number;
+  knowledgeRefs?: string[];
   summarySelections?: SummarySelectionBlock[];
   summaryReviewRevision?: string;
   summaryReviewBaseSignature?: string;
@@ -243,6 +252,7 @@ export type DriveFile = {
   id: string;
   name: string;
   mimeType: string;
+  trashed?: boolean;
   size?: string;
   md5Checksum?: string;
   version?: string;

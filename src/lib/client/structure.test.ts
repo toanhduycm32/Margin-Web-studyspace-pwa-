@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { boundedReadablePages, detectHeadingSections, documentSections, quizStudyMaterials, sectionLearningText } from "./structure";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { partitionSectionPages } from "./extract";
+import { extractTextPages, partitionSectionPages } from "./extract";
 
 describe("source structure and processing segments", () => {
+  it("uses glyph location to separate a repeated footer from an identical repeated lesson", async () => {
+    const lesson = "Áp suất tăng khi thể tích giảm ở nhiệt độ cố định.";
+    const extractAt = (y: number) => extractTextPages({ numPages: 20, getPage: async (page: number) => ({
+      view: [0, 0, 600, 800],
+      getTextContent: async () => ({ items: [{ str: lesson, width: 260, transform: [12, 0, 0, 12, 80, page === 7 ? 410 : y], hasEOL: true }] }),
+    }) } as unknown as PDFDocumentProxy, () => {});
+    const repeated = await extractAt(430);
+    expect(boundedReadablePages(repeated).filter(({ text }) => text === lesson)).toHaveLength(20);
+    expect(boundedReadablePages(repeated, true).filter(({ text }) => text)).toHaveLength(0);
+    const scan = await extractAt(13);
+    expect(boundedReadablePages(scan).filter(({ text }) => text)).toEqual([{ page: 7, text: lesson }]);
+  });
   it("preserves different chapters on consecutive pages", () => {
     const pages = ["Gradient Descent", "Learning Rate and Evidence", "Generalization"]
       .map((title, index) => ({ page: index + 1, text: `Chapter ${index + 1} ${title}\nSource content.` }));

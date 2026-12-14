@@ -1,5 +1,6 @@
 import type { DocumentSection, SummaryClaimTarget, SummaryStudyBlock } from "../shared/types";
 import { indexDocumentSource } from "../shared/document-source";
+import { academicRelation } from "../shared/academic-relations";
 import { VIETNAMESE_STANDARD } from "../shared/education";
 import { hasVisibleCorruption, polishMedicalTypography } from "../shared/medical-typography";
 import { classifyStudyDomain } from "../shared/study-rules";
@@ -117,14 +118,25 @@ export function normalizeSummaryWork(raw: string, source: string, understanding:
 }
 
 export function summaryReviewInput(source: string, understanding: SemanticUnderstanding, existing: SummaryStudyBlock[],
-  added: SummaryStudyBlock[], window?: SourceWindow, priorTargets?: SummaryClaimTarget[]) {
+  added: SummaryStudyBlock[], window?: SourceWindow, priorTargets?: SummaryClaimTarget[], inventory = false) {
   const context = summaryContext(source, understanding, window);
   const blocks = [...existing, ...added].map((block, index) => ({ id: `b${index + 1}`, block, prior: index < existing.length,
     sources: block.sources.map(({ spanId, blockId }) => spanId || blockId).filter((id) => context.byId.has(id)) }));
-  const targets = priorTargets?.length ? priorTargets : [...new Map(context.targets.map(({ target, ids }) => {
+  const targets = priorTargets?.length ? [...priorTargets] : [...new Map(context.targets.map(({ target, ids }) => {
     const id = target.id || semanticTargetId(target);
     return [id, { id, sources: ids, relation: [target.concept, target.relation, target.condition].filter(Boolean).join(" · ") }];
   })).values()];
+  // A writer cannot attest to a mechanism it missed. Supply independent reading targets to the existing reviewer.
+  if (inventory && !priorTargets?.length) {
+    const represented = new Set(targets.flatMap(t => t.sources));
+    const candidates = context.visible.filter(({ id, block, text }) => !represented.has(id) &&
+      block.page >= understanding.startPage && block.page <= understanding.endPage && text.length <= 650 &&
+      ["prose", "table_text", "list"].includes(block.kind)).map(entry => ({ ...entry, ...academicRelation(entry.text) }))
+      .filter(entry => entry.priority >= 3).sort((a, b) => b.priority - a.priority);
+    for (const { id, text } of candidates.slice(0, 3)) {
+      targets.push({ id: "reading-" + id, sources: [id], relation: text });
+    }
+  }
   const cited = new Set([...blocks, ...targets].flatMap(({ sources }) => sources));
   const evidence = context.visible.filter(({ id }) => cited.has(id)).map(({ id, text }) => ({ id, text }));
   return { blocks, targets, evidence };

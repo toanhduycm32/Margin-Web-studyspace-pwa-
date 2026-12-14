@@ -31,6 +31,8 @@ type Options = {
   revision: number;
   executionPlan: NemotronLearningPlan;
   verifySummary?: boolean;
+  composedContext?: string;
+  inventory?: boolean;
   priorSummaryTargets?: SummaryClaimTarget[];
 };
 
@@ -179,7 +181,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     VIETNAMESE_STANDARD,
     domainContext(classifyStudyDomain(domainText)),
     relevantKnowledgeRules(domainText),
-    professional?.prompt,
+    options.composedContext ?? professional?.prompt,
     "Đọc phần bài " + JSON.stringify(section.title) + " từ trang " + startPage + " đến " + endPage + ".",
     compact
       ? 'Chọn trong lúc đọc một số quan hệ quan trọng có chủ thể và điều kiện. Trong JSON, viết học liệu (questions hoặc blocks) trước rồi ghi targets ngắn theo mẫu {"targets":[{"k":"mệnh đề","e":"một mã chính từ nguồn","s":["một mã hỗ trợ nếu cần"]}],"limitations":[]}. Gợi ý khoảng ' +
@@ -238,7 +240,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     const understanding: SemanticUnderstanding = parsed.understanding ?? { schema: 1, format: SOURCE_SPAN_FORMAT,
       sectionTitle: section.title, startPage, endPage, targets: [], limitations: [] };
     const priorBlocks = existing.filter((item): item is SummaryStudyBlock => "sources" in item);
-    const reviewInput = summaryReviewInput(source, understanding, priorBlocks, parsed.blocks, window, priorSummaryTargets);
+    const reviewInput = summaryReviewInput(source, understanding, priorBlocks, parsed.blocks, window, priorSummaryTargets, options.inventory);
     const review = await reviewGroundedSummary(reviewInput, reserve, signal, onModelUsed);
     return { ...parsed, ...review, summaryTargets: reviewInput.targets, omitted: parsed.omitted + review.omitted,
       recovered: parsed.recovered || parsed.omitted > 0 || review.recovered, reviewWithheld: 0, reviewRebound: 0 };

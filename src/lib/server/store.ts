@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AppDataMeta } from "./google";
-import { createAppData, deleteAppData, driveFile, findAppData, listAppData, readAppData, updateAppData } from "./google";
+import { createAppData, deleteAppData, driveFile, findAppData, generateAppDataIds, listAppData, readAppData, updateAppData } from "./google";
+import { publishImmutableAppData, reserveGeneration } from "./immutable-appdata";
 import { AppError } from "./errors";
 import type { ArtifactRecord, AttemptRecord, DocumentRecord, DriveFile, GenerationOperation, LibraryItem, RecoverableGeneration, SignedMap } from "@/lib/shared/types";
 import { QUIZ_PLAN_REVISION } from "@/lib/shared/limits";
@@ -37,6 +38,7 @@ export async function getDocumentRecord(accessToken: string, sourceId: string): 
 
 export async function checkedPdf(accessToken: string, sourceId: string): Promise<DriveFile> {
   const file = await driveFile(accessToken, sourceId);
+  if (file.trashed || file.id !== sourceId) throw new AppError(404, "Không còn tìm thấy tài liệu trong Google Drive.");
   const size = Number(file.size);
   if (file.mimeType !== PDF_MIME || file.capabilities?.canDownload === false) {
     throw new AppError(415, "Only downloadable PDF files can be opened.");
@@ -61,8 +63,9 @@ export async function importPdf(accessToken: string, sourceId: string) {
   const now = new Date().toISOString();
   const record: DocumentRecord = { schema: 1, sourceId, name: file.name.slice(0, 200), importedAt: now,
     importedMd5: file.md5Checksum!, progress: { page: 1, offset: 0, updatedAt: now } };
+  const [publicationRoot] = await generateAppDataIds(accessToken, 1);
   const meta = await createAppData(accessToken, documentName(sourceId), record,
-    { kind: "document", documentId: sourceId, importedAt: now }, record.name);
+    { kind: "document", documentId: sourceId, importedAt: now, publicationRoot }, record.name);
   return { item: documentItem(meta), record, file, alreadyImported: false };
 }
 
@@ -101,6 +104,9 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
   if (operationId) {
     const existing = await findAppData(accessToken, name);
     if (existing) {
+      if (existing.name !== name || existing.appProperties?.kind !== "artifact" ||
+          existing.appProperties.documentId !== artifact.documentId || existing.appProperties.artifactId !== id)
+        throw new AppError(409, "Mã lưu trữ không khớp học liệu.");
       const saved = await readAppData<ArtifactRecord>(accessToken, existing.id);
       const { id: savedId, createdAt: _createdAt, ...savedContent } = saved;
       // Earlier releases could publish a partial under the unqualified operation ID.
@@ -120,15 +126,13 @@ export async function saveArtifact(accessToken: string, artifact: Omit<ArtifactR
   }
   const full: ArtifactRecord = { ...artifact, id, createdAt: new Date().toISOString() };
   if (full.completion !== "partial") await assertGenerationIsCurrent(accessToken, full);
-  const written = await createAppData(accessToken, name, full,
+  return publishImmutableAppData<ArtifactRecord>(accessToken, name, full,
     { kind: "artifact", documentId: full.documentId, artifactId: full.id, artifactKind: full.kind,
       sourceMd5: full.sourceMd5, completion: full.completion || "complete",
       ...(full.resumable === undefined ? {} : { resumable: String(full.resumable) }),
-      ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) }, `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`);
-  const confirmed = await readAppData<ArtifactRecord>(accessToken, written.id);
-  if (!isDeepStrictEqual(confirmed, JSON.parse(JSON.stringify(full))))
-    throw new AppError(502, "Chưa xác nhận được toàn bộ học liệu đã lưu. Hãy thử xác nhận lại cùng lượt tạo.");
-  return confirmed;
+      ...(full.generation ? { generationStart: full.generation.startedAt, operationId: full.generation.operationId } : {}) },
+    `${full.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm"} · ${full.createdAt}`,
+    (stored, proposed) => !!stored?.createdAt && isDeepStrictEqual(stored, { ...proposed, createdAt: stored.createdAt }));
 }
 
 async function artifactFiles(accessToken: string, documentId: string) {
@@ -253,16 +257,19 @@ export async function beginGeneration(subject: string, accessToken: string,
   understandingFormat?: GenerationOperation["understandingFormat"],
   executionPlan?: GenerationOperation["executionPlan"],
   quizProfile?: GenerationOperation["quizProfile"],
-  options: Pick<GenerationOperation, "quizBudget" | "summaryVerification"> = {}): Promise<GenerationOperation> {
+  options: Pick<GenerationOperation, "quizBudget" | "summaryVerification" | "sourceFormat" | "knowledge"> = {}): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF đã thay đổi. Mở lại tài liệu trước khi tạo học liệu.");
-  let meta = await findAppData(accessToken, `generation-${input.id}.json`);
+  const name = `generation-${input.id}.json`;
+  let meta = await findAppData(accessToken, name, { unique: true });
   if (!meta) {
     if (requireExisting) throw new AppError(409, "Phiên này không còn bước xử lý để tiếp tục. Các học liệu đã lưu vẫn mở được.", "GENERATION_EXPIRED");
     const { id, documentId, sourceMd5, kind } = input;
     const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject,
+      ...(options.sourceFormat ? { sourceFormat: options.sourceFormat } : {}),
+      ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(understandingFormat ? { understandingFormat } : {}),
       ...(executionPlan ? { executionPlan } : {}),
       ...(quizProfile && kind === "quiz" ? { quizProfile } : {}),
@@ -270,18 +277,40 @@ export async function beginGeneration(subject: string, accessToken: string,
       ...(options.summaryVerification && kind === "summary" ? { summaryVerification: options.summaryVerification } : {}),
       ...(understandingFormat && !executionPlan && kind === "quiz" ? { quizPlan: QUIZ_PLAN_REVISION } : {}),
       startedAt: new Date().toISOString() };
-    meta = await createAppData(accessToken, `generation-${input.id}.json`, record,
-      { kind: "generation", documentId: input.documentId, sourceMd5: input.sourceMd5, operationId: input.id });
+    const { headId, publicationRoot } = await reserveGeneration(accessToken, record);
+    const properties = { kind: "generation", documentId, sourceMd5, operationId: id, publicationRoot };
+    try {
+      const created = await createAppData(accessToken, name, record, properties, "", headId);
+      if (created.id !== headId) throw new AppError(409, "Mã phiên Drive không khớp.");
+    } catch (error) {
+      // A competing worker or a lost response may have committed this exact ID.
+      if (error instanceof AppError && error.code !== "DRIVE_ID_CONFLICT" && error.status < 500) throw error;
+    }
+    meta = await findAppData(accessToken, name, { unique: true });
+    if (!meta) throw new AppError(503, "Chưa xác nhận được phiên trên Drive. Hãy thử lại cùng lượt tạo.");
+    if (meta.id !== headId || meta.appProperties?.publicationRoot !== publicationRoot)
+      throw new AppError(409, "Mã phiên Drive không khớp.");
+    const confirmed = await readGeneration(subject, accessToken, input, meta);
+    if (!isDeepStrictEqual(confirmed, JSON.parse(JSON.stringify({ ...record, startedAt: confirmed.startedAt }))))
+      throw new AppError(409, "Nội dung phiên lưu trên Drive không khớp với yêu cầu.");
+    return confirmed;
   }
-  return generationOperation(subject, accessToken, input, meta);
+  return readGeneration(subject, accessToken, input, meta);
 }
 
 export async function generationOperation(subject: string, accessToken: string,
-  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, known?: AppDataMeta): Promise<GenerationOperation> {
-  const meta = known || await findAppData(accessToken, `generation-${input.id}.json`);
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">): Promise<GenerationOperation> {
+  const meta = await findAppData(accessToken, `generation-${input.id}.json`, { unique: true });
+  return readGeneration(subject, accessToken, input, meta);
+}
+
+async function readGeneration(subject: string, accessToken: string,
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5" | "kind">, meta: AppDataMeta | null) {
   if (!meta || meta.appProperties?.kind !== "generation") throw new AppError(409, "Phiên tạo học liệu chưa được khởi tạo. Tải lại trang và thử lại.");
   const operation = await readAppData<GenerationOperation>(accessToken, meta.id);
-  if (operation.subject !== subject || operation.id !== input.id || operation.documentId !== input.documentId ||
+  if (meta.name !== `generation-${input.id}.json` || meta.appProperties.operationId !== input.id ||
+      meta.appProperties.documentId !== input.documentId || meta.appProperties.sourceMd5 !== input.sourceMd5 ||
+      operation?.schema !== 1 || operation.subject !== subject || operation.id !== input.id || operation.documentId !== input.documentId ||
       operation.sourceMd5 !== input.sourceMd5 || operation.kind !== input.kind || !meta.createdTime) {
     throw new AppError(409, "Phiên tạo học liệu không khớp tài khoản hoặc tài liệu.");
   }

@@ -1,4 +1,5 @@
 import { indexDocumentSource } from "../shared/document-source";
+import { academicRelation } from "../shared/academic-relations";
 import { clinicalSignalCount } from "../shared/education";
 import { MAX_QUIZ_EDUCATIONAL_SIGNALS, quizBudgetSourceIdentity, type QuizBudgetInput } from "../shared/quiz-budget";
 import type { DocumentSection, QuizStudyGuide } from "../shared/types";
@@ -37,16 +38,24 @@ function signalFingerprint(text: string) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
-function rangeSignals(source: string) {
+function rangeSignals(source: string, objectives: string[] = []) {
+  const decisions = new Set<string>();
+  const goals = objectives.map(s => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []));
   const headings = new Set<string>();
   const relationships = new Set<string>();
   const facts = new Set<string>();
   const prose = new Set<string>();
   const sentenceSignal = (raw: string) => {
-    const words = raw.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const words: string[] = raw.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
     if (words.length < 7 || new Set(words).size < 6) return;
     const text = words.slice(0, 100).join(" ");
-    if (relation.test(text)) relationships.add(`r:${signalFingerprint(text)}`);
+    const { facets, axis } = academicRelation(raw);
+    const goal = goals.some(g => g.size >= 2 && [...g].filter(t => words.includes(t)).length >= Math.max(2, Math.ceil(g.size / 2)));
+    const purpose = goal ? "objective" : axis || facets.find(f => f !== "condition") ||
+      (/(?:phân loại|phân thành|classification|classified)/iu.test(raw) ? "classification" : undefined);
+    // A numerical threshold or negation changes the decision, even with identical wording elsewhere.
+    if (purpose) decisions.add("d:" + purpose + ":" + signalFingerprint(raw.normalize("NFC").toLowerCase().replace(/\s+/gu, " ")));
+    else if (relation.test(text)) relationships.add(`r:${signalFingerprint(text)}`);
     else if (technical.test(text)) facts.add(`t:${signalFingerprint(text)}`);
     else if (words.length >= 10) prose.add(`t:${signalFingerprint(text)}`);
   };
@@ -61,10 +70,19 @@ function rangeSignals(source: string) {
     }
   }
   // Sample across the range instead of simply using its first paragraphs.
-  const values = [...headings, ...relationships, ...facts, ...[...prose].slice(0, 4)];
+  const values = [...decisions, ...headings, ...relationships, ...facts, ...[...prose].slice(0, 4)];
+  const kinds = new Set<string>();
+  const representatives = new Set([...decisions].filter(s => {
+    const kind = s.split(":")[1];
+    if (kinds.has(kind) || kinds.size >= MAX_QUIZ_EDUCATIONAL_SIGNALS) return false;
+    kinds.add(kind);
+    return true;
+  }));
+  const remaining = values.filter(v => !representatives.has(v));
+  const room = MAX_QUIZ_EDUCATIONAL_SIGNALS - representatives.size;
   const educationalSignals = values.length <= MAX_QUIZ_EDUCATIONAL_SIGNALS ? values :
-    Array.from({ length: MAX_QUIZ_EDUCATIONAL_SIGNALS }, (_, index) =>
-      values[Math.floor(index * (values.length - 1) / (MAX_QUIZ_EDUCATIONAL_SIGNALS - 1))]);
+    [...representatives, ...Array.from({ length: room }, (_, index) =>
+      remaining[Math.floor(index * (remaining.length - 1) / Math.max(1, room - 1))])];
   return { educationalSignals, clinicalSignals: educationalSignals.length ? clinicalSignalCount(source) : 0 };
 }
 
@@ -82,7 +100,8 @@ export async function createQuizBudgetInput(original: readonly TextPage[], chunk
       const sourceHash = Array.from(new Uint8Array(checksum), (byte) => byte.toString(16).padStart(2, "0")).join("");
       return { startPage: chunk.startPage, endPage: chunk.endPage, sectionIndex: sectionIndices.get(chunk.section.id) ?? -1,
         sourceHash, emptyPages: chunk.emptyPages, excluded: chunk.excluded,
-        ...(chunk.excluded ? { educationalSignals: [], clinicalSignals: 0 } : rangeSignals(chunk.text)) };
+        ...(chunk.parts ? { parts: chunk.parts } : {}),
+        ...(chunk.excluded ? { educationalSignals: [], clinicalSignals: 0 } : rangeSignals(chunk.text, guide?.objectives ?? chunk.section.objectives)) };
     })));
   }
   return { pageCount: original.length, book: containsBook(original, sections, ranges), sections, ranges };

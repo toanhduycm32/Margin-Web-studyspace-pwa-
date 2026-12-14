@@ -7,7 +7,9 @@ Margin supports **multiple explicitly authorized Google accounts** at the same U
 ## What is implemented
 
 - Google OAuth with a verified-email allowlist, independent encrypted HTTP-only sessions, and token refresh.
-- Google Picker for selecting an existing PDF or uploading a new one to Drive.
+- Google Picker for selecting an existing PDF or uploading a new one to Drive. A separate permission step keeps private app data access out of Picker. Use the same Google account, then reload any older open tabs.
+- In the Reader, **Lưu ghi chú vào Drive và tải Markdown** stores selected chapter relationships privately and downloads a Markdown copy. The copy can include related material from the same private library. Check it against the pages before sharing. Export uses no inference.
+- The established V6 path can exceed the target bank size. New bounded Quiz, independent Summary verification and optional chapter context remain off by default. See [runtime boundaries](ARCHITECTURE.md#knowledge-and-context-lifecycle) and [qualification evidence](AI_QUALITY_DECISIONS.md#offline-consolidation--14-december-2026) before enabling any candidate.
 - PDF library, in-app continuous scrolling, lazy page rendering, and saved reading position.
 - Vietnamese whole-PDF learning with lesson summaries, source-grounded questions, shuffled options, exact-set scoring and saved attempts.
 - Drive `appDataFolder` storage for library references, intermediate results, artifacts, attempts, and reading progress.

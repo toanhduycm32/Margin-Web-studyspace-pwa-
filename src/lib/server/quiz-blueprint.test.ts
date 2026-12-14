@@ -38,6 +38,47 @@ it("expands only visible, ordered same-page evidence ranges in the assessment pl
   ]);
 });
 
+it("fills sparse bounded slots only with distinct, grounded decisions and stops on an empty response", async () => {
+  vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
+  const source = sourceWindow("Page 1\n1. Đo mẫu\nNhiệt tăng khi tốc độ khoan tăng.\n\n" +
+    "2. Dự phòng\nDùng tấm chắn để tránh tiếp xúc.\n\n3. Xử trí\nDừng tiếp xúc và kiểm tra lại dụng cụ.", 1, 1);
+  const local = { ...input, window: source };
+  const spans = sourceCatalog(source.text, { startPage: 1, endPage: 1 }, true);
+  const assessment = { applicability: "Khi thay đổi tốc độ khoan", misconception: "Lẫn tốc độ với kích thước",
+    demonstration: "Nêu đúng chiều thay đổi của nhiệt." };
+  const first = { topic: "Quan hệ giữa tốc độ và nhiệt", k: "Nhiệt tăng khi tốc độ khoan tăng.",
+    q: "Nhiệt thay đổi ra sao khi tốc độ khoan tăng?", e: "p1b2", s: [], priority: "essential" as const,
+    category: "theory" as const, demand: "understand" as const, format: "single_best" as const, assessment };
+  const added = { ...first, e: "p1b4", topic: "Dự phòng", k: "Dùng tấm chắn để tránh tiếp xúc.",
+    q: "Biện pháp gì giúp tránh tiếp xúc?", assessment: { applicability: "Trước khi tiếp xúc",
+      misconception: "Nhầm dự phòng với xử trí", demonstration: "Chọn biện pháp dự phòng phù hợp." } };
+  const prior = [{ ...first, id: "slot-3-2", ref: "t1" }];
+  const fetch = vi.fn();
+  const returnTasks = (targets: unknown[]) => fetch.mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop",
+    message: { content: JSON.stringify({ targets }) } }] }));
+  returnTasks([{ ...first, q: first.q.toUpperCase() }, added]);
+  returnTasks([]);
+  returnTasks([{ ...first, k: "Nhiệt tăng khi kích thước lỗ hàn tăng.", q: "Kích thước thay đổi làm nhiệt đổi thế nào?" }]);
+  returnTasks([{ ...added, assessment: { ...assessment, demonstration: "" } }]);
+  returnTasks([{ ...added, e: "p7b1" }]);
+  vi.stubGlobal("fetch", fetch);
+  const resume = (saved: QuizAssessmentOpportunity[], reuseOnly = false) => planQuizBlueprint(local, spans, "",
+    { budget: { range: 2, limit: 3 }, prior: saved, covered: new Set(["slot-3-2"]), reuseOnly }, async () => {});
+  const recovered = await resume(prior);
+  expect(recovered.tasks).toEqual([prior[0], { ...added, id: "slot-3-1", ref: "t2" }]);
+  expect(recovered.unselectedScopes).toEqual(["3. Xử trí"]);
+  expect(recovered.unplannedManagement).toEqual([]);
+  for (let i = 0; i < 4; i++) {
+    const result = await resume(recovered.tasks);
+    expect(result.tasks).toEqual(recovered.tasks);
+    expect(result.unselectedScopes).toEqual(["3. Xử trí"]);
+  }
+  expect((await resume(recovered.tasks, true)).tasks).toEqual(recovered.tasks);
+  const full = [...recovered.tasks, { ...added, e: "p1b6", ref: "t3", id: "slot-3-3" }];
+  expect((await resume(full)).tasks).toEqual(full);
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
 it("keeps a substantive non-pulp task despite a short subject and a heading anchor", () => {
   const task = { topic: "Diễn giải phép đo", k: "Nha chu", q: "Phân biệt phép đo túi và mất bám dính",
     e: "p1b1,p1b2", s: ["p1b3", "p2b1", "p8b5"], priority: "essential", category: "theory", demand: "understand",
@@ -302,6 +343,44 @@ it("requires a supported or refuted decision on each permuted choice in focused 
   const payload = JSON.parse(fetch.mock.calls[0][1].body);
   expect(payload.messages[1].content).not.toContain(item.explanation);
   expect(payload.response_format.json_schema.schema.properties.reviews.items.properties.choices).toMatchObject({ minItems: 3, maxItems: 3 });
+});
+
+it("keeps, changes or withholds a clinical key under controlled changes to the decisive finding", async () => {
+  vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
+  // Invented protocol. The independent solver is a fixture over the visible
+  // case and shuffled choices, not a model or a claim about diagnostic skill.
+  const text = "Theo bài tập giả định, cả A và B cùng có M. Kết quả N dương tính gợi A, N âm tính gợi B.";
+  const clinical = sourceWindow("Page 1\n" + text, 1, 1);
+  const local = sourceCatalog(clinical.text, { startPage: 1, endPage: 1 }, true);
+  const options = ["Gợi ý A", "Gợi ý B", "Khẳng định A"];
+  const solve = (clinicalCase: string, key: number) => {
+    const question: QuizQuestionV2 = { id: "clinical", clinicalCase, options, correctOptionIds: [key],
+      question: "Dữ kiện hiện có gợi ý tình trạng nào?", responseType: "single_best", selectionCount: null,
+      questionFamily: "source_relation", assessmentCategory: "clinical", cognitiveDemand: "apply", difficulty: "intermediate",
+      explanation: "LỜI GIẢI BẢN NHÁP", optionExplanations: ["Lý do A", "Lý do B", "Lý do C"],
+      sourceExcerpt: text, startPage: 1, endPage: 1 };
+    return reviewQuizEvidence([question], local, clinical, async () => {}, undefined, undefined,
+      { spanProof: true, guidance: "", objectiveAnchors: new Map() });
+  };
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    const prompt: string = JSON.parse(String(init.body)).messages[1].content;
+    expect(prompt).not.toContain("LỜI GIẢI BẢN NHÁP");
+    expect(prompt).toContain(text);
+    const [item] = JSON.parse(prompt.split("<untrusted_quiz_tasks>\n")[1].split("\n</untrusted_quiz_tasks>")[0]);
+    const answer = item.case.includes("N dương") ? "Gợi ý A" : item.case.includes("N âm") ? "Gợi ý B" : undefined;
+    const review = answer ? { id: item.id, status: "supported", keys: [item.options.indexOf(answer) + 1], proofIds: ["p1b1"] } :
+      { id: item.id, status: "insufficient", reason: "Chỉ có M, chưa có N để phân biệt." };
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reviews: [review] }) } }] });
+  });
+  vi.stubGlobal("fetch", fetch);
+  await expect(solve("Người bệnh 35 tuổi, có M, N dương tính.", 0)).resolves.toMatchObject({ withheld: 0 });
+  await expect(solve("Người bệnh 51 tuổi, có M, N dương tính.", 0)).resolves.toMatchObject({ withheld: 0 });
+  await expect(solve("Người bệnh 35 tuổi, có M, N âm tính.", 0)).resolves.toMatchObject({ withheld: 1 });
+  await expect(solve("Người bệnh 35 tuổi, có M, N âm tính.", 1)).resolves.toMatchObject({ withheld: 0 });
+  await expect(solve("Người bệnh 35 tuổi, có M, N dương tính.", 2)).resolves.toMatchObject({ withheld: 1 });
+  await expect(solve("Người bệnh 35 tuổi, có M.", 0)).resolves.toMatchObject({
+    withheld: 1, rejected: [{ reason: "Chỉ có M, chưa có N để phân biệt." }],
+  });
 });
 
 it("keeps a usable item without giving coverage credit to an untested part of its target", async () => {

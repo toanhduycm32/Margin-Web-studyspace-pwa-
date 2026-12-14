@@ -5,6 +5,9 @@ import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
 import { ADAPTIVE_QUIZ_PROFILE, BOUNDED_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
 import { sourceLearningDemands } from "../shared/education";
 import type { GenerationOperation } from "../shared/types";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { boundedReadablePages, documentSections, sectionLearningText, studyMaterials } from "./structure";
+import { packAssessmentWindows } from "./assessment-batches";
 
 export type LearningSource = {
   section: DocumentSection;
@@ -14,11 +17,32 @@ export type LearningSource = {
   emptyPages: number[];
   excluded: boolean;
   groupIndex: number | null;
+  parts?: number[];
 };
 const SOURCE_BUDGET = 14_000;
 const CONTINUATION_BUDGET = 18_000;
 const COMPLEX_SOURCE_BUDGET = 12_000;
 const COMPLEX_CONTINUATION_BUDGET = 14_000;
+
+// Both preflight and resume must derive the same windows and hashes. A stored
+// operation without a format marker predates table and role recovery.
+export async function prepareStudySource(pdf: PDFDocumentProxy, extracted: TextPage[], options:
+  Pick<GenerationOperation, "kind" | "executionPlan" | "quizProfile" | "quizBudget" | "sourceFormat">) {
+  const { kind, executionPlan, quizProfile, quizBudget } = options;
+  const current = options.sourceFormat === "layout-v2";
+  const coverage = kind === "quiz" && executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;
+  const bounded = coverage && quizProfile === BOUNDED_QUIZ_PROFILE;
+  const raw = current ? extracted : extracted.map(({ page, text, legacyText }) => ({ page, text: legacyText ?? text }));
+  const pages = current || quizBudget ? boundedReadablePages(raw, !current) : raw;
+  const sections = quizBudget?.sections ?? await documentSections(pdf, pages, current);
+  const materials = current || coverage
+    ? studyMaterials(pages, sections, kind, current || bounded || quizProfile === ADAPTIVE_QUIZ_PROFILE)
+    : undefined;
+  const teaching = materials?.pages ?? sectionLearningText(pages, sections);
+  const plan = learningSource(pages, teaching, sections, executionPlan, kind, quizProfile);
+  const semanticPlan = current && bounded ? packAssessmentWindows(plan) : plan;
+  return { pages, sections, materials, semanticPlan };
+}
 
 // This layer groups original pages directly by lesson and source capacity.
 // Both actions preserve lesson order. Dense professional work can use

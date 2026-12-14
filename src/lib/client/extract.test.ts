@@ -48,6 +48,30 @@ describe("whole-PDF extraction partition", () => {
     expect(extractPageText(items as Parameters<typeof extractPageText>[0], [0, 0, 620, 800]))
       .toBe("Đầu bài\nNội dung tiếp theo");
   });
+  it("separates a quantitative table from aligned columns of prose below it", () => {
+    const line = (str: string, x: number, y: number) =>
+      ({ str, width: 192, transform: [12, 0, 0, 12, x, y], hasEOL: true });
+    const items = [
+      ...[700, 680, 660].flatMap((y, i) => [line(`Reservoir sample ${i}`, 50, y), line(`Mass in grams: ${i + 2}.0`, 340, y)]),
+      ...[620, 600, 580, 560].flatMap((y, i) => [
+        line(`Left discussion ${i} continues.`, 50, y), line(`Right discussion ${i} continues.`, 340, y),
+      ]),
+    ];
+    const text = extractPageText(items as Parameters<typeof extractPageText>[0], [0, 0, 620, 800]);
+    expect(text).toContain("Reservoir sample 1 │ Mass in grams: 3.0");
+    expect(text.indexOf("Left discussion 3")).toBeLessThan(text.indexOf("Right discussion 0"));
+  });
+  it("does not infer measurements from ordered list numbers", () => {
+    const line = (str: string, x: number, y: number) =>
+      ({ str, width: 192, transform: [12, 0, 0, 12, x, y], hasEOL: true });
+    const items = [700, 680, 660, 640].flatMap((y, i) => [
+      line(`${i + 1}. Outline of the first lesson`, 50, y),
+      line(`${i + 5}. Outline of the next lesson`, 340, y),
+    ]);
+    const text = extractPageText(items as Parameters<typeof extractPageText>[0], [0, 0, 620, 800]);
+    expect(text).not.toContain(" │ ");
+    expect(text.indexOf("4. Outline")).toBeLessThan(text.indexOf("5. Outline"));
+  });
   it("restores a displaced objective heading before its list", () => {
     const text = extractPageText([
       { str: "Sau khi học xong sinh viên có khả năng:", hasEOL: true },

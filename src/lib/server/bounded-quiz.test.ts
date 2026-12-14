@@ -31,6 +31,11 @@ it("binds a predictable operation to exact source, placement and budget", () => 
     { ...source.ranges[0], sourceHash: "1".repeat(64) }, source.ranges[1],
   ] }).id).not.toBe(sealed.id);
   expect(boundedRangeLimit(sealed.quizBudget, request)).toBe(1);
+  const reordered = { source: section.source, title: section.title, id: section.id, endPage: 2, startPage: 1 };
+  expect(boundedRangeLimit(sealed.quizBudget, { ...request, section: reordered })).toBe(1);
+  expect(() => checkBoundedMap(sealed.quizBudget, { ...map, section: reordered })).not.toThrow();
+  expect(() => boundedRangeLimit(sealed.quizBudget, { ...request, section: { ...reordered, title: "Different" } })).toThrow();
+  expect(() => checkBoundedMap(sealed.quizBudget, { ...map, section: { ...reordered, title: "Different" } })).toThrow();
   expect(() => boundedRangeLimit(sealed.quizBudget, { ...request, text: first + " Extra." })).toThrow();
   expect(() => boundedRangeLimit(sealed.quizBudget, { ...request,
     boundaryContext: { after: { page: 2, text: "Different supporting content." } } })).toThrow();

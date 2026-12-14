@@ -36,7 +36,13 @@ export default function Home() {
         if (cancelled) return;
         setEmail(me.email); setAuth("signed-in");
         const library = await api<{ documents: LibraryItem[]; nextPageToken: string | null }>("/api/library");
-        if (!cancelled) { setDocuments(library.documents); setNextPageToken(library.nextPageToken); }
+        if (!cancelled) {
+          setDocuments(library.documents); setNextPageToken(library.nextPageToken);
+          if (new URLSearchParams(window.location.search).get("auth") === "picker") {
+            window.history.replaceState({}, "", window.location.pathname);
+            await pickPdf(true);
+          }
+        }
       } catch (caught) {
         if (!cancelled) {
           if (caught instanceof ApiError && caught.status === 401) setAuth("signed-out");
@@ -46,9 +52,10 @@ export default function Home() {
     }
     void load();
     const outcome = new URLSearchParams(window.location.search).get("auth");
-    if (outcome) {
+    if (outcome && outcome !== "picker") {
       setNotice(outcome === "connected" ? "Đã kết nối Google Drive của bạn." : outcome === "not-authorized" ?
         "Tài khoản này chưa được cấp quyền dùng Margin. Hãy liên hệ người quản lý ứng dụng." :
+        outcome === "picker-failed" ? "Chưa mở được trình chọn PDF. Hãy thử lại với tài khoản đang đăng nhập trong Margin." :
         "Chưa kết nối được Google. Kiểm tra tài khoản và thử lại.");
       window.history.replaceState({}, "", window.location.pathname);
     }
@@ -84,11 +91,13 @@ export default function Home() {
     finally { setBusy(""); }
   }
 
-  async function pickPdf() {
+  async function pickPdf(resume = false) {
     setBusy("picker"); setError("");
     try {
-      const { accessToken } = await api<{ accessToken: string }>("/api/google/picker-token");
-      await openPdfPicker(accessToken, (ids) => { void importPicked(ids); });
+      const grant = await api<{ url: string } | { accessToken: string }>(
+        resume ? "/api/google/picker-token?resume=1" : "/api/google/picker-token", { method: "POST" });
+      if ("url" in grant) { window.location.assign(grant.url); return; }
+      await openPdfPicker(grant.accessToken, (ids) => { void importPicked(ids); });
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not open Google Picker."); }
     finally { setBusy(""); }
   }

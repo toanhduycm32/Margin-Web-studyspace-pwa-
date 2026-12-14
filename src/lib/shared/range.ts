@@ -1,5 +1,12 @@
 export type RangePlan = { range: string } | { error: string; status: number };
 
+// Drive versions are decimal int64 strings. Coercing to Number can make
+// adjacent revisions indistinguishable. This is Margin's own strong validator.
+export function pdfRevisionTag(version?: string, md5?: string): string | undefined {
+  if (!version || !/^\d{1,20}$/.test(version) || !md5 || !/^[a-f0-9]{32}$/iu.test(md5)) return;
+  return `"${version}-${md5.toLowerCase()}"`;
+}
+
 export function planPdfRange(requested: string | null, size: number): RangePlan {
   if (!Number.isSafeInteger(size) || size < 1) return { error: "PDF size is unavailable.", status: 409 };
   if (!requested) return { error: "A byte range is required to read this PDF.", status: 416 };

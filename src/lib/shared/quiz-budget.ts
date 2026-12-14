@@ -11,6 +11,7 @@ export type QuizBudgetInput = {
     endPage: number;
     sectionIndex: number;
     sourceHash: string;
+    parts?: number[];
     emptyPages: number[];
     excluded: boolean;
     educationalSignals: string[];
@@ -99,8 +100,12 @@ function canonicalInput(input: QuizBudgetInput): QuizBudgetInput {
     const emptyPages = [...new Set<number>(range.emptyPages)].sort((a, b) => a - b);
     if (next < section.startPage || range.endPage > section.endPage ||
         (!range.excluded && (section.role === "front_matter" || emptyPages.length === range.endPage - next + 1))) invalidBudget();
+    if (range.parts !== undefined && (!Array.isArray(range.parts) || range.parts.length !== 2 ||
+        !Number.isInteger(range.parts[0]) || range.parts[0] < next || range.parts[0] >= range.endPage ||
+        range.parts[1] !== range.endPage || range.excluded || emptyPages.length)) invalidBudget();
     ranges.push({ startPage: next, endPage: range.endPage, sectionIndex: range.sectionIndex,
       sourceHash: range.sourceHash, emptyPages, excluded: range.excluded,
+      ...(range.parts ? { parts: [...range.parts] } : {}),
       educationalSignals: [...new Set<string>(range.educationalSignals.map((signal) =>
         signal.normalize("NFC").replace(/\s+/gu, " ").trim().toLowerCase()))].sort(),
       clinicalSignals: range.clinicalSignals });
@@ -121,11 +126,16 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
   const demand = source.ranges.map((range) => {
     const signals = range.educationalSignals.filter((signal) => !seen.has(signal));
     for (const signal of signals) seen.add(signal);
+    // Distinguish the value of a decision from the number of independently testable decisions.
     const weight = signals.reduce((sum, signal) => sum + (signal.startsWith("t:") ? 0.6 : 1), 0);
+    const importance = signals.reduce((best, s) => Math.max(best,
+      /^d:(?:mechanism|objective|exception|contrast|classification|pulp-pattern|drill-rate|periodontal|kinetics):/u.test(s)
+        ? 8 : s.startsWith("d:") ? 2 : 0), 0);
     const clinical = signals.length ? Math.min(3, range.clinicalSignals) : 0;
     const capacity = Math.min(MAX_SLOTS_PER_RANGE, Math.ceil(weight / 2 + clinical / 3));
-    const priority = weight + clinical;
-    return { capacity, priority, sectionIndex: range.sectionIndex };
+    const priority = weight + clinical + importance;
+    const skills = new Set(signals.filter(s => s.startsWith("d:")).map(s => s.split(":")[1]));
+    return { capacity, priority, skills, sectionIndex: range.sectionIndex };
   });
   for (const [index, range] of demand.entries()) {
     const best = sectionOwners.get(range.sectionIndex);
@@ -139,20 +149,31 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
     sectionSlots[demand[owner].sectionIndex]++;
     total++;
   }
-  // At global capacity, a dense range still competes with unrepresented ideas
-  // in other sections. Early positions and long repeated passages get no bonus.
+  // A separate range incurs planning and review even for a single slot. When oversubscribed,
+  // open a new batch for uncovered decisions or if existing high-value material runs out.
+  // The caps are never raised to fill the book. Saved operations use their original limits.
+  const consolidate = source.book && demand.some(r => r.skills.size) &&
+    demand.reduce((sum, r) => sum + r.capacity, 0) > maximum;
+  const represented = source.sections.map(() => new Set<string>());
+  for (const [i, n] of limits.entries()) {
+    if (n) for (const skill of demand[i].skills) represented[demand[i].sectionIndex].add(skill);
+  }
   while (total < maximum) {
     let best = -1;
     let bestScore = Number.NEGATIVE_INFINITY;
     for (const [index, range] of demand.entries()) {
       if (limits[index] >= range.capacity) continue;
-      const score = range.priority / ((limits[index] + 1) * Math.sqrt(sectionSlots[range.sectionIndex] + 1));
+      const novelty = consolidate && [...range.skills].some(skill => !represented[range.sectionIndex].has(skill));
+      const startup = !consolidate || limits[index] ? 1 : novelty ? 2 : 7;
+      const breadth = Math.sqrt(sectionSlots[range.sectionIndex] + 1);
+      const score = range.priority / ((limits[index] + 1) * breadth * startup);
       if (score <= bestScore) continue;
       best = index;
       bestScore = score;
     }
     if (best === -1) break;
     limits[best]++;
+    for (const skill of demand[best].skills) represented[demand[best].sectionIndex].add(skill);
     sectionSlots[demand[best].sectionIndex]++;
     total++;
   }

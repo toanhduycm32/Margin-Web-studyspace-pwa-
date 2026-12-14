@@ -1,12 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, GenerationOperation } from "../shared/types";
 import type { AppDataMeta } from "./google";
+import { AppError } from "./errors";
 
 const drive = vi.hoisted(() => ({ files: new Map<string, Array<{ meta: AppDataMeta; value: unknown }>>(),
   failCreate: false, failDelete: false, failList: false, failRead: false, sequence: 0,
   beforeCreate: undefined as ((properties: Record<string, string>) => Promise<void>) | undefined }));
 vi.mock("./google", () => ({
-  findAppData: async (token: string, name: string) => drive.files.get(token)?.find((file) => file.meta.name === name)?.meta || null,
+  findAppData: async (token: string, name: string) => {
+    if (name.startsWith("document-")) {
+      const documentId = name.slice(9, -5);
+      return { id: `document-${documentId}`, name, appProperties: { kind: "document", documentId, publicationRoot: `slot-${documentId}` } };
+    }
+    if (name.startsWith("generation-")) return { id: "legacy-head", name, appProperties: { kind: "generation" } };
+    return drive.files.get(token)?.find((file) => file.meta.name === name)?.meta || null;
+  },
+  appDataMetadata: async (token: string, id: string) => drive.files.get(token)?.find((file) => file.meta.id === id)?.meta || null,
+  generateAppDataIds: async (_token: string, count: number) => Array.from({ length: count }, () => `drive-slot-${++drive.sequence}`),
   readAppData: async (token: string, id: string) => {
     if (drive.failRead) throw new Error("Readback unavailable");
     return JSON.parse(JSON.stringify(drive.files.get(token)?.find((file) => file.meta.id === id)?.value ?? null));
@@ -18,10 +28,11 @@ vi.mock("./google", () => ({
     if (query.orderBy === "createdTime desc") files.sort((a, b) => (b.createdTime || "").localeCompare(a.createdTime || ""));
     return { files };
   },
-  createAppData: async (token: string, name: string, value: unknown, properties: Record<string, string>) => {
+  createAppData: async (token: string, name: string, value: unknown, properties: Record<string, string>, _description?: string, id?: string) => {
     if (drive.failCreate) throw new Error("Write failed before acceptance");
     await drive.beforeCreate?.(properties);
-    const meta = { id: `file00000000${++drive.sequence}`, name, createdTime: new Date().toISOString(), modifiedTime: new Date().toISOString(),
+    if (id && drive.files.get(token)?.some((file) => file.meta.id === id)) throw new AppError(409, "Conflict", "DRIVE_ID_CONFLICT");
+    const meta = { id: id ?? `file00000000${++drive.sequence}`, name, createdTime: new Date().toISOString(), modifiedTime: new Date().toISOString(),
       appProperties: { app: "margin-v1", ...properties } };
     drive.files.set(token, [...drive.files.get(token) || [], { meta, value: structuredClone(value) }]);
     return meta;
@@ -112,6 +123,27 @@ it("discovers an operation stopped between inference stages and reuses its saved
 });
 
 describe("Drive artifact replacement", () => {
+  it.each(["summary", "quiz"] as const)("converges on one physical %s after concurrent creates", async (kind) => {
+    const bothReady = Promise.withResolvers<void>();
+    let arrivals = 0;
+    drive.beforeCreate = async () => {
+      if (++arrivals === 2) bothReady.resolve();
+      await bothReady.promise;
+    };
+    const [one, two] = await Promise.all([save("A", kind, 1), save("A", kind, 1)]);
+    expect(one).toEqual(two);
+    expect(arrivals).toBe(2);
+    expect(drive.files.get("A")).toHaveLength(1);
+    expect(await getArtifact("A", one.id)).toEqual(one);
+  });
+  it("rejects different content racing for the same operation without clobbering the winner", async () => {
+    const { operationId, data } = artifact("summary", 1);
+    const results = await Promise.allSettled(["A", "B"].map((text) =>
+      saveArtifact("A", { ...data, payload: { text } }, operationId)));
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(results).toContainEqual(expect.objectContaining({ status: "rejected", reason: expect.objectContaining({ status: 409 }) }));
+    expect(drive.files.get("A")).toHaveLength(1);
+  });
   it("confirms the existing artifact after a lost readback without publishing a second copy", async () => {
     drive.failRead = true;
     await expect(save("A", "summary", 1)).rejects.toThrow("Readback unavailable");

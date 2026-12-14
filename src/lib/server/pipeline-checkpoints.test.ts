@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { processChunk, finalize, type ChunkInput } from "./pipeline";
 import { getMap, saveMap, saveArtifact, generationOperation } from "./store";
@@ -14,6 +15,9 @@ import { scoreQuiz } from "../shared/quiz";
 import { reviewQuizEvidence } from "./quiz-evidence-review";
 import { quizAssessmentSkills } from "./quiz-assessment-skills";
 import * as quizLearning from "./quiz-learning-v5";
+import { BOUNDED_QUIZ_PROFILE } from "../shared/limits";
+import { quizBudgetSourceIdentity } from "../shared/quiz-budget";
+import { createBoundedQuiz } from "./bounded-quiz";
 
 const checkpointValues = vi.hoisted(() => new Map<string, CheckpointValue>());
 const semanticRecords = vi.hoisted(() => new Map<string, { value: unknown; properties: Record<string, string> }>());
@@ -51,6 +55,121 @@ function mockDriveMaps() {
 
 const modelReply = (value: unknown, finish = "stop") =>
   Response.json({ choices: [{ finish_reason: finish, message: { content: JSON.stringify(value) } }] });
+
+it("recovers four unscheduled slots across two signed ranges without reauthoring eight accepted questions", async () => {
+  const principal = mockDriveMaps();
+  const section = { id: "section-1", title: "Đại lượng và phép đo", source: "heading" as const, startPage: 1, endPage: 2 };
+  const facts = [["Nhiệt kế", "nhiệt độ"], ["Cân", "khối lượng"], ["Đồng hồ bấm giây", "thời gian"],
+    ["Thước cặp", "chiều dài"], ["Ống đong", "thể tích"], ["Lực kế", "lực"],
+    ["Vôn kế", "hiệu điện thế"], ["Ampe kế", "cường độ dòng điện"], ["Ôm kế", "điện trở"],
+    ["Áp kế", "áp suất"], ["Ẩm kế", "độ ẩm"], ["Tần số kế", "tần số"]];
+  const ranges = [1, 2].map((page) => {
+    const tasks = facts.slice((page - 1) * 6, page * 6).map(([topic, quantity], i) => ({
+      topic, k: `${topic} dùng để đo ${quantity} trong bài thực hành.`, e: `p${page}b${i + 1}`, s: [],
+      q: `${topic} được dùng để đo đại lượng nào?`, category: "theory", demand: "remember",
+      priority: "essential", format: "single_best", assessment: { applicability: "Trong bài thực hành",
+        misconception: "Chọn sai đại lượng đo", demonstration: `Nhận diện phép đo ${quantity}.` },
+    }));
+    return { tasks, text: `Page ${page}\n` + tasks.map(({ k }) => k).join("\n\n") };
+  });
+  const seed = { id: "00000000-0000-4000-8000-000000000083", documentId: "bounded-recovery-pdf", sourceMd5: "a".repeat(32) };
+  const sealed = createBoundedQuiz(seed, { pageCount: 2, book: false, sections: [section],
+    ranges: ranges.map(({ text }, i) => ({ sectionIndex: 0, startPage: i + 1, endPage: i + 1, excluded: false,
+      sourceHash: createHash("sha256").update(quizBudgetSourceIdentity(text)).digest("hex"),
+      emptyPages: [], educationalSignals: Array.from({ length: 12 }, (_, j) => `r:fixture-${i}-${j}`), clinicalSignals: 0 })) });
+  expect(sealed.quizBudget.limits).toEqual([6, 6]);
+  vi.mocked(generationOperation).mockResolvedValue({ ...seed, ...sealed, schema: 1, subject: principal.sub,
+    kind: "quiz", startedAt: "2026-12-10T01:00:00.000Z", understandingFormat: "source-spans-v1",
+    executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN, quizProfile: BOUNDED_QUIZ_PROFILE });
+  const inputs: ChunkInput[] = ranges.map(({ text }, i) => ({ operationId: sealed.id, documentId: seed.documentId,
+    sourceMd5: seed.sourceMd5, kind: "quiz", section, startPage: i + 1, endPage: i + 1, text,
+    chunkIndex: i, chunkCount: 2, pageCount: 2, requestedCount: 0, emptyPages: [], assessmentWorkVersion: ASSESSMENT_WORK_VERSION }));
+  let index = 0, continuation = false;
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const { name, schema } = body.response_format.json_schema;
+    const prompt: string = body.messages[1].content;
+    const data = (tag: string) => JSON.parse(prompt.split(`<${tag}>\n`)[1].split(`\n</${tag}>`)[0]);
+    const tasks = ranges[index].tasks.slice(continuation ? 4 : 0, continuation ? 6 : 4);
+    if (name === "quiz_assessment_blueprint") {
+      expect(schema.properties.targets.maxItems).toBe(continuation ? 2 : 6);
+      expect(schema.properties.targets.items.required).toContain("assessment");
+      if (continuation) expect(data("untrusted_existing_tasks")).toHaveLength(4);
+      return modelReply({ targets: tasks });
+    }
+    if (name === "quiz_authored_items") {
+      const assignments = data("untrusted_quiz_blueprint");
+      expect(assignments).toMatchObject(tasks.map(({ e, assessment }) => ({ e, assessment })));
+      return modelReply({ questions: tasks.map(({ e, k, q }, i) => ({ target: assignments[i].ref,
+        question: q, case: "", format: "single_best", evidence: [e], explanation: k,
+        answers: [{ text: facts[index * 6 + (continuation ? 4 : 0) + i][1], why: k }],
+        distractors: [{ text: "Từ thông", why: "Từ thông là một đại lượng khác với phép đo này." },
+          { text: "Góc quay", why: "Góc quay thuộc phép đo khác." }] })) });
+    }
+    if (name === "quiz_evidence_verdicts") {
+      expect(prompt).not.toContain("demonstration");
+      return modelReply({ reviews: tasks.map(({ e }, i) => ({ id: i + 1, status: "supported",
+        proofIds: [e], keys: [3 - (i % 3)] })) });
+    }
+    if (name === "quiz_item_verdicts") {
+      const rows = data("untrusted_quiz_review");
+      expect(rows).toHaveLength(tasks.length);
+      return modelReply({ verdicts: tasks.map(({ e, k, assessment }, i) => {
+        expect(rows[i].claimSources).toEqual([e]);
+        expect(rows[i].task.assessment).toEqual(assessment);
+        return { id: rows[i].id, status: "accept", demand: "remember", coversTarget: true, sources: [e],
+          reason: "Phân biệt đúng đại lượng đo.", claims: rows[i].claimFields.map(({ field, distractor }:
+            { field: string; distractor?: number }) => ({ field, sourceIds: [e], quote: k,
+            status: distractor === undefined ? "supported" : "distinguishes" })) };
+      }) });
+    }
+    throw new Error(`Unexpected mock request ${name}`);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const resumeId = "00000000-0000-4000-8000-000000000084";
+  const request = async (range: number, resume: boolean) => {
+    index = range;
+    continuation = resume;
+    for (let call = 0; call < 4; call++) {
+      try {
+        const saved = await processChunk(principal, { ...inputs[index], ...(resume ? { resumeId } : {}) });
+        if ("pending" in saved) throw new Error("Unexpected pending result");
+        expect(verifyMap(saved.map, saved.signature)).toBe(true);
+        return saved;
+      } catch (error) {
+        if (!(error instanceof GenerationContinuation)) throw error;
+      }
+    }
+    throw new Error("Unexpected number of inference stages");
+  };
+  const partial = [await request(0, false), await request(1, false)];
+  for (const { map } of partial) {
+    expect(map.questions).toHaveLength(4);
+    expect(map.quizBlueprint).toHaveLength(4);
+    expect(map.retryWork).toEqual(["quiz-blueprint"]);
+  }
+  await finalize(principal, { ...inputs[0], maps: partial });
+  expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "partial", resumable: true,
+    educationalCoverage: { planned: 8, covered: 8, budget: { allocated: 12, openSlots: 4, unscheduledSlots: 4 } } });
+  // Recreate the old failure state for one range. Even though the signed map
+  // had no retryWork, the budget proves the two unplanned slots are genuine.
+  const previous = { ...partial[0].map, retryWork: [] };
+  await saveMap(principal.accessToken, vi.mocked(saveMap).mock.calls[0][1], { map: previous, signature: signMap(previous) });
+  const complete = [await request(0, true), await request(1, true)];
+  expect(fetch).toHaveBeenCalledTimes(16);
+  for (const [i, { map }] of complete.entries()) {
+    expect(map.questions?.slice(0, 4)).toEqual(partial[i].map.questions);
+    expect(map.quizBlueprint?.slice(0, 4)).toEqual(partial[i].map.quizBlueprint);
+    expect(map.retryWork).toEqual([]);
+    expect(map.segmentStatus).toBeUndefined();
+    expect(map.quizBlueprint?.map((task) => task.id)).toEqual(Array.from({ length: 6 }, (_, j) => `slot-${i + 1}-${j + 1}`));
+    expect(await request(i, true)).toEqual(complete[i]);
+  }
+  await finalize(principal, { ...inputs[0], maps: complete });
+  expect(vi.mocked(saveArtifact).mock.lastCall?.[1]).toMatchObject({ completion: "complete",
+    educationalCoverage: { planned: 12, covered: 12, budget: { allocated: 12, openSlots: 0, unscheduledSlots: 0 } } });
+  expect(fetch).toHaveBeenCalledTimes(16);
+});
 
 it.each([
   { kind: "summary", recover: false, missing: false, plan: NEMOTRON_LEARNING_PLAN, difficult: false },

@@ -12,11 +12,31 @@ vi.mock("@/lib/server/session", () => ({
 }));
 
 import { POST } from "./route";
+import { pinKnowledge } from "@/lib/server/knowledge-store";
+vi.mock("@/lib/server/knowledge-store", () => ({ pinKnowledge: vi.fn() }));
 
 const request = (body: Record<string, unknown>) => new Request("http://localhost:3000/api/ai/begin", {
   method: "POST", body: JSON.stringify({ kind: "quiz", id: "test-operation", documentId: "test-document", ...body }),
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks(); });
+
+it("pins chapter support only on a negotiated new verified Summary and preserves the pin on resume", async () => {
+  const pin = { id: "c".repeat(64), peers: ["d".repeat(64)] };
+  vi.mocked(pinKnowledge).mockResolvedValue(pin);
+  store.beginGeneration.mockImplementation(async (_sub, _token, input, _resume, _format, executionPlan, quizProfile, options) =>
+    ({ kind: input.kind, executionPlan, quizProfile, ...options }));
+  const body = { kind: "summary", intent: "fresh", sourceFormat: "layout-v2", knowledgeId: pin.id };
+  vi.stubEnv("MARGIN_VERIFY_SUMMARY", "1");
+  vi.stubEnv("MARGIN_KNOWLEDGE", "0");
+  expect((await (await POST(request(body))).json()).operation).not.toHaveProperty("knowledge");
+  vi.stubEnv("MARGIN_KNOWLEDGE", "1");
+  const { operation } = await (await POST(request(body))).json();
+  expect(operation).toMatchObject({ sourceFormat: body.sourceFormat, knowledge: pin, summaryVerification: 1 });
+  vi.stubEnv("MARGIN_KNOWLEDGE", "0");
+  store.beginGeneration.mockResolvedValue(operation);
+  expect((await (await POST(request({ ...body, knowledgeId: "changed", intent: "resume" }))).json()).operation.knowledge).toEqual(pin);
+  expect(pinKnowledge).toHaveBeenCalledTimes(1);
+});
 
 it("requires both an opted-in server and a capable client for a fresh adaptive Quiz", async () => {
   store.beginGeneration.mockImplementation(async (_sub, _token, input, _resume, _format, executionPlan, quizProfile) =>

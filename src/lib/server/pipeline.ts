@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ChunkResult, DocumentSection, EvidenceMode, GenerationOperation, LearningObjective, MapRecord, QuizAssessmentOpportunity, QuizEducationalCoverage, QuizQuestion, QuizQuestionV2, QuizStudyGuide, ResponseType, SignedMap } from "@/lib/shared/types";
 import type { DocumentUnderstandingChunk } from "@/lib/shared/document-understanding";
 import { completesQuizTaskCoverage, selectQuizPublication, selectUsefulQuestions, usesDirectExaminationScope } from "@/lib/shared/quiz";
@@ -26,6 +27,8 @@ import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
 import { generateQuizV5 } from "./quiz-learning-v5";
+import { loadKnowledge } from "./knowledge-store";
+import { composeKnowledge } from "./chapter-knowledge";
 import { quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
 import { quizTextIssue } from "./quiz-option-review";
 import { boundedCoverage, boundedRangeLimit, checkBoundedMap, completeBoundedRanges } from "./bounded-quiz";
@@ -86,10 +89,11 @@ function focusedQuizTargets(map: MapRecord): string[] {
   return targets.map(({ id }) => id);
 }
 
-function canResume(map: MapRecord) {
+function canResume(map: MapRecord, slotLimit?: number) {
   return map.segmentStatus === "partial" && ((map.segmentRetry?.revision || 0) < MAX_SEGMENT_RETRIES
-    ? (map.retryWork ? map.retryWork.length > 0 : !map.emptyPages.length)
-    : focusedQuizTargets(map).length > 0);
+    ? (!!slotLimit && (map.quizBlueprint?.length ?? 0) < slotLimit ||
+      (map.retryWork ? map.retryWork.length > 0 : !map.emptyPages.length))
+    : !slotLimit && focusedQuizTargets(map).length > 0);
 }
 
 function validQuizStudyGuide(value: unknown): value is QuizStudyGuide {
@@ -253,9 +257,12 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     throw new AppError(409, "Mở lại Margin để dùng đúng quy trình tạo học liệu của lượt này.");
   if (!indexed && adaptive && input.boundaryContext)
     throw new AppError(400, "Phiên trắc nghiệm này không dùng đoạn nối của lượt mới.");
-  await getDocumentRecord(accessToken, input.documentId);
-  const file = await checkedPdf(accessToken, input.documentId);
-  if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
+  const library = operation.knowledge ? await loadKnowledge(principal, input, operation.knowledge) : undefined;
+  if (!library) {
+    await getDocumentRecord(accessToken, input.documentId);
+    const file = await checkedPdf(accessToken, input.documentId);
+    if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
+  }
   const semantic = input.semanticRef ? await loadSemantic(principal, input.semanticRef, {
     operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5,
     section: input.section, startPage: input.startPage, endPage: input.endPage,
@@ -282,7 +289,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.assessmentWorkVersion !== input.assessmentWorkVersion ||
         map.summaryWorkVersion !== input.summaryWorkVersion ||
         (map.evidenceMode || "pdf") !== (input.evidenceMode || "pdf") || map.wordTarget !== input.wordTarget ||
-        JSON.stringify(map.section) !== JSON.stringify(input.section) ||
+        !isDeepStrictEqual(map.section, input.section) ||
         JSON.stringify(map.plannedFormats || []) !== JSON.stringify(input.plannedFormats || []) ||
         JSON.stringify(map.plannedFamilies || []) !== JSON.stringify(input.plannedFamilies || []) ||
         JSON.stringify(map.emptyPages) !== JSON.stringify([...new Set(input.emptyPages)].sort((a, b) => a - b))) {
@@ -332,7 +339,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       throw new AppError(502, "Saved processing segment has the wrong revision.");
     replay ||= !!input.resumeId && previous.map.segmentRetry?.requestId === input.resumeId;
     ({ flagged: flaggedQuestions, polished: polishedQuestions } = reviewContinuingQuiz(previous.map));
-    if (budget && revision >= MAX_SEGMENT_RETRIES || !canResume(previous.map) &&
+    if (budget && revision >= MAX_SEGMENT_RETRIES || !canResume(previous.map, slotLimit) &&
         !(revision < MAX_SEGMENT_RETRIES && (flaggedQuestions.size || polishedQuestions.size))) {
       return previous;
     }
@@ -429,6 +436,14 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
       const started = Date.now();
       const learning = { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages };
+      const context = library && composeKnowledge(library.current, library.peers, {
+        kind: input.kind, text: input.text, startPage: input.startPage, endPage: input.endPage,
+        missing: revision ? prior?.summaryTargets?.map(t => t.relation).join(" ") ||
+          prior?.quizBlueprint?.filter(t => !assessedObjectives(retainedQuestions).has(t.id)).map(t => t.k + " " + t.q).join(" ") : undefined,
+      });
+      if (context?.status === "review") map.planningLimitations!.push(
+        `Trang ${input.startPage}–${input.endPage} có đối chiếu cần xem lại hoặc không đủ chỗ giữ cả cụm bằng chứng.`);
+      if (context?.selected.length) map.knowledgeRefs = context.selected;
       const newQuiz = coveredQuiz || input.kind === "quiz" && executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
       const onModel = (model: string) => { modelsUsed.add(model); };
       type QuizOutput = Awaited<ReturnType<typeof generateQuizV5>>;
@@ -437,8 +452,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         if (!newQuiz) return generateNemotronWindow(learning, {
            evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan,
            verifySummary: operation.summaryVerification === 1, priorSummaryTargets: prior?.summaryTargets,
+           composedContext: context?.prompt || undefined, inventory: operation.sourceFormat === "layout-v2",
         }, reserve, signal, onModel);
         const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide,
+          composedContext: context?.prompt || undefined,
           adaptive: operation.quizProfile === ADAPTIVE_QUIZ_PROFILE,
           ...(slotLimit ? { budget: { limit: slotLimit, range: input.chunkIndex } } : {}) };
         const savedRepair = savedRepairItems.length ? await generateQuizV5(learning, { evidence, existing: retainedQuestions,
@@ -524,6 +541,8 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có phần chưa tạo đủ học liệu có nguồn.`);
       }
       if (output.omitted) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} đã bỏ ${output.omitted} mục thiếu cấu trúc hoặc dẫn chứng.`);
+      if (input.kind === "summary" && operation.summaryVerification && "uncoveredTargets" in output)
+        map.summaryUncovered = output.uncoveredTargets;
       if ("uncoveredTargets" in output && output.uncoveredTargets)
         map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} còn ${output.uncoveredTargets} ý chính chưa được xác nhận trong tóm tắt.`);
       if (output.conflictingStems) map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} có ${output.conflictingStems} nhóm câu được đánh dấu đáp án khác nhau.`);
@@ -541,6 +560,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         }
         const blueprint = [...persisted.values()];
         map.quizBlueprint = blueprint;
+        const unselected = "unselectedScopes" in output ? output.unselectedScopes : undefined;
+        if (slotLimit && unselected?.length) {
+          map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} chưa chọn đích riêng cho ${unselected.join("; ")}.`);
+        }
         const unplanned = "unplannedManagement" in output ? output.unplannedManagement : undefined;
         if (unplanned?.length) {
           map.segmentStatus = "partial";
@@ -550,8 +573,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         const coverage = educationalCoverage(blueprint, map.questions || [], false);
         if (coverage.status === "incomplete" || !!slotLimit && coverage.covered < slotLimit) {
           map.segmentStatus = "partial";
+          if (!unplanned?.length && (!coverage.planned || slotLimit && blueprint.length < slotLimit)) {
+            map.retryWork!.push("quiz-blueprint");
+          }
           if (!coverage.planned) {
-            if (!unplanned?.length) map.retryWork!.push("quiz-blueprint");
             map.planningLimitations!.push(`Trang ${input.startPage}–${input.endPage} chưa xác lập được đích học có nguồn.`);
           } else {
             map.retryWork!.push(...coverage.remaining.map(({ id }) => `quiz-opportunity:${id}`));
@@ -755,6 +780,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     documentId: input.documentId, sourceMd5: input.sourceMd5, kind: input.kind });
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
+  if (operation.knowledge) await loadKnowledge(principal, input, operation.knowledge);
   const budget = operation.quizBudget;
   if (operation.quizProfile === BOUNDED_QUIZ_PROFILE && !budget)
     throw new AppError(409, "Không tìm thấy ngân sách đã lưu cho phiên này.");
@@ -815,9 +841,13 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     index === sections.length - 1 ? { ...section, endPage: coveredThroughPage } : section) : sections;
   const usedModels = [...new Set(maps.flatMap((map) => map.modelsUsed || []))];
   const processingIncomplete = !!input.partial || maps.some((map) => map.segmentStatus === "partial");
-  const resumable = !!input.partial || maps.some((map) => canResume(map) &&
+  const resumable = !!input.partial || maps.some((map) => canResume(map, budget?.limits[map.chunkIndex]) &&
     (!budget || (map.segmentRetry?.revision || 0) < MAX_SEGMENT_RETRIES));
-  const focusedRecoveryAvailable = maps.some((map) => focusedQuizTargets(map).length > 0);
+  const focusedRecoveryAvailable = !budget && maps.some((map) => focusedQuizTargets(map).length > 0);
+  // A legacy partial plan with all planned tasks accepted could previously
+  // have been published as exhausted with the same signed map fingerprint.
+  const newlyResumable = budget && maps.some((map) => !map.retryWork?.length &&
+    canResume(map, budget.limits[map.chunkIndex]) && !canResume(map));
   const focusedRecoveryUsed = maps.some((map) => map.executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN &&
     (map.segmentRetry?.revision || 0) > MAX_SEGMENT_RETRIES);
   const focusedChoiceReviewUsed = maps.some((map) => map.focusedChoiceReviewVersion);
@@ -825,7 +855,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     if (!incomplete) return { artifactKey: input.operationId, completion: "complete" as const };
     const fingerprint = signMap(maps).slice(0, 24);
     // The same legacy maps may have been saved as exhausted under the older policy.
-    const suffix = focusedRecoveryAvailable ? ":focused" : "";
+    const suffix = focusedRecoveryAvailable ? ":focused" : newlyResumable ? ":unplanned" : "";
     return { artifactKey: `${input.operationId}:partial:${maps.length}:${fingerprint}${suffix}`, completion: "partial" as const, resumable };
   };
   const common = { schema: 2 as const, documentId: input.documentId, sourceMd5: input.sourceMd5,
@@ -833,6 +863,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
     generation: { operationId: input.operationId, startedAt: operation.startedAt },
+    ...(operation.knowledge ? { knowledgeRefs: [...new Set(maps.flatMap(map => map.knowledgeRefs || []))] } : {}),
     learningObjectives: [...new Map(maps.flatMap((map) => map.objectives || [])
       .map((objective) => [objective.id, objective])).values()],
     planningLimitations: maps.flatMap((map) => map.planningLimitations || []),
@@ -867,7 +898,13 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     const note = emptyPages.length ? `\n\nKhông trích xuất được chữ ở ${emptyPages.length} trang: ${emptyPages.join(", ")}. Chưa diễn giải bản quét, sơ đồ và nội dung hình ảnh.` : "";
     const unfinished = input.partial ? `\n\nĐã xử lý tới trang ${coveredThroughPage}/${pageCount}; các trang sau chưa được tóm tắt.` : "";
     const text = `${paragraphs.join("\n\n")}\n\n${note}${unfinished}`.trim();
+    const academicReview = operation.summaryVerification ? {
+      considered: maps.reduce((sum, map) => sum + (map.summaryTargets?.length ?? 0), 0),
+      unresolved: maps.reduce((sum, map) => sum + (map.summaryUncovered ?? 0), 0),
+      unreviewed: maps.filter(map => map.section?.role !== "front_matter" && !map.summaryTargets?.length).length,
+    } : undefined;
     return saveArtifact(accessToken, { ...common, ...publication, kind: "summary", summaryProfile: input.summaryProfile,
+      ...(academicReview ? { academicReview } : {}),
       payload: { text, ...(studySections ? { studySections } : {}) } }, artifactKey);
   }
   const coveredQuiz = operation.executionPlan === NEMOTRON_QUIZ_COVERAGE_PLAN;

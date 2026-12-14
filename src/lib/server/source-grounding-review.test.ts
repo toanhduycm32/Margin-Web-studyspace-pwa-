@@ -1,32 +1,76 @@
 import { describe, expect, it } from "vitest";
-import { acceptedClaimReview, explainsPulpCertainty, hasDirectSourceConflict, parallelPulpChoices, quizRationaleFields } from "./source-grounding-review";
+import { acceptedClaimReview, explainsPulpCertainty, hasDirectSourceConflict, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields } from "./source-grounding-review";
 import { professionalBackground } from "./assessment-methods";
 
 describe("source review eligibility", () => {
   const fields = quizRationaleFields({ explanation: "Hai phép đo khác nhau về tốc độ khoan.",
     optionExplanations: ["Tốc độ được đo trực tiếp.", "Kích thước là một đại lượng khác."] });
   const proof = new Set(["p1b1", "p1b2"]);
+  const spans = new Map([["p1b1", { text: fields.map(({ text }) => text).join(" ") }]]);
   const rows = fields.map(({ field, text }) => ({ field, status: "supported", quote: text, sourceIds: ["p1b1"] }));
 
   it("requires every current source judgment with its own field ID and a visible source", () => {
-    expect(acceptedClaimReview(fields, rows, proof)).toBe(true);
-    expect(acceptedClaimReview(fields, [rows[0], rows[1], rows[1]], proof)).toBe(false);
-    expect(acceptedClaimReview(fields, [rows[0], rows[1]], proof)).toBe(false);
-    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], field: "unbound" }], proof)).toBe(false);
-    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], sourceIds: ["p9b9"] }], proof)).toBe(false);
-    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], status: "unsupported" }], proof)).toBe(false);
+    expect(acceptedClaimReview(fields, rows, proof, spans)).toBe(true);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1], rows[1]], proof, spans)).toBe(false);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1]], proof, spans)).toBe(false);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], field: "unbound" }], proof, spans)).toBe(false);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], sourceIds: ["p9b9"] }], proof, spans)).toBe(false);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], status: "unsupported" }], proof, spans)).toBe(false);
+    expect(acceptedClaimReview(fields, [rows[0], rows[1], { ...rows[2], quote: "Cụm từ tự thêm." }], proof, spans)).toBe(false);
   });
 
   it("cannot inherit an unchanged citation check after a consequential explanation changes", () => {
     const changedFields = quizRationaleFields({ explanation: "Hai phép đo khác nhau về kích thước lỗ khoan.",
       optionExplanations: ["Tốc độ được đo trực tiếp.", "Kích thước là một đại lượng khác."] });
-    expect(acceptedClaimReview(changedFields, rows, proof)).toBe(false);
+    expect(acceptedClaimReview(changedFields, rows, proof, spans)).toBe(false);
   });
 
   it("keeps later sentences subject to review even when the first fact is supported", () => {
     const fields = quizRationaleFields({ explanation: "Đo 10 phút. Nhưng trường hợp này đảo điều kiện đo.", optionExplanations: [] });
-    expect(acceptedClaimReview(fields, [{ field: fields[0].field, status: "supported", sourceIds: ["p1b1"] }], proof)).toBe(false);
+    expect(acceptedClaimReview(fields, [{ field: fields[0].field, status: "supported", sourceIds: ["p1b1"] }], proof, spans)).toBe(false);
   });
+});
+
+it("binds each contrast to the exact decision and the first cited PDF witness", () => {
+  const item = { question: "Điều gì phân biệt hai nhóm?", clinicalCase: "Cả hai nhóm có M. Nhóm A có N.",
+    options: ["Dấu hiệu N", "Dấu hiệu M"], correctOptionIds: [0],
+    explanation: "Hai nhóm cùng có M; chỉ nhóm A có N.",
+    optionExplanations: ["N chỉ có ở nhóm A.", "Cả hai nhóm đều có M nên M không phân biệt được hai nhóm."] };
+  const fields = quizRationaleFields(item);
+  expect(fields).toHaveLength(4);
+  const spans = new Map([["p1b1", { text: "Cả hai nhóm có M. Chỉ nhóm A có N." }], ["p1b2", { text: "Phần không liên quan." }]]);
+  const verdicts = fields.map(({ field, distractor }) => ({ field, status: distractor === undefined ? "supported" : "distinguishes",
+    sourceIds: ["p1b1"], quote: "Cả hai nhóm có M. Chỉ nhóm A có N." }));
+  const check = (values: unknown[], reviewed = item) =>
+    quizClaimIssue(quizRationaleFields(reviewed), values, new Set(["p1b1"]), spans);
+  expect(check(verdicts)).toBeUndefined();
+  expect(check(verdicts.map((row) => ({ ...row, status: "supported" })))).toBe("missing_contrast");
+  expect(check(verdicts.map((row) => ({ ...row, sourceIds: ["p1b2"], quote: "Phần không liên quan." })))).toBe("unrelated_source");
+  expect(check(verdicts.map((row) => ({ ...row, quote: "Phần không liên quan." })))).toBe("missing_witness");
+  for (const change of [{ correctOptionIds: [1] }, { options: [...item.options].reverse() },
+    { clinicalCase: "Cả hai nhóm có M." }, { question: "Điều gì giống nhau giữa hai nhóm?" }]) {
+    expect(check(verdicts, { ...item, ...change })).toBe("incomplete_review");
+  }
+});
+
+it.each([
+  ["Khi tốc độ khoan tăng, nhiệt tăng.", "Khi kích thước lỗ hàn tăng, nhiệt tăng.", "Nhiệt tăng khi khoan nhanh hơn."],
+  ["Đo trên mẫu hàm dưới.", "Đo trên mẫu hàm trên.", "Dùng mẫu hàm dưới để đo."],
+  ["Tủy răng có chức năng thần kinh.", "Tủy răng không có chức năng thần kinh.", "Thần kinh là một chức năng của tủy răng."],
+  ["Ngưỡng giả định của mẫu là 10 mm.", "Ngưỡng giả định của mẫu là 40 mm.", "Mẫu có ngưỡng giả định 1 cm."],
+  ["Phát hiện M gợi ý A.", "Phát hiện M xác định A.", "Dấu hiệu M khiến ta nghĩ đến A."],
+])("holds a direct mutation even with a real quote but keeps paraphrase reviewable for %s", (source, changed, equivalent) => {
+  const spans = new Map([["p1b1", { text: source }]]);
+  const judge = (explanation: string) => {
+    const fields = quizRationaleFields({ explanation, optionExplanations: [] });
+    return quizClaimIssue(fields, fields.map(({ field }) => ({
+      field, status: "supported", sourceIds: ["p1b1"], quote: source,
+    })), new Set(["p1b1"]), spans);
+  };
+  expect(judge(changed)).toBe("source_conflict");
+  expect(judge(equivalent)).toBeUndefined();
+  expect(judge(source)).toBeUndefined();
+  expect(hasQuizSourceConflict(changed, [source, changed])).toBe(false);
 });
 
 it("preserves the pulp and apical axes in every alternative", () => {
@@ -43,6 +87,10 @@ it("requires the reason to distinguish the pulpal certainty when both options ha
     "Dây chằng giãn rộng chưa đủ để phân loại tình trạng quanh chóp."] })).toBe(false);
   expect(explainsPulpCertainty({ ...question, optionExplanations: ["Thử cảm giác âm tính gợi tình trạng này.",
     "Thử cảm giác âm tính chỉ gợi ý và chưa xác định tủy hoại tử."] })).toBe(true);
+  expect(explainsPulpCertainty({ ...question, optionExplanations: ["Thử cảm giác âm tính gợi tình trạng này.",
+    "Một phép thử chưa đủ để khẳng định tủy hoại tử."] })).toBe(true);
+  expect(explainsPulpCertainty({ ...question, optionExplanations: ["Thử cảm giác âm tính gợi tình trạng này.",
+    "Trên phim chưa thể xác định bệnh quanh chóp."] })).toBe(false);
 });
 
 describe("direct incompatibilities", () => {

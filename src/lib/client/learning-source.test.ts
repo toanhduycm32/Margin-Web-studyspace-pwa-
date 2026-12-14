@@ -1,9 +1,49 @@
 import { expect, it } from "vitest";
 import { ADAPTIVE_QUIZ_PROFILE, NEMOTRON_COMPACT_PLAN, NEMOTRON_LEARNING_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, type NemotronLearningPlan } from "../shared/limits";
-import { learningSource, summaryBoundaryContext } from "./learning-source";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { BOUNDED_QUIZ_PROFILE } from "../shared/limits";
+import { learningSource, prepareStudySource, summaryBoundaryContext } from "./learning-source";
 import { quizStudyMaterials } from "./structure";
 import { indexDocumentSource } from "../shared/document-source";
 import { sourceWindow } from "../shared/source-context";
+
+it("sends recovered instruction, but no answers or bibliography, to Summary, V6 and bounded Quiz", async () => {
+  const pdf = { getOutline: async () => [{ title: "Measurements", dest: [0] }] } as unknown as PDFDocumentProxy;
+  const pages = [
+    "CHAPTER 1. MEASUREMENT\nOBJECTIVES\n1. Compare two measurement scales.\nThe scales have different units.",
+    "EXERCISES\n1. Which choice could work?\nA. Unsupported choice\nANSWER KEY\nHidden solution",
+    "LESSON CONTENT\nStudy the calibration curve before measuring.\nREFERENCES\nHidden reference",
+    "CHAPTER 2. PRECISION\nThe second instrument has greater precision when calibrated.",
+  ].map((text, index) => ({ page: index + 1, text }));
+  const profiles = [
+    { kind: "summary", executionPlan: NEMOTRON_COMPACT_PLAN },
+    { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN },
+    { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN, quizProfile: BOUNDED_QUIZ_PROFILE },
+  ] as const;
+  for (const profile of profiles) {
+    const { semanticPlan, sections } = await prepareStudySource(pdf, pages, { ...profile, sourceFormat: "layout-v2" });
+    const body = semanticPlan.groups.map(({ text }) => text).join("\n");
+    expect(sections.map((section) => section.startPage)).toEqual([1, 4]);
+    expect(body).toContain("Study the calibration curve");
+    expect(body).toContain("greater precision");
+    expect(body).not.toMatch(/Unsupported choice|Hidden|EXERCISES/u);
+    expect(body.includes("Compare two measurement scales")).toBe(profile.kind === "summary");
+  }
+  const legacy = await prepareStudySource(pdf, pages, profiles[1]);
+  expect(legacy.sections).toHaveLength(1);
+  expect(legacy.semanticPlan.coverage.map(({ text }) => text).join("\n")).not.toContain("greater precision");
+});
+
+it("uses the original table layout for an existing checkpoint only", async () => {
+  const pdf = { getOutline: async () => null } as unknown as PDFDocumentProxy;
+  const pages = [{ page: 1, text: "Bảng 1\nMẫu thứ nhất │ 12 mg\nMẫu thứ hai │ 45 mg",
+    legacyText: "Bảng 1\nMẫu thứ nhất\nMẫu thứ hai\n12 mg\n45 mg" }];
+  const profile = { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN } as const;
+  const old = await prepareStudySource(pdf, pages, profile);
+  const current = await prepareStudySource(pdf, pages, { ...profile, sourceFormat: "layout-v2" });
+  expect(old.semanticPlan.coverage[0].text).toBe("Page 1\n" + pages[0].legacyText);
+  expect(current.semanticPlan.coverage[0].text).toBe("Page 1\n" + pages[0].text);
+});
 
 it("expands routine windows for an opted-in Quiz and preserves old and complex ranges", () => {
   const section = { id: "section-1", title: "Bài học", startPage: 1, endPage: 4, source: "heading" as const };
