@@ -19,7 +19,8 @@ export type QuizBudgetInput = {
   }>;
 };
 
-export type QuizBudget = QuizBudgetInput & { version: 1; minimum: number; total: number; limits: number[] };
+export type QuizBudget = QuizBudgetInput & { version: 1; minimum: number; total: number; limits: number[];
+  academic?: { clinicalTargets: number[]; uncoveredRanges: number[] } };
 
 const MAX_SLOTS_PER_RANGE = 6;
 const MAX_BOOK_SLOTS = 300;
@@ -115,7 +116,7 @@ function canonicalInput(input: QuizBudgetInput): QuizBudgetInput {
   return { pageCount: input.pageCount, book: input.book, sections, ranges };
 }
 
-export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
+export function allocateQuizBudget(input: QuizBudgetInput, academic = false): QuizBudget {
   const source = canonicalInput(input);
   const minimum = source.book ? MIN_BOOK_SLOTS : 0;
   const maximum = source.book ? MAX_BOOK_SLOTS : MIN_BOOK_SLOTS - 1;
@@ -123,6 +124,7 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
   const sectionOwners = new Map<number, number>();
   const sectionSlots = source.sections.map(() => 0);
   const limits = source.ranges.map(() => 0);
+  const applied = new Set(source.ranges.filter(r => r.clinicalSignals >= 2).map(r => r.sectionIndex));
   const demand = source.ranges.map((range) => {
     const signals = range.educationalSignals.filter((signal) => !seen.has(signal));
     for (const signal of signals) seen.add(signal);
@@ -132,10 +134,16 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
       /^d:(?:mechanism|objective|exception|contrast|classification|pulp-pattern|drill-rate|periodontal|kinetics):/u.test(s)
         ? 8 : s.startsWith("d:") ? 2 : 0), 0);
     const clinical = signals.length ? Math.min(3, range.clinicalSignals) : 0;
-    const capacity = Math.min(MAX_SLOTS_PER_RANGE, Math.ceil(weight / 2 + clinical / 3));
-    const priority = weight + clinical + importance;
+    const objective = signals.some(s => s.startsWith("d:objective:"));
+    const essential = objective || clinical >= 2 || signals.some(s => /^d:(?:exception|contrast|mechanism):/u.test(s));
+    const supporting = academic && applied.has(range.sectionIndex) && !essential && !clinical;
     const skills = new Set(signals.filter(s => s.startsWith("d:")).map(s => s.split(":")[1]));
-    return { capacity, priority, skills, sectionIndex: range.sectionIndex };
+    // A long run of labels does not earn the same capacity as distinct decisions.
+    // The source owner still gets a first seat even in an introductory section.
+    const breadthLimit = supporting ? 2 : 2 + Math.min(3, skills.size) + Number(objective || clinical >= 2);
+    const capacity = Math.min(academic ? breadthLimit : MAX_SLOTS_PER_RANGE, Math.ceil(weight / 2 + clinical / 3));
+    const priority = weight + clinical + importance + (academic ? (objective ? 10 : 0) + clinical * 3 : 0);
+    return { capacity, priority, skills, essential, clinical, sectionIndex: range.sectionIndex };
   });
   for (const [index, range] of demand.entries()) {
     const best = sectionOwners.get(range.sectionIndex);
@@ -148,6 +156,17 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
     limits[owner]++;
     sectionSlots[demand[owner].sectionIndex]++;
     total++;
+  }
+  // Reserve breadth before spending a second slot on any one passage.
+  if (academic) {
+    const essential = demand.map((range, i) => ({ ...range, i }))
+      .filter(r => r.essential && r.capacity && !limits[r.i])
+      .sort((a, b) => b.priority - a.priority || a.i - b.i);
+    for (const range of essential.slice(0, maximum - total)) {
+      limits[range.i]++;
+      sectionSlots[range.sectionIndex]++;
+      total++;
+    }
   }
   // A separate range incurs planning and review even for a single slot. When oversubscribed,
   // open a new batch for uncovered decisions or if existing high-value material runs out.
@@ -177,5 +196,20 @@ export function allocateQuizBudget(input: QuizBudgetInput): QuizBudget {
     sectionSlots[demand[best].sectionIndex]++;
     total++;
   }
-  return { ...source, version: 1, minimum, total, limits };
+  const budget: QuizBudget = { ...source, version: 1, minimum, total, limits };
+  if (academic) {
+    const clinicalTargets = limits.map(() => 0);
+    const uncoveredRanges = demand.flatMap((r, i) => r.essential && r.capacity && !limits[i] ? [i] : []);
+    // Aim for comparable representation where decision-changing evidence exists.
+    // Spread cases across the eligible ranges before assigning additional cases.
+    const opportunities = demand.flatMap((range, i) => {
+      const retainTheory = limits[i] > 1 && range.skills.size > 1;
+      const eligible = range.clinical >= 2 ? limits[i] - Number(retainTheory) :
+        range.clinical && applied.has(range.sectionIndex) ? Math.min(1, limits[i]) : 0;
+      return Array.from({ length: eligible }, (_, round) => ({ i, round, priority: range.priority }));
+    }).sort((a, b) => a.round - b.round || b.priority - a.priority || a.i - b.i);
+    for (const { i } of opportunities.slice(0, Math.round(total / 2))) clinicalTargets[i]++;
+    budget.academic = { clinicalTargets, uncoveredRanges };
+  }
+  return budget;
 }

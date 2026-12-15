@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedClaimReview, explainsPulpCertainty, hasDirectSourceConflict, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields } from "./source-grounding-review";
+import { academicConflict, acceptedClaimReview, explainsPulpCertainty, hasDirectSourceConflict, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields } from "./source-grounding-review";
 import { professionalBackground } from "./assessment-methods";
 
 describe("source review eligibility", () => {
@@ -119,4 +119,19 @@ it("uses periodontal comparison method only with evidence relevant to both obser
   expect(note(limitedSource, false)?.text).toContain("Chảy máu khi thăm khám mô tả tình trạng viêm");
   expect(note("Quan sát chảy máu lợi và túi quanh răng, cần đọc tiếp bệnh sử và tình trạng mô nha chu.")?.text)
     .toContain("Dẫn đoạn quyết định cho từng vế");
+});
+
+it.each([
+  ["Mẫu có 12 ca trên 100 người.", "Mẫu có 12 ca trên 1000 người."],
+  ["Mẫu đo được 3 mg/kg.", "Mẫu đo được 3 mg/ml."],
+  ["Tốc độ là 3 lần/phút.", "Tốc độ là 3 lần/giờ."],
+  ["Có thể mở hộp A.", "Có thể mở hộp A, trừ khi màng lọc hỏng."],
+  ["Phép thử xác định bệnh X.", "Phép thử gợi ý bệnh X."],
+])("catches a direct academic change despite a real source (%s)", (claim, source) => {
+  expect(academicConflict(claim, [source])).toBe(true);
+  expect(academicConflict(source, [source])).toBe(false);
+});
+it("leaves equivalent ratios and differently conditioned comparisons to substantive review", () => {
+  expect(academicConflict("Tỷ lệ là 2 ca trên 100 người.", ["Tỷ lệ là 20 ca trên 1000 người."])).toBe(false);
+  expect(academicConflict("Ở nhóm A, tỷ lệ là 2 ca trên 100 người.", ["Ở nhóm B, tỷ lệ là 4 ca trên 100 người."])).toBe(false);
 });

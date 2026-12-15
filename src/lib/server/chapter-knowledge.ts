@@ -11,7 +11,7 @@ const polarity = /(?<!\p{L})(?:không|chưa|never|not|no)(?!\p{L}| hồi phục)
 const direction = /(?<!\p{L})(?:tăng|giảm|increases?|decreases?)(?!\p{L})/giu;
 const qualifiers = /(?:\b(?:19|20)\d{2}\b|(?:trừ khi|chỉ khi|khi|nếu|ngoại trừ|với điều kiện|unless|only if|except|provided that) [^.;!?]+)/giu;
 const numbers = /\d+(?:[.,]\d+)?\s*(?:%|°[CF]|[a-zA-Zμµ]+(?:\/[a-zA-Z]+)?)?/gu;
-const tokens = (s: string) => new Set(normalized(s).match(/[\p{L}\p{N}]{3,}/gu)?.filter(w =>
+export const topicTerms = (s: string) => new Set(normalized(s).match(/[\p{L}\p{N}]{3,}/gu)?.filter(w =>
   !/^(?:trong|những|không|được|cho|theo|hoặc|thường|tăng|giảm|thay|khi|một|với|from|with|that|the|and|this)$/u.test(w)) || []);
 
 function develop(w: Witness, source: string) {
@@ -92,7 +92,9 @@ export function comparisons(unit: Unit, pool: Unit[]) {
 function sharedFinding(unit: Unit, related: Unit[]) {
   const observations = [unit, ...related].filter(u => u.source === unit.source && u.axis === "pulp-pattern" &&
     /đau tự (?:phát|nhiên)/iu.test(u.text) &&
-    !/(?:không|chưa|khó|hiếm|loại trừ|không ghi nhận)[^.!?;]{0,40}đau tự/iu.test(u.text.replace(/không hồi phục/giu, "")));
+    // Ambiguous polarity anywhere in the witness is insufficient for a positive synthesis.
+    !/(?<!\p{L})(?:không|chưa|khó|hiếm|loại trừ|vắng|chẳng|phủ nhận)(?!\p{L})/iu.test(
+      u.text.replace(/viêm t(?:ủy|uỷ) không hồi phục/giu, "")));
   const first = /viêm t(?:ủy|uỷ) (?:có )?hồi phục/iu;
   const second = /viêm t(?:ủy|uỷ) (?:không|bất) hồi phục/iu;
   const twoForms = observations.some(u => first.test(u.text) && !second.test(u.text)) &&
@@ -108,10 +110,10 @@ export function lesson(unit: Unit, related: Unit[]) {
 export function composeKnowledge(current: Knowledge, peers: Knowledge[], query: {
   text: string; startPage: number; endPage: number; kind: "summary" | "quiz"; missing?: string;
 }, limit = 2400) {
-  const queryTerms = tokens(query.missing || query.text);
+  const queryTerms = topicTerms(query.missing || query.text);
   const exact = normalizeTerm(query.text);
   const score = (u: Unit) => {
-    const words = tokens(u.text);
+    const words = topicTerms(u.text);
     const overlap = [...words].filter(x => queryTerms.has(x)).length;
     // The full source contains every in-window token. Counting raw matches favours long paragraphs.
     const relevance = query.missing ? overlap * 10 / Math.max(1, queryTerms.size) : 0;

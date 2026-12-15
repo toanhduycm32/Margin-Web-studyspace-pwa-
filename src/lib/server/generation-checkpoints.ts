@@ -95,15 +95,21 @@ export async function checkpointInference(identity: unknown, generate: () => Pro
   return value.content;
 }
 
-export async function checkpointEvidence<T>(create: () => Promise<T>): Promise<T> {
+export function checkpointEvidence<T>(create: () => Promise<T>): Promise<T> {
+  return checkpointSnapshot("evidence", create);
+}
+
+// Snapshot only task inputs. Inference results must use checkpointInference so the
+// per-request dispatch limit and effective provider request remain authoritative.
+export async function checkpointSnapshot<T>(key: string, create: () => Promise<T>): Promise<T> {
   const current = context.getStore();
   if (!current) return create();
   // Keep the exact evidence snapshot stable across draft/review requests so a
   // changing public search response cannot invalidate a saved prompt identity.
-  const cached = await current.store.read("evidence");
+  const cached = await current.store.read(key);
   if (cached) return JSON.parse(cached.content) as T;
   const value = await create();
-  await current.store.write("evidence", { content: JSON.stringify(value) });
+  await current.store.write(key, { content: JSON.stringify(value) });
   return value;
 }
 

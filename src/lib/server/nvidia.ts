@@ -8,7 +8,7 @@ import { dispatchProvider, inferenceTrace, providerCooldownError, providerFinish
   providerSucceeded, providerThrottled } from "./provider-dispatch";
 
 const endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
-const minimax = "minimaxai/minimax-m3.1-flash";
+export const minimax = "minimaxai/minimax-m3.1-flash";
 export const NEMOTRON_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 export const MISTRAL_CHALLENGER = "mistralai/mistral-large-4-1t-a52b";
 export function retryAfterMilliseconds(value: string | null, now = Date.now()): number | undefined {
@@ -226,7 +226,10 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
       ...(Number.isFinite(data.usage.completion_tokens_details?.reasoning_tokens)
         ? { reasoning: data.usage.completion_tokens_details!.reasoning_tokens } : {}) };
     const choice = data.choices?.[0];
-    if (!body.stream) progress.reasoningCharacters = choice?.message?.reasoning_content?.length || 0;
+    if (!body.stream) {
+      progress.reasoningCharacters = choice?.message?.reasoning_content?.length || 0;
+      progress.contentCharacters = choice?.message?.content?.length || 0;
+    }
     // This is a completed provider response that consumed its requested output
     // allowance, not a transient gateway failure. Retrying the same wire
     // request wastes quota and can strand a long document at the same page.
@@ -257,7 +260,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
       upstreamStatus, failureClass, observedInFlight,
       ...(upstreamStatus === 429 ? { retryAfter } : {}),
       ...(rateLimitHeaders ? { rateLimitHeaders } : {}),
-      ...(body.stream ? { progress } : {}) });
+      progress });
   }
 }
 
@@ -265,7 +268,8 @@ export async function callNvidia(prompt: string, maxTokens: number, reasoningEff
   reserveCall: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void,
   structured = true, schema?: Record<string, unknown>, selectedModel = modelName(), schemaName = "learning_output",
   enforceSchema = false): Promise<string> {
-  if (selectedModel === MISTRAL_CHALLENGER && process.env.NODE_ENV !== "test")
+  if (selectedModel === MISTRAL_CHALLENGER && process.env.NODE_ENV !== "test" &&
+      !(process.env.MARGIN_ACADEMIC_PROFILE === "1" && process.env.MARGIN_ACADEMIC_CHALLENGER === "mistral"))
     throw new AppError(503, "Specialist qualification is disabled.", "PROVIDER_CONFIG");
   const policy = aiExecutionPolicy();
   const { request } = nvidiaRequestIdentity(prompt, maxTokens, reasoningEffort, structured, schema, selectedModel, schemaName, enforceSchema);

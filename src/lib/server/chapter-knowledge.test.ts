@@ -46,6 +46,8 @@ it("does not turn a negative observation into a positive shared symptom", () => 
   const second = "Viêm tủy không hồi phục có thể đau tự phát với cơn dài.";
   const negative = book([first, second]);
   expect(lesson(negative.units[0], negative.units)).not.toContain("Dấu hiệu chung");
+  const reversed = book(["Viêm tủy có hồi phục: đau tự phát không xuất hiện trong thể này.", second]);
+  expect(markdownKnowledge(reversed, [], "Đối chiếu")).not.toContain("Dấu hiệu chung");
   const positive = book([first.replace("không có", "có"), second]);
   expect(lesson(positive.units[0], positive.units)).toContain("Dấu hiệu chung");
 });

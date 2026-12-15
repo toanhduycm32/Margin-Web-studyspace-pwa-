@@ -1,6 +1,6 @@
 import type { GenerationOperation } from "../shared/types";
 import { knowledgeFormat } from "../shared/academic-relations";
-import { developChapters, type Knowledge, type Selection } from "./chapter-knowledge";
+import { developChapters, topicTerms, type Knowledge, type Selection } from "./chapter-knowledge";
 import { signMap, verifyMap } from "./crypto";
 import { AppError } from "./errors";
 import { findAppData, listAppData, readAppData } from "./google";
@@ -55,41 +55,51 @@ async function readKnowledge(owner: Principal, id: string) {
 }
 
 // Bounded discovery only on an explicit export or new generation; never silently swap a source on resume.
-export async function relatedKnowledge(owner: Principal, current: Knowledge) {
-  const peers: Knowledge[] = [];
+export async function relatedKnowledge(owner: Principal, current: Knowledge, academic = false) {
+  const peers: { book: Knowledge; weight: number }[] = [];
   const topics = new Set(current.units.map(u => u.topic));
+  const terms = academic ? topicTerms([...topics].join(" ")) : new Set<string>();
   const seen = new Set([current.documentId]);
+  const maxPeers = academic ? 4 : 2;
+  const searchLimit = academic ? 24 : 12;
   let scanned = 0, pageToken: string | undefined;
-  do {
-    const page = await listAppData(owner.accessToken, { kind: "knowledge", orderBy: "createdTime desc", pageSize: 32, pageToken });
+  // Verified synthesis and witness records have separate names. Keep discovery
+  // from losing all candidates when a book owns many synthesis records.
+  search: for (let pageIndex = 0; pageIndex < 12; pageIndex++) {
+    const page = await listAppData(owner.accessToken, { kind: "knowledge", orderBy: "createdTime desc", pageSize: 100, pageToken });
     for (const meta of page.files ?? []) {
       const key = meta.appProperties?.knowledgeId;
       if (!isId(key) || seen.has(meta.appProperties?.documentId || "")) continue;
-      if (++scanned > 12) return peers;
+      if (++scanned > searchLimit) break search;
       try {
         const candidate = await readKnowledge(owner, key);
         if (seen.has(candidate.documentId)) continue;
         seen.add(candidate.documentId);
-        if (candidate.units.some(u => topics.has(u.topic))) peers.push(candidate);
+        const unique = new Set(candidate.units.map(u => u.topic));
+        const shared = [...unique].filter(topic => topics.has(topic)).length;
+        const overlap = academic ? [...topicTerms([...unique].join(" "))].filter(t => terms.has(t)).length : 0;
+        if (shared || overlap >= 3) peers.push({ book: candidate, weight: shared * 5 + overlap });
       } catch (error) {
         if (!(error instanceof AppError) || ![403, 404, 409, 415].includes(error.status)) throw error;
       }
-      if (peers.length >= 2) return peers;
+      if (peers.length >= maxPeers && !academic) break search;
     }
     pageToken = page.nextPageToken;
-  } while (pageToken && ++scanned < 12);
-  return peers;
+    if (!pageToken) break;
+  }
+  if (academic) peers.sort((a,b) => b.weight - a.weight);
+  return peers.slice(0, maxPeers).map(({ book }) => book);
 }
 
-export async function pinKnowledge(owner: Principal, source: Source, id: string): Promise<Pin> {
+export async function pinKnowledge(owner: Principal, source: Source, id: string, academic = false): Promise<Pin> {
   const current = await readKnowledge(owner, id);
   if (current.documentId !== source.documentId || current.sourceMd5 !== source.sourceMd5) throw stale();
-  const peers = await relatedKnowledge(owner, current);
+  const peers = await relatedKnowledge(owner, current, academic);
   return { id, peers: peers.map(p => p.id) };
 }
 
 export async function loadKnowledge(owner: Principal, source: Source, pin: Pin) {
-  if (!Array.isArray(pin.peers) || pin.peers.length > 2) throw stale();
+  if (!Array.isArray(pin.peers) || pin.peers.length > 4 || new Set([pin.id, ...pin.peers]).size !== pin.peers.length + 1) throw stale();
   const [current, ...peers] = await Promise.all([pin.id, ...pin.peers].map(id => readKnowledge(owner, id)));
   if (current.documentId !== source.documentId || current.sourceMd5 !== source.sourceMd5) throw stale();
   return { current, peers };

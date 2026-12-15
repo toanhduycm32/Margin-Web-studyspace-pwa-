@@ -1,5 +1,6 @@
 import type { DocumentSection } from "../shared/types";
 import { MAX_SOURCE_WINDOW_CHARACTERS, readablePageText, type BoundaryContext } from "../shared/source-context";
+import { selectWitnesses } from "../shared/academic-relations";
 import { indexDocumentSource } from "../shared/document-source";
 import { MAX_CHUNKS, MAX_CHUNK_CHARACTERS, type TextPage } from "./extract";
 import { ADAPTIVE_QUIZ_PROFILE, BOUNDED_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_COMPACT_PLAN, NEMOTRON_PROFESSIONAL_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_QUALITY_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN } from "../shared/limits";
@@ -42,6 +43,13 @@ export async function prepareStudySource(pdf: PDFDocumentProxy, extracted: TextP
   const plan = learningSource(pages, teaching, sections, executionPlan, kind, quizProfile);
   const semanticPlan = current && bounded ? packAssessmentWindows(plan) : plan;
   return { pages, sections, materials, semanticPlan };
+}
+
+// Knowledge identity must not depend on which action first opened the book.
+// Both actions exclude held-out tests and planning-only goals for this projection.
+// Summary and Quiz still use their own instructional pages for generation.
+export function academicWitnesses(study: Awaited<ReturnType<typeof prepareStudySource>>) {
+  return selectWitnesses(studyMaterials(study.pages, study.sections, "quiz", true).pages, study.sections);
 }
 
 // This layer groups original pages directly by lesson and source capacity.

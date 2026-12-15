@@ -3,7 +3,7 @@ import { NEMOTRON_COMPACT_PLAN } from "../shared/limits";
 import { sourceWindow } from "../shared/source-context";
 import { generateNemotronWindow, parseNemotronWindow } from "./nemotron-learning";
 import { sourceCatalog } from "../shared/source-catalog";
-import { callNvidia } from "./nvidia";
+import { callNvidia, ModelOutputExhausted } from "./nvidia";
 import { readSummaryReview, summaryReviewInput } from "./summary-work";
 
 vi.mock("./nvidia", async (importOriginal) => ({ ...await importOriginal<typeof import("./nvidia")>(), callNvidia: vi.fn() }));
@@ -73,4 +73,53 @@ it("keeps a previously selected missing target in the review after the repair au
   const review = summaryReviewInput(source, retry.understanding!, [], retry.blocks, window, priorTargets);
   expect(review.targets).toEqual(priorTargets);
   expect(review.evidence.map(({ id }) => id)).toContain("p2b1");
+});
+
+it("rechecks a correction with independent literal support while preserving the verified sibling", async () => {
+  const unsafe = { ...exception, text: "Khi màng lọc bị hỏng, luôn bắt buộc dùng hộp B." };
+  const raw = withBlocks(time, unsafe);
+  const draft = parse(raw);
+  const review = summaryReviewInput(source, draft.understanding!, [], draft.blocks, window);
+  const first = { id: "b1", status: "supported", sourceIds: ["p1b1"],
+    proof: [{ claim: 0, source: "p1b1", quote: "trong 10 phút" }] };
+  const second = { id: "b2", status: "unsupported", defect: "Suy diễn điều kiện cần thành bắt buộc.",
+    correction: exception.text, sourceIds: ["p2b1"], proof: [] };
+  const repaired = { id: "b2", status: "supported", sourceIds: ["p2b1"],
+    proof: [{ claim: 0, source: "p2b1", quote: "trừ khi màng lọc bị hỏng" }] };
+  const coverage = review.targets.map(({ id }, i) => ({ id, block: "b" + (i + 1) }));
+  vi.mocked(callNvidia).mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce(JSON.stringify({ blocks: [first, second], coverage }))
+    .mockResolvedValueOnce(JSON.stringify({ blocks: [repaired], coverage: [coverage[1]] }));
+  const result = await generateNemotronWindow(input, { evidence: [], existing: [], revision: 0,
+    executionPlan: NEMOTRON_COMPACT_PLAN, verifySummary: true, academic: true, composedContext: "Đối chiếu H" }, vi.fn());
+  expect(result).toMatchObject({ blocks: [{ text: time.text }, { text: exception.text }], recovered: false, uncoveredTargets: 0 });
+  const calls = vi.mocked(callNvidia).mock.calls;
+  expect(calls.map(args => args[2])).toEqual(["high", "high", "high"]);
+  expect(calls[0][0]).toContain("Đối chiếu H");
+  expect(calls[2][0]).not.toContain(time.text);
+  expect(calls[2][0]).not.toContain(unsafe.text);
+});
+
+it("refuses unsupported extra claims even with an authentic first sentence and matching source IDs", async () => {
+  const extended = { ...time, text: time.text + " Sau đó hộp vẫn kín trong cả ngày." };
+  vi.mocked(callNvidia).mockResolvedValueOnce(withBlocks(extended)).mockResolvedValueOnce(JSON.stringify({
+    blocks: [{ id: "b1", status: "supported", sourceIds: ["p1b1"], proof: [{ claim: 0, source: "p1b1", quote: "10 phút" }] }],
+    coverage: [],
+  }));
+  const result = await generateNemotronWindow(input, { evidence: [], existing: [], revision: 0,
+    executionPlan: NEMOTRON_COMPACT_PLAN, verifySummary: true, academic: true }, vi.fn());
+  expect(result.blocks).toEqual([]);
+  expect(result.recovered).toBe(true);
+});
+
+it("narrows exhausted Summary synthesis without lowering effort or claiming completion", async () => {
+  vi.mocked(callNvidia).mockRejectedValueOnce(new ModelOutputExhausted("")).mockResolvedValueOnce(withBlocks(time))
+    .mockResolvedValueOnce(JSON.stringify({ blocks: [{ id: "b1", status: "supported", sourceIds: ["p1b1"],
+      proof: [{ claim: 0, source: "p1b1", quote: "10 phút" }] }], coverage: [] }));
+  const result = await generateNemotronWindow(input, { evidence: [], existing: [], revision: 0,
+    executionPlan: NEMOTRON_COMPACT_PLAN, verifySummary: true, academic: true }, vi.fn());
+  expect(result).toMatchObject({ blocks: [{ text: time.text }], recovered: true });
+  const calls = vi.mocked(callNvidia).mock.calls;
+  expect(calls.map(args => args[2])).toEqual(["high", "high", "high"]);
+  expect(calls[1][0]).toContain("Chỉ viết một mục tiêu");
 });

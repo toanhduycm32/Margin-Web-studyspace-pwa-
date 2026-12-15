@@ -257,7 +257,7 @@ export async function beginGeneration(subject: string, accessToken: string,
   understandingFormat?: GenerationOperation["understandingFormat"],
   executionPlan?: GenerationOperation["executionPlan"],
   quizProfile?: GenerationOperation["quizProfile"],
-  options: Pick<GenerationOperation, "quizBudget" | "summaryVerification" | "sourceFormat" | "knowledge"> = {}): Promise<GenerationOperation> {
+  options: Pick<GenerationOperation, "quizBudget" | "summaryVerification" | "sourceFormat" | "knowledge" | "academicProfile"> = {}): Promise<GenerationOperation> {
   if (!input || !/^[0-9a-f-]{36}$/i.test(input.id) || !["summary", "quiz"].includes(input.kind)) throw new AppError(400, "Yêu cầu tạo học liệu không hợp lệ.");
   await getDocumentRecord(accessToken, input.documentId);
   const file = await checkedPdf(accessToken, input.documentId);
@@ -268,6 +268,7 @@ export async function beginGeneration(subject: string, accessToken: string,
     if (requireExisting) throw new AppError(409, "Phiên này không còn bước xử lý để tiếp tục. Các học liệu đã lưu vẫn mở được.", "GENERATION_EXPIRED");
     const { id, documentId, sourceMd5, kind } = input;
     const record: GenerationOperation = { schema: 1, id, documentId, sourceMd5, kind, subject,
+      ...(options.academicProfile ? { academicProfile: options.academicProfile } : {}),
       ...(options.sourceFormat ? { sourceFormat: options.sourceFormat } : {}),
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(understandingFormat ? { understandingFormat } : {}),

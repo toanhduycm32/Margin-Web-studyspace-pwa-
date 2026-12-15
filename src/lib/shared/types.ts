@@ -56,6 +56,7 @@ export type QuizQuestionV2 = {
   sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related"; spanId?: string }>;
   grounding?: "pdf" | "clinical_research";
   externalSources?: EvidenceReference[];
+  professionalCheck?: { url: string; contribution: string; support: string };
   assessmentMethodSources?: EvidenceReference[];
   shuffleOptions?: boolean;
 };
@@ -113,7 +114,25 @@ export type LearningObjective = {
   secondaryFamily?: string;
 };
 export type LearningPlan = { objectives: LearningObjective[]; limitations: string[] };
+export type AcademicProfile = {
+  version: "academic-v1";
+  specialist?: "mistral" | "minimax";
+};
+
+export type ProfessionalNote = EvidenceReference & {
+  id: string;
+  relationship: string;
+  pdfQuote: string;
+  support: string;
+  limitation: string;
+  applicability: string;
+  agreement: "extends" | "agrees" | "conflicts";
+  startPage: number;
+  endPage: number;
+};
+
 export type GenerationOperation = {
+  academicProfile?: AcademicProfile;
   schema: 1; id: string; subject: string; documentId: string; sourceMd5: string;
   kind: "summary" | "quiz"; startedAt: string;
   understandingFormat?: "source-spans-v1";
@@ -130,6 +149,16 @@ export type GenerationIntent = "fresh" | "resume";
 export type RecoverableGeneration = Pick<GenerationOperation, "id" | "kind" | "sourceMd5">;
 
 export type ArtifactRecord = {
+  professionalNotes?: ProfessionalNote[];
+  assessmentReview?: {
+    clinical: number;
+    theory: number;
+    clinicalTarget: number;
+    drafted: number;
+    unresolved: string[];
+    repaired: number;
+    withheld: number;
+  };
   schema: 1 | 2;
   id: string;
   documentId: string;
@@ -177,6 +206,16 @@ export type AttemptRecord = {
 };
 
 export type MapRecord = {
+  academic?: {
+    clinicalTarget: number;
+    drafted: number;
+    chapterGoals?: string[];
+    priorityCoverage?: { goal: string; slot: string }[];
+    substitution?: { reason: "foundational" | "no-discriminator"; quote: string };
+    withheld: number;
+    unresolved: string[];
+    notes: ProfessionalNote[];
+  };
   executionPlan?: GenerationOperation["executionPlan"];
   assessmentWorkVersion?: string;
   summaryWorkVersion?: string;

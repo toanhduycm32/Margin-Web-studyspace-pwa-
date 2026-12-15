@@ -62,3 +62,22 @@ it("uses the saved profile after the switch is turned off and prevents older Rea
     undefined, undefined, undefined);
   await expect(POST(request({ intent: "resume" }))).rejects.toMatchObject({ status: 409 });
 });
+
+it("pins the academic profile from server prerequisites and ignores requested capabilities", async () => {
+  const pin = { id: "c".repeat(64), peers: [] };
+  vi.mocked(pinKnowledge).mockResolvedValue(pin);
+  store.beginGeneration.mockImplementation(async (_sub, _token, input, _resume, _format, executionPlan, quizProfile, options) =>
+    ({ kind: input.kind, executionPlan, quizProfile, ...options }));
+  const body = { kind: "summary", intent: "fresh", sourceFormat: "layout-v2", knowledgeId: pin.id,
+    academicProfile: { version: "academic-v1", specialist: "mistral" } };
+  vi.stubEnv("MARGIN_VERIFY_SUMMARY", "1");
+  vi.stubEnv("MARGIN_KNOWLEDGE", "1");
+  vi.stubEnv("MARGIN_ACADEMIC_PROFILE", "0");
+  expect((await (await POST(request(body))).json()).operation).not.toHaveProperty("academicProfile");
+  vi.stubEnv("MARGIN_ACADEMIC_PROFILE", "1");
+  vi.stubEnv("MARGIN_ACADEMIC_CHALLENGER", "minimax");
+  await expect(POST(request({ ...body, knowledgeId: "" }))).rejects.toMatchObject({ status: 409 });
+  const { operation } = await (await POST(request(body))).json();
+  expect(operation.academicProfile).toEqual({ version: "academic-v1", specialist: "minimax" });
+  expect(vi.mocked(pinKnowledge).mock.lastCall?.[3]).toBe(true);
+});

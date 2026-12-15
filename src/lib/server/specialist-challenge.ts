@@ -1,4 +1,4 @@
-import { callNvidia, MISTRAL_CHALLENGER } from "./nvidia";
+import { callNvidia, MISTRAL_CHALLENGER, minimax } from "./nvidia";
 import type { ReserveInferenceQuota } from "./ai-admission";
 import { withInferencePhase } from "./provider-dispatch";
 import { AppError, ModelOutputExhausted } from "./errors";
@@ -22,10 +22,13 @@ export function nextAction(task: Challenge, qualified = false) {
   return task.problem === "conflicting-interpretations" ? "high" : "medium";
 }
 
-// Qualification harness only. No request field, model string or deployment flag can enable this in Margin.
-// A challenge can flag an error or return the decision to the independent verifier. It cannot accept an item.
-export async function challengeInterpretation(task: Challenge, reserve: ReserveInferenceQuota, signal?: AbortSignal) {
-  const effort = nextAction(task, process.env.NODE_ENV === "test");
+// A specialist must be selected by a server-pinned profile. Its verdict can only
+// raise objections or send the decision back to the primary evidence reviewer.
+export async function challengeInterpretation(task: Challenge, reserve: ReserveInferenceQuota, signal?: AbortSignal,
+  specialist?: "mistral" | "minimax", onModel?: (name: string) => void) {
+  const enabled = !!specialist && process.env.MARGIN_ACADEMIC_PROFILE === "1" &&
+    process.env.MARGIN_ACADEMIC_CHALLENGER === specialist;
+  const effort = nextAction(task, enabled || process.env.NODE_ENV === "test");
   if (effort === "retrieve") return { action: effort, query: task.missing! };
   if (effort === "primary" || effort === "withhold") return { action: effort };
   const ids = new Set(task.evidence.map(e => e.id));
@@ -39,7 +42,8 @@ export async function challengeInterpretation(task: Challenge, reserve: ReserveI
   if (Buffer.byteLength(prompt) > 32_768) return { action: "withhold" as const };
   try {
     const raw = await withInferencePhase("specialist_challenge", () =>
-      callNvidia(prompt, effort === "high" ? 8192 : 4096, effort, reserve, signal, undefined, false, undefined, MISTRAL_CHALLENGER));
+      callNvidia(prompt, effort === "high" ? 8192 : 4096, specialist === "minimax" ? "high" : effort,
+        reserve, signal, onModel, false, undefined, specialist === "minimax" ? minimax : MISTRAL_CHALLENGER));
     const answer = JSON.parse(raw);
     if (!answer || !["challenge", "consistent"].includes(answer.verdict) ||
         typeof answer.reason !== "string" || !answer.reason.trim() || answer.reason.length > 800 ||

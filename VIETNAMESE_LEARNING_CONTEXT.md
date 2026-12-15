@@ -17,9 +17,19 @@ For each admitted source record provenance, version, access and license, role, a
 
 Consider an excerpt that describes a *possible* response to an examination under stated conditions. A valid Summary preserves its uncertainty. A valid Quiz can assess which inference the passage supports, with plausible alternatives on the same diagnostic axis. A key that turns the response into a definitive diagnosis or prescribes treatment exceeds that excerpt. A reviewer must also accept a well-supported cautious paraphrase. A second authorized source can add another applicable sign or a conflicting condition. Keep both sources and the open question until the decisive meaning can be reconciled. Exercise this contrast alongside the recorded rate-versus-size, mandible-versus-maxilla, pulpal-versus-apical, scope, rationale, template repetition and Vietnamese readability regressions. [QC-02 through QC-04](QUALITY_CHECKS.md#qc-02--source-fidelity-and-roles--2) · [QC-09](QUALITY_CHECKS.md#qc-09--cumulative-knowledge-and-context-fidelity--1).
 
-### Registry and reference use · 14 December 2026
+### Academic and clinical standard · 15 December 2026
 
-[Editorial reading methods](src/lib/server/professional-library.ts) are original guidance. The [composer](src/lib/server/chapter-knowledge.ts) applies these when a primary passage contains the relevant relationship. Reference material never substitutes for the primary PDF in a key or explanation. The application keeps the independent solver separate from these cues.
+A useful question ties a learning goal to a decision and the evidence needed to make it. Clinical and theory questions deserve comparable attention where the curriculum supports it. Clinical scenarios need a consequential finding, a competing interpretation and a reason to prefer one decision or remain uncertain. The checked external contribution must apply to the actual situation. State the population, year, scope and remaining uncertainty. Keep proposals and historical classifications distinct. Synthetic details may set the scene without becoming clinical evidence. See the [research basis and limits](AI_QUALITY_DECISIONS.md#academic-and-clinical-qualification).
+
+**Ví dụ về giới hạn suy luận.** Giả sử hai nhóm đều có M. Chỉ N giúp phân biệt hai nhóm trong mẫu đã khảo sát. Nếu chỉ biết M, có thể kết luận đến đâu? Đáp án cần nói rõ vì sao chưa phân biệt được. Khi có kết quả N, người học phải đánh giá lại nhận định. Thêm tuổi mà đáp án vẫn chỉ yêu cầu nhớ định nghĩa thì chưa tạo ra một quyết định lâm sàng.
+
+**Ví dụ lý thuyết.** Tỷ lệ tăng trong khi mẫu số giảm. Có đủ căn cứ kết luận số trường hợp tăng không? Người học phải xét đồng thời tỷ lệ và quy mô mẫu. Một phương án nhiễu hữu ích thể hiện đúng lỗi nhầm tỷ lệ với số đếm. Đối chiếu từng lý do với chính phương án đó. Đừng bỏ điều kiện làm đổi kết luận, đổi đơn vị, gộp nhầm cơ chế hay khẳng định tổng số khi chưa đếm đủ các mục cùng cấp.
+
+For a failed item, diagnose the specific field and evidence gap. Preserve its objective and unaffected siblings. Recheck changed dependencies and leave unresolved material visible. In Summary, preserve the author's reasoning, qualifying clauses and omitted targets, with a separate attributed comparison if applicable. Test natural Vietnamese, meaning, key and all distractors on the learner-visible result.
+
+### Registry and reference use
+
+[Editorial reading methods](src/lib/server/professional-library.ts) are original guidance. The [composer](src/lib/server/chapter-knowledge.ts) applies these when a primary passage contains the relevant relationship. For academic operations an independent solver can inspect reviewed contextual evidence without seeing the proposed key. The PDF anchors the curriculum and option reasons. A separately attributed comparison can explain an external relationship. Its source ID and quoted support must belong to that reference. In earlier profiles external material retains its original limited role.
 
 | Source and role | Reusable distinction and boundary |
 | --- | --- |

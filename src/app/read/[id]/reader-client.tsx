@@ -19,7 +19,7 @@ import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
 import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { otherQuizGaps, quizPracticeNavigation } from "@/lib/client/quiz-practice-navigation";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
-import { prepareStudySource, summaryBoundaryContext } from "@/lib/client/learning-source";
+import { academicWitnesses, prepareStudySource, summaryBoundaryContext } from "@/lib/client/learning-source";
 import { createQuizBudgetInput } from "@/lib/client/quiz-budget-source";
 import { allocateQuizBudget, quizBudgetOperationId, quizBudgetOperationIdentity } from "@/lib/shared/quiz-budget";
 import { ArtifactPageLabel, artifactSourceNavigation } from "@/lib/client/artifact-source";
@@ -348,7 +348,7 @@ export default function ReaderClient({ id }: { id: string }) {
     setError(""); setNotice(""); setSheetOpen(true);
     setRunning({ stage: "Đang chuẩn bị tài liệu", done: 0, total: 1 });
     try {
-      const [config, account] = await Promise.all([api<{ missing: string[]; aiWorkers: number; boundedQuiz?: boolean; verifiedSummary?: boolean; knowledge?: boolean }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
+      const [config, account] = await Promise.all([api<{ missing: string[]; aiWorkers: number; boundedQuiz?: boolean; academicQuiz?: boolean; academicSummary?: boolean; verifiedSummary?: boolean; knowledge?: boolean }>("/api/config"), api<{ email: string }>("/api/auth/me")]);
       if (config.missing.includes("NVIDIA_API_KEY")) throw new Error("Add NVIDIA_API_KEY to .env.local before using AI.");
       setRunning({ stage: "Đang đọc toàn bộ tài liệu", done: 0, total: pdf.numPages });
       const preparedKey = `${account.email}:${id}:${file.md5Checksum}:${STUDY_RULE_VERSION}`;
@@ -391,9 +391,9 @@ export default function ReaderClient({ id }: { id: string }) {
       let budgetNonce;
       if (initial) {
         setRunning({ stage: "Đang lập phạm vi và ngân sách câu hỏi", done: 0, total: 1 });
-        budgetSource = await createQuizBudgetInput(initial.pages, initial.semanticPlan.coverage, initial.sections, initial.materials?.guides);
+        budgetSource = await createQuizBudgetInput(initial.pages, initial.semanticPlan.coverage, initial.sections, initial.materials?.guides, config.academicQuiz);
         budgetNonce = operationId;
-        const identity = quizBudgetOperationIdentity(budgetNonce, id, file.md5Checksum, allocateQuizBudget(budgetSource));
+        const identity = quizBudgetOperationIdentity(budgetNonce, id, file.md5Checksum, allocateQuizBudget(budgetSource, config.academicQuiz));
         const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
         operationId = quizBudgetOperationId(Array.from(new Uint8Array(hash), (value) => value.toString(16).padStart(2, "0")).join(""));
         if (controller.signal.aborted) return;
@@ -403,7 +403,8 @@ export default function ReaderClient({ id }: { id: string }) {
       let knowledgeId: string | undefined;
       if (intent === "fresh" && config.knowledge && (freshBounded || kind === "summary" && config.verifiedSummary)) {
         const study = initial ?? await prepareStudySource(pdf, pages, { kind, sourceFormat: "layout-v2", executionPlan: NEMOTRON_COMPACT_PLAN });
-        const selection = selectWitnesses(study.materials?.pages ?? study.pages, study.sections);
+        const selection = (kind === "quiz" ? config.academicQuiz : config.academicSummary) ?
+          academicWitnesses(study) : selectWitnesses(study.materials?.pages ?? study.pages, study.sections);
         if (selection.witnesses.length) {
           setRunning({ stage: "Đang đối chiếu ghi chú theo chương", done: 0, total: 1 });
           knowledgeId = (await api<{ id: string }>(knowledgePath, { method: "POST", signal: controller.signal,
@@ -439,7 +440,7 @@ export default function ReaderClient({ id }: { id: string }) {
       if (budget && (budget.ranges.length !== chunks.length || !workIndices.length))
         throw new Error("Phần nguồn chưa khớp ngân sách câu hỏi đã lưu. Mở lại tài liệu để tiếp tục.");
       if (!continuing && coverageQuiz && opened.dailyCallLimit !== undefined &&
-          (budget ? workIndices.length : semanticPlan.groups.length) * 5 > opened.dailyCallLimit) {
+          (budget ? workIndices.length : semanticPlan.groups.length) * (opened.operation?.academicProfile ? 9 : 5) > opened.dailyCallLimit) {
         setNotice(`${budget ? `Đã cấp ${budget.total} suất câu hỏi cho ${workIndices.length} phần học.` : `Tài liệu có ${semanticPlan.groups.length} phần học.`} Một lượt có thể vượt mức ${opened.dailyCallLimit} yêu cầu AI mỗi ngày (UTC). Margin lưu tiến độ để bạn có thể tiếp tục.`);
       }
       const sectionSizes = new Map(plannedSections.map((section) => [section.id,
@@ -481,7 +482,8 @@ export default function ReaderClient({ id }: { id: string }) {
       }
       async function learningStep<T extends object>(path: string, body: object, sectionTitle: string): Promise<T> {
         const payload = JSON.stringify(body);
-        let steps = coverageQuiz ? QUIZ_COVERAGE_CONTINUATION_STEPS :
+        const academic = opened.operation?.academicProfile;
+        let steps = academic ? (coverageQuiz ? 32 : 14) : coverageQuiz ? QUIZ_COVERAGE_CONTINUATION_STEPS :
           executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN ? QUIZ_REPAIR_CONTINUATION_STEPS : 2;
         for (let step = 0; step < steps; step++) {
           const response = await requestLearning<T | ChunkProgress>(path, payload);
@@ -680,6 +682,17 @@ export default function ReaderClient({ id }: { id: string }) {
         {!sourceNavigationAvailable && <p className="quiet">Dẫn chứng thuộc phiên bản PDF đã dùng khi tạo học liệu. Bạn vẫn có thể xem các trích đoạn đã lưu.</p>}
         {educationalCoverage && <div className={educationalCoverage.status === "incomplete" ? "coverage-warning" : "resource-meta"}>
           <p>Đã xử lý đến trang {active.coveredThroughPage ?? active.pageCount}/{active.pageCount} và lưu {questions.length} câu.</p>
+          {active.assessmentReview && <p>
+            Đã lưu {active.assessmentReview.theory} câu lý thuyết và {active.assessmentReview.clinical} câu lâm sàng.
+            {active.assessmentReview.clinicalTarget > 0 && <> Kế hoạch dự kiến {active.assessmentReview.clinicalTarget} ca có dữ kiện phân biệt.</>}
+            {active.assessmentReview.unresolved.length > 0 && <> Còn {active.assessmentReview.unresolved.length} vấn đề cần đối chiếu.</>}
+          </p>}
+          {active.assessmentReview && <details><summary>Quá trình kiểm tra</summary>
+            <p>Đã soạn {active.assessmentReview.drafted} bản nháp qua các lượt. Có {active.assessmentReview.withheld} lượt chưa qua kiểm tra. Trong bộ đã lưu, {active.assessmentReview.repaired} câu đã được sửa và kiểm lại.</p>
+          </details>}
+          {!!active.assessmentReview?.unresolved.length && <details><summary>Điểm cần đối chiếu</summary>
+            <ul>{active.assessmentReview.unresolved.map((item, index) => <li key={index}>{item}</li>)}</ul>
+          </details>}
           {educationalCoverage.budget ? <p>{educationalCoverage.covered}/{educationalCoverage.budget.allocated} suất đã có câu đạt.
             Đã lập phạm vi cho {educationalCoverage.budget.inspectedPages} trang.
             {educationalCoverage.budget.selectedPages !== undefined && <> Đã chọn {educationalCoverage.budget.selectedPages} trang đọc được trong {educationalCoverage.budget.selectedRanges} nhóm.
@@ -703,7 +716,17 @@ export default function ReaderClient({ id }: { id: string }) {
           `Đã xử lý ${active.coveredThroughPage || active.pageCount}/${active.pageCount} trang; một số phần chưa tạo được tóm tắt. `}Bản hoàn chỉnh trước đó, nếu có, vẫn được giữ trong Drive.
           {activeResumeOperation && <button className="text-link" disabled={!!running || !pdf}
             onClick={() => void run(active.kind, "resume", activeResumeOperation)}>Tiếp tục phần còn thiếu</button>}</div>}
-        {!usesExternalEvidence && <p className="resource-meta">{active.kind === "quiz"
+        {!!active.professionalNotes?.length && <details className="question-sources">
+          <summary>Đối chiếu chuyên môn · {active.professionalNotes.length}</summary>
+          {active.professionalNotes.map((note, index) => <div key={index}>
+            <p><a href={note.url} target="_blank" rel="noopener noreferrer">{note.title} ({note.year}) ↗</a> · Trang PDF {note.startPage}–{note.endPage}</p>
+            <p>{note.agreement === "conflicts" ? "Khác giáo trình" : note.agreement === "agrees" ? "Phù hợp với giáo trình" : "Bổ sung"} · {note.relationship}</p>
+            <p className="quiet">{note.applicability} {note.limitation}</p>
+            <p>Giáo trình</p><blockquote>{note.pdfQuote}</blockquote>
+            <p>Nguồn chuyên môn [{note.id}]</p><blockquote>{note.support}</blockquote>
+          </div>)}
+        </details>}
+        {!usesExternalEvidence && !active.professionalNotes?.length && <p className="resource-meta">{active.kind === "quiz"
           ? "Câu hỏi chọn lọc từ PDF; không thay thế việc đọc toàn bộ tài liệu."
           : "Tóm tắt từ văn bản PDF; chưa đối chiếu nguồn ngoài."}</p>}
         {usesExternalEvidence && (active.evidenceReferences?.length
@@ -760,7 +783,7 @@ export default function ReaderClient({ id }: { id: string }) {
                     <ArtifactPageLabel startPage={location.startPage} endPage={location.endPage} onOpenPage={openSourcePage} />
                     <blockquote>{location.excerpt}</blockquote>
                   </div>)}
-                </details>{"externalSources" in question && question.externalSources?.length ? <details className="question-sources"><summary>Nguồn ca lâm sàng tham khảo · {question.externalSources.length}</summary><p className="quiet">Nguồn ca dùng để dựng tình huống học tập. Đáp án vẫn cần được đối chiếu với PDF; ca riêng lẻ không phải khuyến cáo chung.</p>{question.externalSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a>{source.license ? ` · ${source.license}` : ""}</p>)}</details> : null}{"assessmentMethodSources" in question && question.assessmentMethodSources?.length ? <details className="question-sources"><summary>Nguồn phương pháp AI ghi nhận</summary><p className="quiet">Nguồn chỉ gợi ý cách đặt câu; mức độ AI áp dụng chưa được xác minh và đáp án phải đối chiếu với PDF.</p>{question.assessmentMethodSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a></p>)}</details> : null}</div>}
+                </details>{"externalSources" in question && question.externalSources?.length ? <details className="question-sources"><summary>Nguồn chuyên môn · {question.externalSources.length}</summary><p className="quiet">{active.assessmentReview ? "Phần đối chiếu ghi rõ nguồn riêng và giới hạn áp dụng." : "Nguồn ca dùng để dựng tình huống học tập. Đáp án vẫn cần được đối chiếu với PDF."}</p>{question.professionalCheck && <><p>{question.professionalCheck.contribution}</p><blockquote>{question.professionalCheck.support}</blockquote></>}{question.externalSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a>{source.license ? ` · ${source.license}` : ""}</p>)}</details> : null}{"assessmentMethodSources" in question && question.assessmentMethodSources?.length ? <details className="question-sources"><summary>Nguồn phương pháp AI ghi nhận</summary><p className="quiet">Nguồn chỉ gợi ý cách đặt câu; mức độ AI áp dụng chưa được xác minh và đáp án phải đối chiếu với PDF.</p>{question.assessmentMethodSources.map((source, sourceIndex) => <p key={`${source.url}-${sourceIndex}`}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ({source.year}) ↗</a></p>)}</details> : null}</div>}
             </section>;
           })}
           {quizPageCount > 1 && <div className="quiz-pagination"><button className="button secondary" onClick={() => { setQuizPage((page) => Math.max(0, page - 1)); setSubtopic(""); }} disabled={quizPage === 0}>← Bài trước</button><span>{quizPage + 1} / {quizPageCount} bài</span><button className="button secondary" onClick={() => { setQuizPage((page) => Math.min(quizPageCount - 1, page + 1)); setSubtopic(""); }} disabled={quizPage >= quizPageCount - 1}>Bài tiếp →</button></div>}

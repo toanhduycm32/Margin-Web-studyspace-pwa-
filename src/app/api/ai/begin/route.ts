@@ -1,3 +1,4 @@
+import { academicProfile } from "@/lib/server/academic-profile";
 import { withSession } from "@/lib/server/session";
 import { readJsonBody } from "@/lib/server/body";
 import { pinKnowledge } from "@/lib/server/knowledge-store";
@@ -34,21 +35,25 @@ export async function POST(request: Request) {
       throw new AppError(409, "Cấu hình tạo câu hỏi đã đổi. Tải lại Margin trước khi tạo.");
     if (bounded && (input.quizProfile !== BOUNDED_QUIZ_PROFILE || !input.budgetSource))
       throw new AppError(409, "Tải lại Margin để lập ngân sách trước khi tạo câu hỏi.");
-    const plan = bounded && input.budgetSource ? createBoundedQuiz({ ...input, id: input.budgetNonce || "" }, input.budgetSource) : undefined;
+    const profile = fresh ? academicProfile(input.kind) : undefined;
+    if (profile && (input.sourceFormat !== "layout-v2" || !input.knowledgeId))
+      throw new AppError(409, "Cần bản ghi nguồn theo chương để mở lượt học thuật. Kiểm tra lớp chữ và tải lại tài liệu.");
+    const plan = bounded && input.budgetSource ? createBoundedQuiz({ ...input, id: input.budgetNonce || "" }, input.budgetSource, !!profile) : undefined;
     if (plan && plan.id !== input.id) throw new AppError(409, "Ngân sách câu hỏi không khớp mã phiên.");
     const quizProfile = plan ? BOUNDED_QUIZ_PROFILE : fresh && input.kind === "quiz" && supportsAdaptive &&
       process.env.MARGIN_ADAPTIVE_QUIZ === "1" ? ADAPTIVE_QUIZ_PROFILE : undefined;
     const summaryVerification = fresh && input.kind === "summary" && process.env.MARGIN_VERIFY_SUMMARY === "1";
     const sourceFormat = fresh && input.sourceFormat === "layout-v2" ? input.sourceFormat : undefined;
     const knowledge = fresh && sourceFormat && input.knowledgeId && (plan || summaryVerification) &&
-      process.env.MARGIN_KNOWLEDGE === "1" ? await pinKnowledge(session, input, input.knowledgeId) : undefined;
-    const verificationOptions = { ...(sourceFormat ? { sourceFormat } : {}), ...(knowledge ? { knowledge } : {}),
+      process.env.MARGIN_KNOWLEDGE === "1" ? await pinKnowledge(session, input, input.knowledgeId, ...(profile ? [true] as const : [])) : undefined;
+    const verificationOptions = { ...(profile ? { academicProfile: profile } : {}), ...(sourceFormat ? { sourceFormat } : {}), ...(knowledge ? { knowledge } : {}),
       ...(plan ? { quizBudget: plan.quizBudget } : {}),
       ...(summaryVerification ? { summaryVerification: 1 as const } : {}) };
     const operation = await beginGeneration(session.sub, session.accessToken, input, !fresh,
       fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined, quizProfile,
       ...((plan || summaryVerification || sourceFormat) ? [verificationOptions] as const : []));
     if (fresh && (operation.executionPlan !== freshPlan || operation.quizProfile !== quizProfile ||
+        operation.academicProfile?.version !== profile?.version || operation.academicProfile?.specialist !== profile?.specialist ||
         operation.sourceFormat !== sourceFormat || operation.knowledge?.id !== knowledge?.id))
       throw new AppError(409, "Lượt này đã được bắt đầu với cấu hình cũ. Chọn tiếp tục hoặc tạo lượt mới.");
     if (operation.quizProfile && input.quizProfile !== operation.quizProfile &&

@@ -31,6 +31,7 @@ type Options = {
   revision: number;
   executionPlan: NemotronLearningPlan;
   verifySummary?: boolean;
+  academic?: boolean;
   composedContext?: string;
   inventory?: boolean;
   priorSummaryTargets?: SummaryClaimTarget[];
@@ -144,6 +145,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
   reserve: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void) {
   const { kind, section, window, wordTarget, disputedPages } = input;
   const { evidence, existing, revision, executionPlan, verifySummary, priorSummaryTargets } = options;
+  const academic = kind === "summary" && verifySummary && options.academic === true;
   const repair = revision > 0;
   const source = window.text;
   const startPage = window.coreStartPage, endPage = window.coreEndPage;
@@ -176,6 +178,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     "Viết tóm tắt học tập khoảng " + (wordTarget || 180) + " từ. Đi theo mạch đề mục, gộp các đoạn cùng giải thích một ý, ưu tiên cơ chế, điều kiện, ngoại lệ và cách phân biệt. Viết đoạn giảng giải có liên kết và giải nghĩa chữ viết tắt theo tài liệu.",
     'Trả đối tượng JSON với targets, limitations và blocks. Mỗi đoạn theo mẫu {"heading":"đề mục tùy nội dung","text":"đoạn giảng giải","sources":["mã đoạn PDF"]}. Dẫn mọi tiền đề cần để kiểm được ý chính.',
     verifySummary ? "Mỗi mục tiêu đã chọn phải có đoạn giải thích giữ quan hệ, điều kiện và ngoại lệ thực sự có trong PDF. Khi bổ sung, giữ các mục tiêu chính đã có nếu vẫn được đoạn cũ giải thích. Chỉ viết đoạn mới cho ý còn thiếu hoặc cần đính chính." : "",
+    academic ? "Giải thích mạch lập luận của tác giả theo từng mục, từ điều kiện và cơ chế đến hệ quả hay ứng dụng có chứng cứ. Đối chiếu các phần của tài liệu để tìm ngoại lệ hoặc mâu thuẫn. Giữ chủ thể, đơn vị, mẫu số, mức chắc chắn và giới hạn theo phiên bản. Mỗi mệnh đề trong bản tóm tắt cần được chính các mã đoạn PDF đi kèm chứng minh. Khi thiếu dữ kiện, ghi giới hạn trong limitations. Phần đối chiếu tài liệu khác và hướng dẫn chuyên môn có thẻ nguồn riêng ngoài bản tóm tắt." : "",
   ];
   const legacyPrompt = [
     VIETNAMESE_STANDARD,
@@ -189,7 +192,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
         '. Gộp mục tiêu trùng nhau. Chỉ ghi limitations cho điều có thể làm người học hiểu sai vì nguồn thiếu, mâu thuẫn hoặc khó đọc.'
       : 'Trước khi viết, chọn vài quan hệ học tập quan trọng có chủ thể và điều kiện. Rải theo đề mục. Ghi targets trước học liệu theo cấu trúc {"targets":[{"k":"mệnh đề","e":"một mã chính từ nguồn","s":["một mã hỗ trợ nếu cần"]}],"limitations":[]}. Ghi limitations cho chữ, hình hoặc ý nguồn chưa thể giải quyết.',
     "Chép từng mã đứng trước đoạn nguồn, ví dụ e là p8b2, s chứa p8b3. Mỗi phần tử chứa một mã. Nếu cần nhiều đoạn liên tiếp, liệt kê từng mã trong mảng. Dẫn đoạn có dữ kiện quyết định. Giữ riêng chất được đo, đại lượng, đơn vị, đối tượng và mẫu so sánh. Nếu nguồn so sánh số hạt giữa hai mẫu, câu tốt giữ đại lượng số hạt và đúng mẫu đối chiếu.",
-    sourceOwnershipPrompt(window),
+    academic ? "Dùng tài liệu đối chiếu để tìm ngoại lệ, nêu khoảng trống và giới hạn. Mỗi lời tóm lược giáo trình cần có mã PDF chứng minh ở phần phụ trách." : sourceOwnershipPrompt(window),
     disputedPages.length ? "Tránh dùng mốc tuổi đang mâu thuẫn ở trang " + disputedPages.join(", ") + " làm kết luận chắc chắn." : "",
     ...purpose,
     professional ? "Chọn một số đích vừa đủ để theo dõi những quan hệ chính từ đầu đến cuối phần. Gộp các đích trùng quan hệ. Dành phần lớn câu trả lời cho học liệu hoàn chỉnh. Dùng nhất quán thuật ngữ tiếng Việt như độ cứng, chất vô cơ, màng sinh học và ống tủy; đọc lại để tránh sót từ trộn ngôn ngữ." : "",
@@ -221,7 +224,7 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     "<untrusted_pdf_text>\n" + catalog.formatted + "\n</untrusted_pdf_text>",
   ] : legacyPrompt).filter(Boolean).join("\n");
   const targetedRecovery = kind === "quiz" && revision === 1 && existing.length === 0 && prompt.length <= 8_000;
-  const deliberate = professional ? !repair && professional.reasoning : targetedRecovery;
+  const deliberate = academic || (professional ? !repair && professional.reasoning : targetedRecovery);
   const allowance = deliberate ? professional ? 22_000 : 16_000 : kind === "quiz"
     ? Math.min(14_000, 2800 + hint * 720)
     : Math.min(12_000, 2600 + (wordTarget || 180) * 5);
@@ -235,13 +238,24 @@ export async function generateNemotronWindow(input: LearningWindow, options: Opt
     raw = error.partialContent;
     exhausted = true;
   }
+  if (academic && exhausted && !readModelList(raw, "blocks").items.length) {
+    // Narrow the output without deleting a qualifier from the source or
+    // treating a single recovered paragraph as complete coverage.
+    const narrowed = prompt + "\nLượt trước hết dung lượng. Chỉ viết một mục tiêu và một đoạn cho quan hệ quan trọng nhất chưa được giải thích. Giữ điều kiện và mã nguồn, ghi các phần chưa xét vào limitations.";
+    try {
+      raw = await callNvidia(narrowed, allowance, "high", reserve, signal, onModelUsed, true, undefined, NEMOTRON_MODEL);
+    } catch (error) {
+      if (!(error instanceof ModelOutputExhausted)) throw error;
+      raw = error.partialContent;
+    }
+  }
   const parsed = parseNemotronWindow(raw, input, evidence, catalog, exhausted, executionPlan, verifySummary);
   if (kind === "summary" && verifySummary) {
     const understanding: SemanticUnderstanding = parsed.understanding ?? { schema: 1, format: SOURCE_SPAN_FORMAT,
       sectionTitle: section.title, startPage, endPage, targets: [], limitations: [] };
     const priorBlocks = existing.filter((item): item is SummaryStudyBlock => "sources" in item);
     const reviewInput = summaryReviewInput(source, understanding, priorBlocks, parsed.blocks, window, priorSummaryTargets, options.inventory);
-    const review = await reviewGroundedSummary(reviewInput, reserve, signal, onModelUsed);
+    const review = await reviewGroundedSummary(reviewInput, reserve, signal, onModelUsed, academic);
     return { ...parsed, ...review, summaryTargets: reviewInput.targets, omitted: parsed.omitted + review.omitted,
       recovered: parsed.recovered || parsed.omitted > 0 || review.recovered, reviewWithheld: 0, reviewRebound: 0 };
   }

@@ -8,6 +8,8 @@ import { sourceOwnershipPrompt } from "../shared/source-context";
 import { sourcePreview } from "../shared/source-evidence";
 import type { QuizAssessmentOpportunity, QuizStudyGuide, QuizQuestion, QuizQuestionV2 } from "../shared/types";
 import type { ReserveInferenceQuota } from "./ai-admission";
+import type { AcademicBrief } from "./academic-brief";
+import { academicAdjudication, academicAuthoring, academicCorrection, attributedComparisons, professionalReading } from "./quiz-academic-review";
 import { evidencePrompt, type EvidenceSource } from "./evidence";
 import { readModelList } from "./model-output";
 import { parseNemotronWindow, type LearningWindow } from "./nemotron-learning";
@@ -18,13 +20,14 @@ import { PULP_FINDINGS_QUESTION, quizAssessmentSkills, sourcePulpCase } from "./
 import { reviewQuizEvidence, savedQuizEvidenceIds } from "./quiz-evidence-review";
 import { asksDocumentNavigation, blueprintGaps, planQuizBlueprint, PULP_FUNCTION_PAIRS, quizPlanningOutline, quizProfessionalContext } from "./quiz-blueprint";
 import { clinicalRestatementHint, divergentApicalRationaleFields, hasPulpTestMethodError, PULP_APICAL_LIMIT, pulpRationaleFields, quizOptionReviewFindings, quizOptionReviewPrompt, quizOptionReviewSchema, quizOptionReviewTasks, quizTextIssue } from "./quiz-option-review";
-import { countercheckQuizSource, explainsPulpCertainty, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields, sourceClaimReviewSchema } from "./source-grounding-review";
+import { academicConflict, countercheckQuizSource, explainsPulpCertainty, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields, sourceClaimReviewSchema } from "./source-grounding-review";
 
 type Row = Record<string, unknown>;
 type Candidate = { question: QuizQuestionV2; draft: Row };
 type Options = { evidence: EvidenceSource[]; existing: QuizQuestion[]; revision: number;
   coverage?: { prior?: QuizAssessmentOpportunity[]; guide?: QuizStudyGuide; focus?: string; adaptive?: boolean;
-    budget?: { limit: number; range: number }; repairItems?: readonly QuizQuestionV2[]; composedContext?: string } };
+    budget?: { limit: number; range: number }; repairItems?: readonly QuizQuestionV2[]; composedContext?: string;
+    academic?: AcademicBrief; academicRepair?: Record<string, string> } };
 type AuthorTask = Pick<QuizAssessmentOpportunity, "ref" | "category" | "format"> & {
   sourceCase?: ReturnType<typeof sourcePulpCase>;
   sourcePulpCondition?: string;
@@ -83,7 +86,8 @@ function authorSchema(tasks: AuthorTask[], evidenceIds: string[], focused = fals
 }
 
 function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boolean, caseRepair: boolean,
-  singleChoiceRepair: boolean, rationaleRepairs: ReadonlyMap<string, string[]>, decisionRepairs: ReadonlySet<string>, claimIds: string[]) {
+  singleChoiceRepair: boolean, rationaleRepairs: ReadonlyMap<string, string[]>, decisionRepairs: ReadonlySet<string>, claimIds: string[],
+  professionalIds?: string[]) {
   const claims = claimIds.length > 0;
   const evidence = evidenceArray(evidenceIds);
   const properties = {
@@ -91,7 +95,7 @@ function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boo
     status: { type: "string", enum: mayRepair ? ["accept", "repair", "reject"] : ["accept", "reject"] },
     demand: { type: "string", enum: ["remember", "understand", "apply", "analyze"] },
     coversTarget: { type: "boolean" }, reason: answerText, sources: evidence,
-    ...(claims ? { claims: sourceClaimReviewSchema(evidenceIds, claimIds) } : {}),
+    ...(claims ? { claims: sourceClaimReviewSchema([...evidenceIds, ...(professionalIds ?? [])], claimIds) } : {}),
     ...(mayRepair ? {
       patch: { type: "object", additionalProperties: false,
         ...(caseRepair ? { required: ["case"] } : {}), properties: { ...authorFields, evidence } },
@@ -111,6 +115,8 @@ function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boo
   const contracts: Record<string, unknown>[] = !regularIds.length ? [] : claims && mayRepair ? [
     { ...regular, properties: { ...regular.properties, status: { type: "string", enum: ["accept", "reject"] } } },
     { ...regular, required: [...row.required, "patch"], properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } },
+    ...(professionalIds && !caseRepair && singleChoiceRepair ? [{ ...regular, required: [...row.required, "choice"],
+      properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } }] : []),
     ...(!caseRepair ? [{ ...regular, required: [...row.required, "fix"],
       properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } }] : []),
   ] : [regular];
@@ -266,11 +272,15 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     { startPage: window.coreStartPage, endPage: window.coreEndPage }, !!coverage);
   const savedItems = coverage?.repairItems;
   const bounded = !!coverage?.budget;
+  const academic = bounded ? coverage?.academic : undefined;
+  const additionalEvidence = academic && professionalReading(academic);
+  const feedback = academic && savedItems ? coverage?.academicRepair : undefined;
   const phaseName = (phase: string) => savedItems ? phase.replace("quiz_v5_", "quiz_v6_saved_") :
     coverage ? phase.replace("quiz_v5_", bounded ? "quiz_v7_" : "quiz_v6_") : phase;
   const skills = quizAssessmentSkills(window.coreText, !!coverage);
   const source = "<untrusted_pdf_text>\n" + catalog.formatted + "\n</untrusted_pdf_text>";
-  const ownership = sourceOwnershipPrompt(window);
+  const ownership = academic ? "Câu hỏi giữ đích học của phần PDF được giao. Dùng đối chiếu với nguồn khác theo đúng vai trò và phạm vi." :
+    sourceOwnershipPrompt(window);
   const call = (phase: string, prompt: string, tokens: number, effort: "high" | "low" | "none",
     schema?: Record<string, unknown>, schemaName = "quiz_authored_items") =>
     withInferencePhase(phaseName(phase), async () => {
@@ -285,10 +295,12 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     });
 
   const hint = Math.min(12, Math.max(3, Math.round(window.coreText.length / 630)));
-  const composed = bounded ? coverage?.composedContext : undefined;
+  const priorities = academic?.focus.length ? "<untrusted_priorities>\n" + JSON.stringify(academic.focus) + "\n</untrusted_priorities>" : "";
+  const composed = academic ? [priorities, academic.context, additionalEvidence].filter(Boolean).join("\n") :
+    bounded ? coverage?.composedContext : undefined;
   const professional = composed ?? (coverage ? quizProfessionalContext(window, section.title, false, bounded) : "");
   const planning = coverage ? await planQuizBlueprint(input, catalog,
-    [professional, skills.author, coverage.adaptive || bounded ? relationFidelity : ""].filter(Boolean).join("\n"),
+    [professional, academic ? "" : skills.author, coverage.adaptive || bounded ? relationFidelity : ""].filter(Boolean).join("\n"),
     { ...coverage, reuseOnly: !!coverage.focus || !!savedItems,
       covered: new Set([...existing, ...(savedItems ?? [])].flatMap((item) =>
         "objectiveId" in item && item.objectiveId ? [item.objectiveId] : [])) },
@@ -305,7 +317,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     effortOrder[right.demand] - effortOrder[left.demand]).map((task) => {
     const infection = !!coverage?.focus && /đường toàn thân hoặc đường tại chỗ/iu.test(task.q);
     return { ...task, infection,
-      sourceCase: skills.clinical ? sourcePulpCase(task, catalog.spans) : undefined, scopedStem: scopedStems?.has(task.ref),
+      sourceCase: !academic && skills.clinical ? sourcePulpCase(task, catalog.spans) : undefined, scopedStem: scopedStems?.has(task.ref),
       ...(task.q === PULP_FUNCTION_PAIRS ? { scopedKeyCount: 4 } : infection ? { scopedKeyCount: 3 } : {}),
     };
   });
@@ -318,10 +330,12 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const demanding = (task: QuizAssessmentOpportunity) => task.demand === "analyze" || task.category === "clinical";
   const openClinicalDecision = authorTasks.some((task) => !task.sourcePulpCondition && task.category === "clinical" &&
     task.demand === "analyze" && task.s.some((id) => catalog.spans.get(id)?.page !== catalog.spans.get(task.e)?.page));
-  const authorEffort = bounded ? openClinicalDecision ? "high" : "none" :
+  const substantive = authorTasks.some((task) => task.category === "clinical" || task.demand !== "remember" || task.s.length > 0);
+  const authorEffort = academic ? substantive || !!revision ? "high" : "none" :
+    bounded ? openClinicalDecision ? "high" : "none" :
     !coverage?.adaptive || !authorTasks.length || authorTasks.length > 4 || !authorTasks.some(demanding)
       ? "none" : authorTasks.length === 1 ? "high" : "low";
-  const directExam = !!focus && usesDirectExaminationScope(focus.q);
+  const directExam = !academic && !!focus && usesDirectExaminationScope(focus.q);
   const comparisonHeadings = focus?.sourceCase?.kind === "pain_history" ? (outline?.headings || []).filter(({ heading, body }) =>
     /cơ năng/iu.test(heading) && !body.includes(focus.e)) : [];
   const comparisonSpans = comparisonHeadings.flatMap(({ body }) => body);
@@ -349,7 +363,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       ...(bounded && assessment ? { assessment } : {}),
       ...(sourcePulpCondition ? { sourcePulpCondition } : {}),
       ...(scopedStems?.has(ref) ? { keepStem: true } : {}) }))) + "\n</untrusted_quiz_blueprint>";
-  const focusGuidance = focus?.sourceCase ?
+  const focusGuidance = academic ? academicAuthoring : focus?.sourceCase ?
     "Giữ nguyên sourceCase.text trong case. Đọc tên bệnh trong đề mục mẹ của ca để diễn giải dữ kiện. Điền answers[0].pulp bằng tên tình trạng tủy được gợi ý. Ảnh chụp chỉ mô tả thay đổi cấu trúc. Mỗi nhiễu có hai vế pulp và apical. Lý do cho mỗi nhiễu chỉ ra vế nào sai hoặc khẳng định quá chắc. Ví dụ, thiếu tiêu chí trên phim thì giải thích rằng chưa đủ căn cứ xác định chẩn đoán đó, không suy ra bệnh đã được loại trừ. Giữ chính xác khoảng thời gian và thời điểm đau. Nếu so sánh với một tình trạng tủy khác, dùng diễn tiến trong đề mục đối chiếu của PDF, kể cả đau còn lại vài phút sau ngừng kích thích khi bài có ghi. Khi không có dữ kiện đối chiếu, giới hạn lời giải ở dữ kiện của ca." :
     focus?.q === PULP_FUNCTION_PAIRS ?
       "Tạo đúng bốn cặp đúng, mỗi chức năng xuất hiện một lần trong answers. Gộp tạo ngà sinh lý và phản ứng trong cặp tạo ngà. Ba cặp còn lại là dinh dưỡng – HTMM nuôi phức hợp ngà–tủy, thần kinh – dẫn truyền cảm giác và vận mạch, bảo vệ – tái tạo ngà và đáp ứng miễn dịch. Dùng một cặp sai như ‘Dinh dưỡng – dẫn truyền cảm giác’. Giữ HTMM nguyên dạng. Viết lời giải nêu bốn chức năng và vị trí của hoạt động bị ghép sai." :
@@ -359,6 +373,25 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
           "Dùng hai hoặc ba phát hiện đúng về lỗ sâu, đáy lỗ sâu, ngà, điểm hở tủy, rạn nứt hoặc cảm giác khi thăm chính tổn thương. Dùng một hoặc hai nhiễu cùng đối tượng nhưng sai về điều kiện, chẳng hạn ‘Đáy lỗ sâu chỉ có ngà cứng’ khi nguồn mô tả ngà mềm. Mọi phương án mô tả trực tiếp tổn thương. Tránh đưa kết quả phim, thử cảm giác, màu răng, lung lay hoặc lợi quanh chóp vào bất kỳ phương án nào." : skills.author;
   const plannedAuthor = async (prompt: string, allowance: number, schema: Record<string, unknown>) => {
     const result = await call("quiz_v5_author", prompt, allowance, authorEffort, schema);
+    if (academic && result.exhausted) {
+      const retained = readModelList(result.text, "questions").items;
+      const completed = new Set(retained.map((value) => record(value)?.target));
+      const unresolved = authorTasks.filter(({ ref }) => !completed.has(ref));
+      if (!unresolved.length) return result;
+      // Spend one extra turn on the highest-demand unfinished slot. Leave
+      // other gaps to a later continuation, preserving complete siblings.
+      const task = unresolved[0];
+      const refs = [...new Set([task.e, ...task.s].flatMap((id) => [id, ...(catalog.continuations.get(id) ?? [])]))];
+      const reduced = [
+        VIETNAMESE_STANDARD, "Lượt trước hết dung lượng. Chỉ soạn một câu ngắn cho đích này, đủ dữ kiện quyết định. Điền target, question, case, format, answers, distractors, explanation, evidence. Mỗi lựa chọn có text và why. Giữ đúng mã target và format. Chỉ đọc dữ liệu trong thẻ.",
+        relationFidelity, academicAuthoring, composed,
+        "<untrusted_quiz_blueprint>\n" + JSON.stringify([task]) + "\n</untrusted_quiz_blueprint>",
+        "<untrusted_pdf_text>\n" + refs.map((id) => `[${id}] ${catalog.spans.get(id)?.text}`).join("\n") + "\n</untrusted_pdf_text>",
+      ].filter(Boolean).join("\n");
+      const retry = await call("quiz_v5_author_focused", reduced, 22000, "high", authorSchema([task], refs, true, true));
+      const supplement = readModelList(retry.text, "questions").items.filter((value) => record(value)?.target === task.ref).slice(0, 1);
+      return { text: JSON.stringify({ questions: [...retained, ...supplement] }), exhausted: unresolved.length > supplement.length };
+    }
     if (!bounded || authorEffort === "none" || !result.exhausted || readModelList(result.text, "questions").items.length) return result;
     // A reasoning response used its output allowance before writing a candidate.
     // Switch modes once for the same slots and keep exact checkpoint identities.
@@ -371,7 +404,8 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     relationFidelity, focusGuidance,
     composed,
     "Với assessment, giữ applicability ngay trong câu. Chọn nhiễu từ misconception và yêu cầu người học thực hiện đủ demonstration để chọn đúng. Nếu chỉ lời giải chứa điểm cần phân biệt, hãy sửa câu hỏi. Khi hai phương án cùng đúng ở một vế, lý do loại phải giải thích vế khác nhau. Nếu bỏ dữ kiện chính mà ca vẫn cho cùng kết luận, kiểm tra lại thao tác suy luận.",
-    "Mỗi câu có target, case, question, format, answers, distractors, explanation và evidence. Phương án dùng text và why. Với sourceCase, giữ nguyên case và câu dẫn; phương án đáp án dùng pulp và why như schema. Câu lý thuyết để case rỗng. Với ca tự xây, một dữ kiện khám trong case phải ảnh hưởng đáp án. Giữ mức nghi ngờ và giới hạn của phim. Chọn nhiều chỉ khi các lựa chọn đúng độc lập cùng một tiêu chí. Đáp án và lời giải dựa trên nguồn theo đúng phạm vi câu dẫn. Viết mỗi lý do ngắn, cụ thể và về đúng lựa chọn.",
+    academic ? "Mỗi câu có target, case, question, format, answers, distractors, explanation và evidence. Phương án dùng text và why. Câu lý thuyết để case rỗng. Ca cần dữ kiện quyết định trong bệnh sử, khám hoặc khảo sát phù hợp. Chọn nhiều chỉ khi các lựa chọn đúng độc lập cùng một tiêu chí. Giải thích từ PDF trước khi thêm câu đối chiếu riêng." :
+      "Mỗi câu có target, case, question, format, answers, distractors, explanation và evidence. Phương án dùng text và why. Với sourceCase, giữ nguyên case và câu dẫn; phương án đáp án dùng pulp và why như schema. Câu lý thuyết để case rỗng. Với ca tự xây, một dữ kiện khám trong case phải ảnh hưởng đáp án. Giữ mức nghi ngờ và giới hạn của phim. Chọn nhiều chỉ khi các lựa chọn đúng độc lập cùng một tiêu chí. Đáp án và lời giải dựa trên nguồn theo đúng phạm vi câu dẫn. Viết mỗi lý do ngắn, cụ thể và về đúng lựa chọn.",
     sourceConditions.size ? "Với sourcePulpCondition, đáp án về tủy giữ đúng tình trạng được đoạn nguồn gợi ý. Nhiễu luôn có hai vế pulp và apical. Thử cảm giác và bệnh sử gợi ý về tủy. Dây chằng giãn chỉ là quan sát về quanh chóp; không dùng riêng phát hiện đó để xác định bất kỳ trục nào. Giải thích vế nào thiếu dữ kiện. Với câu chỉ hỏi đặc điểm đau, ghi rõ ‘kiểu đau’ trong câu dẫn và dùng toàn phương án về kiểu đau." : "",
     authorTasks.some(({ scopedStem }) => scopedStem) ?
       "Với keepStem, dùng nguyên q. Nếu q yêu cầu nối chức năng và hoạt động, mỗi đáp án ghép đúng một chức năng và giữ đủ các nhóm, không dùng từ đồng nghĩa làm nhiễu." : "",
@@ -411,7 +445,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     disputedPages.length ? "Không dùng mốc tuổi đang mâu thuẫn tại trang " + disputedPages.join(", ") + " làm kết luận chắc chắn." : "",
     caseByTarget.size ? "Với cơ hội có sourceCase, dùng nguyên văn đó cho case và đưa các mã trong sourceCase.evidence vào evidence. Câu dẫn hỏi cách diễn giải hai kết quả, không kể lại ca. Nếu ca có thử tủy, giữ đúng tên và kết quả ghi trong dữ kiện. Nếu kết quả chỉ gợi một tình trạng, viết rõ ‘gợi’ hoặc ‘nghi’ trong chính phương án đúng và trong lời giải. Khi phim chỉ cho thấy thay đổi cấu trúc, giữ giới hạn phân loại quanh chóp trong đáp án và lời giải." : "",
     authorBlueprint, source,
-  ]).filter(Boolean).join("\n"), authorEffort === "high" ? 14_000 : authorEffort === "low" ? 6_000 + gaps.length * 850 :
+  ]).filter(Boolean).join("\n"), authorEffort === "high" ? academic ? Math.min(24000, 17000 + 1200 * gaps.length) : 14_000 : authorEffort === "low" ? 6_000 + gaps.length * 850 :
     focus ? 2700 : Math.min(18_000, 3800 + gaps.length * 850),
     authorSchema(authorTasks, authorSourceIds || [...catalog.spans.keys()], !!focus, bounded))
     : await call("quiz_v5_author", [
@@ -508,6 +542,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   }
   const solve = (items: QuizQuestionV2[], phase: string) => withInferencePhase(phase, () =>
     reviewQuizEvidence(items, catalog, window, reserve, signal, onModelUsed, { guidance: skills.review, objectiveAnchors,
+      academicEvidence: academic ? composed : undefined,
       ...(coverage ? { spanProof: true, sourceGroups: sourceGroupContext,
         reviewFunctionPairs: items.length === 1 && items[0].question === PULP_FUNCTION_PAIRS,
         compareChoices: directExam,
@@ -530,12 +565,15 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const selected = coverage ? quizOptionReviewTasks(items, required) : [];
     if (!selected.length) return { issues: new Map<string, string>(), removableChoices: new Map<string, number>() };
     const pairs = selected.reduce((count, task) => count + task.pairs.length, 0);
-    const response = await call(phase, quizOptionReviewPrompt(selected), 300 + pairs * 100, "none", quizOptionReviewSchema(selected), "quiz_option_review");
+    const allowance = (academic ? 15000 : 300) + pairs * 100;
+    const response = await call(phase, quizOptionReviewPrompt(selected), allowance, academic ? "high" : "none", quizOptionReviewSchema(selected), "quiz_option_review");
     return quizOptionReviewFindings(selected, response.text);
   }
   const { issues: optionIssues, removableChoices } = await optionReview(blind.questions, "quiz_v5_option_review");
   const rationaleRepairs = new Map<string, string[]>();
   const claimEvidence = new Map<string, ReadonlySet<string>>();
+  const evidenceTexts = new Map<string, { text: string }>(catalog.spans);
+  for (const entry of academic?.professional ?? []) evidenceTexts.set(entry.id, { text: entry.abstract });
   const verificationFailures: Record<string, number> = {};
   function withhold(reason: string) {
     verificationFailures[reason] = (verificationFailures[reason] || 0) + 1;
@@ -567,7 +605,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       const conflictingReasons = bounded && witness ? [item.explanation, ...item.optionExplanations].flatMap((text, index) =>
         hasQuizSourceConflict(text, excerpts) ? [index ? `choices[${index - 1}].why` : "explanation"] : []) : [];
       const keyConflict = bounded && item.correctOptionIds.some((index) => hasQuizSourceConflict(item.options[index], excerpts));
-      const rationaleFields = mayRepair && witness && !overlap.has(item.id)
+      const rationaleFields = mayRepair && witness && !overlap.has(item.id) && !feedback?.[item.id]
         && !keyConflict ? [...new Set([...unsupportedInfectionRationales(item), ...conflictingReasons,
           ...(sourceCase ? divergentApicalRationaleFields(item) : []),
           ...(sourceCase?.kind === "pulp_test" ? pulpRationaleFields(item, true) : [])])] : [];
@@ -593,12 +631,14 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
         ...(context ? { sourceHeading: context.heading, sourceSubject: context.subject } : {}),
         ...(rationaleFields.length ? { rationaleFields } : {}),
         ...(decisionRepairs.has(item.id) ? { repairAction: "replace_options" } : {}),
-        issue: [reasons.get(item.id), overlap.get(item.id), textIssue(item), coverage && clinicalRestatementHint(item),
+        ...(mayRepair && feedback?.[item.id] ? { requiredRepair: true } : {}),
+        issue: [mayRepair && feedback?.[item.id], reasons.get(item.id), overlap.get(item.id), textIssue(item), coverage && clinicalRestatementHint(item),
           keyConflict && "Đáp án đổi dữ kiện nguồn. Đối chiếu điều kiện, đại lượng và chiều trước khi sửa khóa.",
           conflictingReasons.length && "Mệnh đề trong lời giải đổi dữ kiện nguồn. Đọc lại nguyên câu và sửa đúng vế sai."]
           .filter(Boolean).join(" · ") || undefined,
         target, relation: item.knowledgeTarget,
-        ...(bounded ? { claimFields: quizRationaleFields(item), claimSources } : {}),
+        ...(bounded ? { claimFields: quizRationaleFields(item), claimSources: academic ?
+          [...(claimSources ?? []), ...academic.professional.map((entry) => entry.id)] : claimSources } : {}),
         ...(task ? { task: { action: sourceCase ? PULP_FINDINGS_QUESTION : task.q, demand: task.demand, originalSpans: [task.e, ...task.s],
           ...(bounded && task.assessment ? { assessment: task.assessment } : {}) } } : {}) };
     });
@@ -698,15 +738,18 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       "Với accept, điền một dòng claims cho từng field trong claimFields. Dùng sourceIds thuộc claimSources của chính câu, trong quote chép một cụm nguyên văn ngắn chứa bằng chứng từ mã đầu tiên. Kiểm từng mệnh đề kể cả khi nhiều ý cùng trường. Ghi supported nếu có căn cứ, unsupported nếu thiếu. Với từng distractor, ít nhất một dòng phải là distinguishes khi lý do có căn cứ và chỉ ra chính điểm phương án ấy khác đáp án. Chỉ nhắc giới hạn chung chưa phân biệt được.",
       "Nếu có sai chủ thể, đại lượng, chiều, đơn vị, điều kiện, độ chắc chắn hay suy diễn xử trí, chọn repair hoặc reject. Khi đó claims có thể rỗng.",
     ].join("\n") : "";
-    const reviewPrompt = [coverage?.adaptive || bounded ? relationFidelity : "", claimsInstruction, composed, prompt].filter(Boolean).join("\n");
+    const reviewPrompt = [coverage?.adaptive || bounded ? relationFidelity : "", claimsInstruction,
+      academic && academicAdjudication, academic && mayRepair && academicCorrection,
+      composed, prompt].filter(Boolean).join("\n");
     const claimIds = data.flatMap((row) => row.claimFields?.map(({ field }) => field) ?? []);
     const reviewTokens = bounded ? 2000 + Math.max(items.length * 1150, claimIds.length * 85) : focusedReview ? 10_000 :
       mayRepair ? 1200 + items.length * 690 : 1000 + items.length * 165;
-    const reviewEffort = focusedReview && !bounded ? "low" : "none";
-    const response = await call(phase, reviewPrompt, reviewTokens, reviewEffort, coverage
+    const reviewEffort = academic ? "high" : focusedReview && !bounded ? "low" : "none";
+    const allowance = academic ? Math.min(28000, 15000 + reviewTokens) : reviewTokens;
+    const response = await call(phase, reviewPrompt, allowance, reviewEffort, coverage
       ? adjudicationSchema(items.map(({ id }) => id), evidenceIds,
         mayRepair, caseRepair, singleChoiceRepair, rationaleRepairs, decisionRepairs,
-        claimIds) : undefined, "quiz_item_verdicts");
+        claimIds, academic?.professional.map(({ id }) => id)) : undefined, "quiz_item_verdicts");
     return verdictIndex(response.text);
   }
 
@@ -715,7 +758,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const reducedDrafts = new Map<string, Row>();
   if (savedItems) for (const { question, draft } of candidates.values()) {
     const remove = removableChoices.get(question.id);
-    if (remove !== undefined && Array.isArray(draft.options) && !textIssue(question))
+    if (!feedback?.[question.id] && remove !== undefined && Array.isArray(draft.options) && !textIssue(question))
       reducedDrafts.set(question.id, { ...draft, options: draft.options.filter((_, index) => index !== remove) });
   }
   const firstPass = initial.filter(({ id }) => !reducedDrafts.has(id));
@@ -725,17 +768,22 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const firstSolved = new Map(blind.questions.map((question) => [question.id, question]));
   const accepted = new Map<string, QuizQuestionV2>();
   const repairs: QuizQuestionV2[] = [];
+  const evidenceChanges = new Set<string>();
   let repairRequested = 0;
   function verified(question: QuizQuestionV2, verdict: Row, demand: Demand, verificationStatus: "verified" | "repaired"): QuizQuestionV2 | undefined {
     const task = blueprint?.find(({ id }) => id === question.objectiveId);
     const lacksCoverage = task && (verdict.coversTarget !== true || demands.indexOf(demand) < demands.indexOf(task.demand));
     const allowed = claimEvidence.get(question.id);
+    const fields = quizRationaleFields(question);
+    const references = academic && attributedComparisons(fields, verdict.claims, academic.professional);
     if (bounded) {
       if (!task || lacksCoverage || !allowed) return withhold("incomplete_target");
-      const issue = quizClaimIssue(quizRationaleFields(question), verdict.claims, allowed, catalog.spans);
+      if (academic && !references) return withhold("source_role_mismatch");
+      const allowedSources = academic ? new Set([...allowed, ...academic.professional.map(({ id }) => id)]) : allowed;
+      const issue = quizClaimIssue(fields, verdict.claims, allowedSources, evidenceTexts, !!academic);
       if (issue) return withhold(issue);
       const excerpts = [...allowed].map((id) => catalog.spans.get(id)!.text);
-      if (question.correctOptionIds.some((index) => hasQuizSourceConflict(question.options[index], excerpts))) {
+      if (question.correctOptionIds.some((index) => (academic ? academicConflict : hasQuizSourceConflict)(question.options[index], excerpts))) {
         return withhold("key_conflict");
       }
       if (task.q === PULP_FUNCTION_PAIRS && question.correctOptionIds.length !== 4) return withhold("partial_function_set");
@@ -747,6 +795,11 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const verifiedItem: QuizQuestionV2 = { ...question, verificationStatus, cognitiveDemand: demand,
       difficulty: demand === "remember" ? "foundational" : demand === "analyze" ? "advanced" : "intermediate",
       ...(lacksCoverage ? { objectiveId: undefined, knowledgeTarget: undefined, assessmentObjective: undefined } : {}) };
+    if (academic) {
+      if (references?.length) verifiedItem.externalSources = references;
+      else delete verifiedItem.externalSources;
+      try { validateQuestionSize(verifiedItem); } catch { return withhold("oversized_evidence"); }
+    }
     const proofIds = new Set(question.sourceLocations?.flatMap(({ spanId }) => spanId ? [spanId] : []));
     const reviewerSources = Array.isArray(verdict.sources) && verdict.sources.length <= 12
       ? verdict.sources.filter((id): id is string => typeof id === "string" && catalog.spans.has(id) && (!bounded || !!allowed?.has(id))) : [];
@@ -774,7 +827,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const verdict = firstVerdicts.get(question.id);
     const solved = firstSolved.get(question.id);
     const demand = verdict && reviewedDemand(question, verdict);
-    if (verdict?.status === "accept" && solved && !optionIssues.has(question.id) && !textIssue(question)) {
+    if (verdict?.status === "accept" && solved && !feedback?.[question.id] && !optionIssues.has(question.id) && !textIssue(question)) {
       if (!coverage) accepted.set(question.id, { ...solved, verificationStatus: "verified" });
       else if (demand) {
         const item = verified(solved, verdict, demand, "verified");
@@ -787,17 +840,27 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const patch = record(verdict?.patch);
     if (!reduced && coverage && optionIssues.has(question.id) && !Array.isArray(patch?.options) &&
         !(hasPulpTestMethodError(question.clinicalCase) && typeof patch?.case === "string")) continue;
+    if (academic && (verdict?.draft || patch?.format && patch.format !== draft.format)) continue;
     const next = reduced ?? (verdict && repairDraft(draft, verdict, rationaleRepairs.get(question.id)));
     if (!next || JSON.stringify(next) === JSON.stringify(draft)) continue;
     const repair = parseNemotronWindow(JSON.stringify({ targets: targets.items, questions: [blueprint ? plannedDraft(next) : next] }),
       input, evidence, catalog, false, NEMOTRON_QUIZ_REPAIR_PLAN).questions[0];
     const item = repair && annotate({ ...repair, id: question.id }, next);
-    if (item && item.objectiveId === question.objectiveId) repairs.push(item);
+    if (!item || item.objectiveId !== question.objectiveId) continue;
+    if (academic) {
+      if (item.responseType !== question.responseType) continue;
+      const changedProof = Array.isArray(patch?.evidence) && JSON.stringify(savedQuizEvidenceIds(item, catalog.spans).sort()) !==
+        JSON.stringify(savedQuizEvidenceIds(question, catalog.spans).sort());
+      if (changedProof) evidenceChanges.add(item.id);
+      else if (sameQuestionDecision(item, question) && item.explanation === question.explanation &&
+          JSON.stringify(item.optionExplanations) === JSON.stringify(question.optionExplanations)) continue;
+    }
+    repairs.push(item);
   }
   const reusedProof: QuizQuestionV2[] = [];
   const changedDecisions = repairs.filter((question) => {
     const before = firstSolved.get(question.id);
-    if (!coverage || !before || optionIssues.has(question.id) || !sameQuestionDecision(before, question)) return true;
+    if (!coverage || !before || evidenceChanges.has(question.id) || optionIssues.has(question.id) || !sameQuestionDecision(before, question)) return true;
     // The blind input is identical. Keep its verified evidence and send the new rationale to adjudication.
     const verifiedDecision = { ...question, objectiveId: before.objectiveId,
       knowledgeTarget: before.knowledgeTarget, assessmentObjective: before.assessmentObjective,
@@ -826,7 +889,8 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     }
   }
   const admitted = initial.flatMap(({ id }) => accepted.has(id) ? [accepted.get(id)!] : []);
-  const risks = bounded ? admitted.filter((item) => item.assessmentCategory === "clinical" ||
+  // Academic delivery runs a dedicated independent challenge after this stage.
+  const risks = bounded && !academic ? admitted.filter((item) => item.assessmentCategory === "clinical" ||
     /không (?:nêu|đề cập|mô tả|liên kết|có dữ kiện)|liệt kê các chức năng/iu.test(
       [item.question, item.explanation, ...item.optionExplanations].join("\n"))) : [];
   const review = await countercheckQuizSource(risks, source, async (prompt, tokens, schema) =>

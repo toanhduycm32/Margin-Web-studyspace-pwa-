@@ -38,7 +38,7 @@ function signalFingerprint(text: string) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
-function rangeSignals(source: string, objectives: string[] = []) {
+function rangeSignals(source: string, objectives: string[] = [], academic = false) {
   const decisions = new Set<string>();
   const goals = objectives.map(s => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []));
   const headings = new Set<string>();
@@ -83,11 +83,20 @@ function rangeSignals(source: string, objectives: string[] = []) {
   const educationalSignals = values.length <= MAX_QUIZ_EDUCATIONAL_SIGNALS ? values :
     [...representatives, ...Array.from({ length: room }, (_, index) =>
       remaining[Math.floor(index * (remaining.length - 1) / Math.max(1, room - 1))])];
-  return { educationalSignals, clinicalSignals: educationalSignals.length ? clinicalSignalCount(source) : 0 };
+  let clinicalSignals = clinicalSignalCount(source);
+  if (academic && /bệnh nhân|triệu chứng|nguy cơ|tổn thương|bệnh sử|thăm khám|dự phòng|patient|risk factor|lesion/iu.test(source)) {
+    const applications = [
+      /chỉ định|chống chỉ định|tiêu chí|xét nghiệm|sàng lọc|screening|contraindication/iu,
+      /tiên lượng|theo dõi|tái phát|phòng ngừa|phòng bệnh|follow.up|prognosis|prevention/iu,
+      /giai đoạn|mức độ|phân độ|dấu hiệu|đặc điểm lâm sàng|severity|staging|findings/iu,
+    ];
+    clinicalSignals += applications.filter(pattern => pattern.test(source)).length;
+  }
+  return { educationalSignals, clinicalSignals: educationalSignals.length ? clinicalSignals : 0 };
 }
 
 export async function createQuizBudgetInput(original: readonly TextPage[], chunks: readonly LearningSource[],
-  sections: DocumentSection[], guides?: ReadonlyMap<string, QuizStudyGuide>): Promise<QuizBudgetInput> {
+  sections: DocumentSection[], guides?: ReadonlyMap<string, QuizStudyGuide>, academic = false): Promise<QuizBudgetInput> {
   const sectionIndices = new Map(sections.map(({ id }, index) => [id, index]));
   const encoder = new TextEncoder();
   const ranges: QuizBudgetInput["ranges"] = [];
@@ -101,7 +110,7 @@ export async function createQuizBudgetInput(original: readonly TextPage[], chunk
       return { startPage: chunk.startPage, endPage: chunk.endPage, sectionIndex: sectionIndices.get(chunk.section.id) ?? -1,
         sourceHash, emptyPages: chunk.emptyPages, excluded: chunk.excluded,
         ...(chunk.parts ? { parts: chunk.parts } : {}),
-        ...(chunk.excluded ? { educationalSignals: [], clinicalSignals: 0 } : rangeSignals(chunk.text, guide?.objectives ?? chunk.section.objectives)) };
+        ...(chunk.excluded ? { educationalSignals: [], clinicalSignals: 0 } : rangeSignals(chunk.text, guide?.objectives ?? chunk.section.objectives, academic)) };
     })));
   }
   return { pageCount: original.length, book: containsBook(original, sections, ranges), sections, ranges };

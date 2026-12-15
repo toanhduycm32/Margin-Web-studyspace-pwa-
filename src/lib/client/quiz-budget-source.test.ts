@@ -75,3 +75,28 @@ describe("bounded document quiz allocation", () => {
     expect(budget.limits.every((value) => value <= 6)).toBe(true);
   });
 });
+
+it("reserves new decisions ahead of repeated introductions and gives comparable room to clinical work", () => {
+  const parts = ranges(4).map((range, i) => ({ ...range, clinicalSignals: i ? 3 : 0, educationalSignals:
+    Array.from({ length: 12 }, (_, j) => i ? "d:" + (j % 2 ? "contrast" : "objective") + ":" + i + "-" + j : "t:label-" + j) }));
+  const source = { pageCount: 4, book: false, sections: [section(4)], ranges: parts };
+  const ordinary = allocateQuizBudget(source);
+  const plan = allocateQuizBudget(source, true);
+  expect(ordinary.academic).toBeUndefined();
+  expect(plan.limits[0]).toBeLessThan(plan.limits[1]);
+  expect(plan.academic?.clinicalTargets[0]).toBe(0);
+  expect(plan.academic?.clinicalTargets.reduce((a,b) => a+b, 0)).toBe(Math.round(plan.total / 2));
+  expect(plan.academic?.clinicalTargets.every((n, i) => n < plan.limits[i])).toBe(true);
+  expect(allocateQuizBudget({ ...source, ranges: parts.map(p => ({ ...p, clinicalSignals: 0 })) }, true)
+    .academic?.clinicalTargets).toEqual([0, 0, 0, 0]);
+});
+
+it("accounts for unscheduled essential ranges when the book ceiling is saturated", () => {
+  const book = { pageCount: 310, book: true, sections: [section(310)], ranges: ranges(310).map((part,i) => ({
+    ...part, educationalSignals: ["d:objective:" + i],
+  })) };
+  const budget = allocateQuizBudget(book, true);
+  expect(budget.total).toBe(300);
+  expect(budget.minimum).toBe(50);
+  expect(budget.academic?.uncoveredRanges).toHaveLength(10);
+});

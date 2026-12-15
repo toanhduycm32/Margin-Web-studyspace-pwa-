@@ -47,3 +47,46 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
     } finally { await pdf.destroy(); }
   }, 120_000);
 });
+
+describe.skipIf(!process.env.MARGIN_BOOK_PATH || !process.env.MARGIN_CHAPTER_PATH)("offline Reader assessment scope", () => {
+  it.each([222, 10])("reconstructs %i pages and the exact academic budget across resume without inference", async count => {
+    const { academicWitnesses, prepareStudySource } = await import("./learning-source");
+    const { createQuizBudgetInput } = await import("./quiz-budget-source");
+    const { allocateQuizBudget } = await import("../shared/quiz-budget");
+    const { NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, BOUNDED_QUIZ_PROFILE } = await import("../shared/limits");
+    const path = count === 222 ? process.env.MARGIN_BOOK_PATH! : process.env.MARGIN_CHAPTER_PATH!;
+    const pdf = await getDocument({ data: new Uint8Array(await readFile(path)), useSystemFonts: true }).promise;
+    try {
+      const extracted = await extractTextPages(pdf, () => {});
+      const options = { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN,
+        quizProfile: BOUNDED_QUIZ_PROFILE, sourceFormat: "layout-v2" } as const;
+      const source = await prepareStudySource(pdf, extracted, options);
+      const selection = academicWitnesses(source);
+      const summary = await prepareStudySource(pdf, extracted, { kind: "summary",
+        sourceFormat: "layout-v2", executionPlan: NEMOTRON_COMPACT_PLAN });
+      expect(JSON.stringify(academicWitnesses(summary)) === JSON.stringify(selection)).toBe(true);
+      const budgetInput = (s: typeof source) => createQuizBudgetInput(s.pages, s.semanticPlan.coverage, s.sections, s.materials?.guides, true);
+      const initial = await budgetInput(source);
+      const budget = allocateQuizBudget(initial, true);
+      const reopened = await prepareStudySource(pdf, extracted, { ...options, quizBudget: budget });
+      const plannedClinical = budget.academic!.clinicalTargets.reduce((a, b) => a + b, 0);
+      expect(allocateQuizBudget(await budgetInput(reopened), true)).toEqual(budget);
+      expect(budget.pageCount).toBe(count);
+      expect(budget.book).toBe(count === 222);
+      expect(budget.total).toBeGreaterThanOrEqual(count === 222 ? 100 : 1);
+      expect(budget.total).toBeLessThanOrEqual(count === 222 ? 300 : 49);
+      expect(budget.limits.every((n, i) => n >= budget.academic!.clinicalTargets[i])).toBe(true);
+      expect(budget.academic!.uncoveredRanges).toEqual([]);
+      const selected = budget.ranges.filter((_, i) => budget.limits[i]);
+      const teaching = source.sections.filter(s => s.role !== "front_matter");
+      expect(new Set(selected.map(r => r.sectionIndex)).size).toBe(teaching.length);
+      const matched = source.semanticPlan.coverage.filter((r, i) => budget.limits[i] &&
+        selection.witnesses.some(w => w.page >= r.startPage && w.page <= r.endPage &&
+          r.text.replace(/\s+/gu, " ").includes(w.text.replace(/\s+/gu, " "))));
+      console.info("offline_budget", { count, witnesses: selection.witnesses.length, ranges: budget.ranges.length,
+        selected: selected.length, matched: matched.length, total: budget.total, plannedClinical, sections: teaching.length,
+        perRange: count === 10 ? budget.limits : [] });
+      expect(matched.length).toBeGreaterThan(0);
+    } finally { await pdf.destroy(); }
+  }, 120_000);
+});

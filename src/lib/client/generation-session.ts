@@ -26,6 +26,7 @@ export function artifactResumeOperation(
   if (!artifact || artifact.completion !== "partial" || artifact.sourceMd5 !== sourceMd5) return;
   const item = listed.find(({ id }) => id === artifact.id);
   if (artifact.resumable === false) {
+    if (artifact.educationalCoverage?.budget) return;
     // Reopen an old V6 file only when its unresolved work has a new verifier.
     const remaining = artifact.educationalCoverage?.remaining;
     if (artifact.kind !== "quiz" || !remaining?.length ||

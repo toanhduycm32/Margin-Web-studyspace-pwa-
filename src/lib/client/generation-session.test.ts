@@ -21,6 +21,9 @@ it("can reopen the current legacy V6 partial once focused recovery is available"
     generation: { operationId: id, startedAt: "2026-12-10T03:00:00Z" } };
   const listed = [{ id: current.id, kind: current.kind, sourceMd5: current.sourceMd5, completion: current.completion }];
   expect(artifactResumeOperation(current, listed, "checksum")).toBe(id);
+  expect(artifactResumeOperation({ ...current, educationalCoverage: { ...current.educationalCoverage,
+    budget: { allocated: 2, minimum: 0, sourceRanges: 1, selectedRanges: 1, unselectedRanges: 0, inspectedPages: 10,
+      detectedSignals: 2, openSlots: 1 } } }, listed, "checksum")).toBeUndefined();
   expect(artifactResumeOperation({ ...current, focusedRecoveryUsed: true }, listed, "checksum")).toBeUndefined();
   expect(artifactResumeOperation({ ...current, kind: "summary" }, listed, "checksum")).toBeUndefined();
   expect(artifactResumeOperation(current, [{ ...listed[0], id: "newer" }, ...listed], "checksum")).toBeUndefined();

@@ -46,7 +46,7 @@ export function validReviewIds(value: unknown, permittedIds: ReadonlySet<string>
 // An exact witness establishes provenance, not entailment. The reviewer still
 // has to compare every proposition to its cited conditions and the alternatives.
 export function quizClaimIssue(fields: ReviewedField[], value: unknown, permittedIds: ReadonlySet<string>,
-  spans: ReadonlyMap<string, { text: string }>) {
+  spans: ReadonlyMap<string, { text: string }>, academic = false) {
   if (!fields.length || !Array.isArray(value) || value.length !== fields.length) return "incomplete_review";
   const pending = new Map(fields.map((field) => [field.field, field]));
   const undistinguished = new Set(fields.flatMap(({ distractor }) => distractor === undefined ? [] : [distractor]));
@@ -61,7 +61,7 @@ export function quizClaimIssue(fields: ReviewedField[], value: unknown, permitte
     const quote = typeof row.quote === "string" ? normalize(row.quote) : "";
     if (!/[\p{L}\p{N}]/u.test(quote) || excerpts.some((text) => !text) ||
         !normalize(excerpts[0]).includes(quote)) return "missing_witness";
-    if (hasQuizSourceConflict(unit.text, excerpts)) return "source_conflict";
+    if ((academic ? academicConflict : hasQuizSourceConflict)(unit.text, excerpts)) return "source_conflict";
     pending.delete(unit.field);
   }
   if (pending.size) return "incomplete_review";
@@ -188,6 +188,36 @@ export function hasQuizSourceConflict(text: string, excerpts: string[]) {
     return contrastingTerms.some((pair) => {
       const frame = claim.replace(pair, "#");
       return frame !== claim && frame !== "#" && source.some((line) => line.replace(pair, "#") === frame);
+    });
+  });
+}
+
+// Limit deterministic vetoes to like-for-like propositions. Compound units and
+// denominators must match too. A differently expressed derivation needs review.
+export function academicConflict(claim: string, evidence: string[]) {
+  const facts = evidence.flatMap(clauses);
+  const ratio = /(?<![\p{L}\d])(\d+(?:[.,]\d+)?)\s*(µg|mcg|mg|g|ml|l|mmol|mol|ca|lần)\s*(?:\/|trên)\s*(\d+(?:[.,]\d+)?\s*)?(kg|g|ml|l|người|bệnh nhân|phút|giờ|ngày)(?!\p{L})/gu;
+  const omission = /,\s*(?:trừ khi|ngoại trừ|chỉ khi|với điều kiện|unless|except when)\s+/iu;
+  return clauses(claim).some(line => {
+    if (facts.includes(line)) return false;
+    const base = line.replace(ratio, "#");
+    // Equal rates need not describe equal sample sizes. Only recognize a
+    // conversion in an explicit rate statement with the same unit pair.
+    const rate = (s: string) => s.replace(ratio, (_, n: string, from: string, d: string | undefined, to: string) =>
+      Number(n.replace(",", ".")) / Number((d || "1").trim().replace(",", ".")) + " " + from + "/" + to);
+    if (base !== line && /tỷ lệ|tỉ lệ|tần suất|tốc độ/iu.test(line) && facts.some(original => rate(original) === rate(line))) return false;
+    if (hasQuizSourceConflict(line, facts)) return true;
+    const quantities = (s: string) => [...s.matchAll(ratio)].map(([, n, from, d, to]) =>
+      [Number(n.replace(",", ".")), from, Number((d || "1").trim().replace(",", ".")), to]);
+    return facts.some(original => {
+      if (line === original.split(omission)[0] && omission.test(original)) return true;
+      if (base === line || base !== original.replace(ratio, "#")) return false;
+      const recorded = quantities(original);
+      return quantities(line).some(([n, from, d, to], i) => {
+        const other = recorded[i];
+        return other && (n === other[0] && (d !== other[2] || from !== other[1] || to !== other[3]) ||
+          from === other[1] && to === other[3] && Number(n) * Number(other[2]) !== Number(other[0]) * Number(d));
+      });
     });
   });
 }

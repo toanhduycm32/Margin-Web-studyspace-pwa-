@@ -9,12 +9,12 @@ import { AppError } from "./errors";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export function createBoundedQuiz(
-  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5">, source: QuizBudgetInput,
+  input: Pick<GenerationOperation, "id" | "documentId" | "sourceMd5">, source: QuizBudgetInput, academic = false,
 ) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(input.id))
     throw new AppError(400, "Mã phiên lập ngân sách không hợp lệ.");
   let quizBudget: QuizBudget;
-  try { quizBudget = allocateQuizBudget(source); }
+  try { quizBudget = allocateQuizBudget(source, academic); }
   catch { throw new AppError(400, "Phạm vi lập ngân sách không khớp cấu trúc PDF."); }
   if (!quizBudget.total) throw new AppError(422, "Chưa có đủ nội dung đọc được để lập ngân sách câu hỏi.");
   const id = quizBudgetOperationId(digest(quizBudgetOperationIdentity(input.id, input.documentId, input.sourceMd5, quizBudget)));

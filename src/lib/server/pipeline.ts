@@ -27,6 +27,9 @@ import { aiExecutionPolicy } from "./execution-policy";
 import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
 import { generateQuizV5 } from "./quiz-learning-v5";
+import { requireAcademicProfile } from "./academic-profile";
+import { buildAcademicBrief } from "./academic-work";
+import { assessmentReview, reviewAcademicQuestions } from "./academic-review";
 import { loadKnowledge } from "./knowledge-store";
 import { composeKnowledge } from "./chapter-knowledge";
 import { quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
@@ -231,6 +234,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   const { accessToken, sub } = principal;
   const operation = await generationOperation(sub, accessToken, { id: input.operationId, documentId: input.documentId,
     sourceMd5: input.sourceMd5, kind: input.kind });
+  requireAcademicProfile(operation);
   const executionPlan = operation?.executionPlan;
   const budget = operation.quizBudget;
   if (operation.quizProfile === BOUNDED_QUIZ_PROFILE && !budget)
@@ -436,11 +440,12 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         part: input.chunkIndex + 1, pages: `${input.startPage}-${input.endPage}`, sourceCharacters: window.text.length };
       const started = Date.now();
       const learning = { kind: input.kind, section: input.section, window, wordTarget: input.wordTarget, disputedPages };
-      const context = library && composeKnowledge(library.current, library.peers, {
-        kind: input.kind, text: input.text, startPage: input.startPage, endPage: input.endPage,
-        missing: revision ? prior?.summaryTargets?.map(t => t.relation).join(" ") ||
-          prior?.quizBlueprint?.filter(t => !assessedObjectives(retainedQuestions).has(t.id)).map(t => t.k + " " + t.q).join(" ") : undefined,
-      });
+      const missing = revision ? prior?.summaryTargets?.map(t => t.relation).join(" ") ||
+        prior?.quizBlueprint?.filter(t => !assessedObjectives(retainedQuestions).has(t.id)).map(t => t.k + " " + t.q).join(" ") ||
+        prior?.academic?.unresolved.join(" ") : undefined;
+      const context = library && !operation.academicProfile ? composeKnowledge(library.current, library.peers, {
+        kind: input.kind, text: input.text, startPage: input.startPage, endPage: input.endPage, missing,
+      }) : undefined;
       if (context?.status === "review") map.planningLimitations!.push(
         `Trang ${input.startPage}–${input.endPage} có đối chiếu cần xem lại hoặc không đủ chỗ giữ cả cụm bằng chứng.`);
       if (context?.selected.length) map.knowledgeRefs = context.selected;
@@ -449,13 +454,28 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       type QuizOutput = Awaited<ReturnType<typeof generateQuizV5>>;
       const output = await withAiAdmission<(QuizOutput | Awaited<ReturnType<typeof generateNemotronWindow>>) &
       { savedRepair?: QuizOutput }>(principal, async (reserve) => {
+        const clinicalTarget = budget?.academic?.clinicalTargets[input.chunkIndex] ?? 0;
+        const academic = operation.academicProfile && library ? await buildAcademicBrief({
+          principal, library, operation, input: learning, reserve, signal, onModel, missing, clinicalTarget,
+        }) : undefined;
+        const composedContext = academic?.brief.context || context?.prompt || undefined;
+        if (academic) {
+          map.knowledgeRefs = [...new Set([...(prior?.knowledgeRefs || []), ...academic.selected])];
+          map.planningLimitations!.push(...academic.limitations.map(note => "Trang " + input.startPage + "–" + input.endPage + ". " + note));
+          const notes = [...new Map([...(prior?.academic?.notes ?? []), ...academic.notes].map(note =>
+            [JSON.stringify([note.url, note.support, note.agreement]), note])).values()];
+          map.academic = { clinicalTarget, notes, drafted: prior?.academic?.drafted || 0,
+            withheld: prior?.academic?.withheld || 0, unresolved: [] };
+          map.evidenceReferences = notes.map(({ title, url, year, reviewedAt, kind, license, pmcid }) =>
+            ({ title, url, year, reviewedAt, kind, license, pmcid }));
+        }
         if (!newQuiz) return generateNemotronWindow(learning, {
            evidence, existing: prior?.questions || prior?.summaryBlocks || [], revision, executionPlan,
            verifySummary: operation.summaryVerification === 1, priorSummaryTargets: prior?.summaryTargets,
-           composedContext: context?.prompt || undefined, inventory: operation.sourceFormat === "layout-v2",
+           academic: !!academic, composedContext, inventory: operation.sourceFormat === "layout-v2",
         }, reserve, signal, onModel);
         const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide,
-          composedContext: context?.prompt || undefined,
+          composedContext, academic: academic?.brief,
           adaptive: operation.quizProfile === ADAPTIVE_QUIZ_PROFILE,
           ...(slotLimit ? { budget: { limit: slotLimit, range: input.chunkIndex } } : {}) };
         const savedRepair = savedRepairItems.length ? await generateQuizV5(learning, { evidence, existing: retainedQuestions,
@@ -466,7 +486,36 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         if (!focusedTargets.length) {
           if (savedRepair && prior && !canResume(prior) && targetedRepairs.size === flaggedQuestions.size)
             return { ...savedRepair, questions: [], savedRepair };
-          return { ...await generateQuizV5(learning, options, reserve, signal, onModel), savedRepair };
+          const result = await generateQuizV5(learning, options, reserve, signal, onModel);
+          if (!academic || !map.academic) return { ...result, savedRepair };
+          const priorities = [...new Set([...(prior?.academic?.unresolved || []),
+            ...(input.quizStudyGuide?.objectives || []), ...academic.brief.focus,
+            ...(result.unselectedScopes || [])])];
+          const review = await reviewAcademicQuestions({ work: academic, pdf: window.text,
+            retained: existing.map(q => "id" in q ? { ...q, id: "saved-" + q.id } : q),
+            questions: result.questions, priorities, reserve, signal, onModel,
+            repair: async (items, feedback) => (await generateQuizV5(learning, {
+              ...options, coverage: { ...quizCoverage, prior: result.quizBlueprint, repairItems: items, academicRepair: feedback },
+            }, reserve, signal, onModel)).questions,
+          });
+          if (review.challengeUnavailable)
+            map.planningLimitations!.push("Chưa nhận được phản biện bổ sung. Bản sửa vẫn phải qua kiểm tra độc lập.");
+          map.academic.drafted += result.quizStages.draft;
+          map.academic.chapterGoals = input.quizStudyGuide?.objectives || [];
+          map.academic.priorityCoverage = [...prior?.academic?.priorityCoverage || [], ...review.priorityCoverage];
+          if (review.substitution && clinicalTarget > 0) {
+            map.academic.substitution = review.substitution;
+            const reason = review.substitution.reason === "foundational" ? "ưu tiên kiến thức nền" : "thiếu dữ kiện phân biệt";
+            map.planningLimitations!.push("Trang " + input.startPage + "–" + input.endPage + " có thể giảm số ca vì " + reason + ". " + review.substitution.quote);
+          }
+          map.academic.withheld += result.reviewWithheld + review.withheld;
+          map.academic.unresolved = review.unresolved;
+          return { ...result, questions: review.questions, reviewWithheld: result.reviewWithheld + review.withheld,
+            quizStages: { ...result.quizStages, admitted: { total: review.questions.length,
+              multiple: review.questions.filter(q => q.responseType === "select_all").length,
+              clinical: review.questions.filter(q => q.assessmentCategory === "clinical").length },
+              repaired: review.questions.filter(q => q.verificationStatus === "repaired").length,
+              countercheckHeld: review.withheld }, savedRepair };
         }
         // Keep checkpoint order stable across HTTP replays and don't replan this signed segment.
         const results: Awaited<ReturnType<typeof generateQuizV5>>[] = [];
@@ -780,6 +829,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     documentId: input.documentId, sourceMd5: input.sourceMd5, kind: input.kind });
   const file = await checkedPdf(accessToken, input.documentId);
   if (file.md5Checksum !== input.sourceMd5) throw new AppError(409, "PDF changed during processing. Reopen it and start again.");
+  requireAcademicProfile(operation);
   if (operation.knowledge) await loadKnowledge(principal, input, operation.knowledge);
   const budget = operation.quizBudget;
   if (operation.quizProfile === BOUNDED_QUIZ_PROFILE && !budget)
@@ -863,6 +913,7 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     pageCount, readablePages: (input.partial ? coveredThroughPage : pageCount) - emptyPages.length, emptyPages,
     chunkCount: maps.length, plannedChunkCount, coveredThroughPage, ruleVersion: STUDY_RULE_VERSION, sections: artifactSections,
     generation: { operationId: input.operationId, startedAt: operation.startedAt },
+    ...(operation.academicProfile ? { professionalNotes: maps.flatMap(map => map.academic?.notes ?? []) } : {}),
     ...(operation.knowledge ? { knowledgeRefs: [...new Set(maps.flatMap(map => map.knowledgeRefs || []))] } : {}),
     learningObjectives: [...new Map(maps.flatMap((map) => map.objectives || [])
       .map((objective) => [objective.id, objective])).values()],
@@ -911,6 +962,13 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   const newQuiz = coveredQuiz || operation.executionPlan === NEMOTRON_QUIZ_REPAIR_PLAN;
   const groundedPublication = newQuiz || operation.executionPlan === NEMOTRON_QUIZ_QUALITY_PLAN ||
     !input.partial && (operation.quizPlan === QUIZ_PLAN_REVISION || isNemotronLearningPlan(operation.executionPlan));
+  if (operation.academicProfile && maps.some(map => map.questions?.some(item =>
+    !map.academic || !("assessmentCategory" in item) || (item.assessmentCategory === "clinical" &&
+      (!item.professionalCheck || !map.academic.notes.some(note => note.url === item.professionalCheck?.url &&
+        note.relationship === item.professionalCheck.contribution &&
+        note.support.replace(/\s+/gu, " ").includes(item.professionalCheck.support.trim().replace(/\s+/gu, " ")))))))) {
+    throw new AppError(422, "Có câu chưa hoàn tất đối chiếu chuyên môn.", "QUIZ_REVIEW_INCOMPLETE");
+  }
   if (newQuiz && maps.some(({ questions }) => questions?.some((question) => !("verificationStatus" in question) ||
     (question.verificationStatus !== "verified" && question.verificationStatus !== "repaired") ||
     (question.assessmentCategory !== "theory" && question.assessmentCategory !== "clinical")))) {
@@ -933,9 +991,12 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
     coverage = { ...coverage, budget: counts, status: counts.openSlots || questions.length < counts.minimum ||
       emptyPages.length ? "incomplete" : coverage.status };
   }
+  const review = budget?.academic && operation.academicProfile ? assessmentReview(maps, questions, budget) : undefined;
+  if (review?.unresolved.length && coverage) coverage.status = "incomplete";
   const { artifactKey, ...publication } = publicationState(processingIncomplete || coverage?.status === "incomplete");
   return saveArtifact(accessToken, { ...common, ...publication, kind: "quiz", assessedSectionIds,
     ...(coverage ? { educationalCoverage: coverage } : {}),
+    ...(review ? { assessmentReview: review } : {}),
     ...(focusedRecoveryUsed && publication.completion === "partial" ? { focusedRecoveryUsed: true as const } : {}),
     ...(focusedChoiceReviewUsed ? { focusedChoiceReviewVersion: 1 as const } : {}),
     requestedQuestionCount: input.assessmentWorkVersion ? undefined : input.requestedCount,
