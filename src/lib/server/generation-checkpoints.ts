@@ -10,7 +10,7 @@ export type CheckpointStore = {
 // Bump when a reviewer-only repair must reopen an exhausted section. Accepted
 // signed maps remain outside inference recovery and do not need a global rule bump.
 export const GENERATION_RECOVERY_REVISION = "2026-11-28-medical-review-2";
-type Context = { guardDispatch: boolean; store: CheckpointStore; generated: number; round: number;
+type Context = { reviewOnly: boolean; guardDispatch: boolean; store: CheckpointStore; generated: number; round: number;
   policyRevision: string; policy?: string; legacyRound?: number };
 const context = new AsyncLocalStorage<Context>();
 
@@ -73,11 +73,15 @@ export async function peekFirstInference(store: CheckpointStore, identity: unkno
 }
 
 export async function withGenerationCheckpoints<T>(store: CheckpointStore, operation: () => Promise<T>,
-  policyRevision = GENERATION_RECOVERY_REVISION, guardDispatch = false): Promise<T> {
-  const current: Context = { guardDispatch, store, generated: 0, round: -1, policyRevision };
-  try { return await context.run(current, operation); }
+  policyRevision = GENERATION_RECOVERY_REVISION, guardDispatch = false, reviewOnly = false): Promise<T> {
+  const current: Context = { reviewOnly, guardDispatch, store, generated: 0, round: -1, policyRevision };
+  try {
+    const result = await context.run(current, operation);
+    if (current.reviewOnly) throw reviewMismatch();
+    return result;
+  }
   catch (error) {
-    if (error instanceof AppError && error.code === "RESTART_SECTION" && current.round >= 0) {
+    if (!reviewOnly && error instanceof AppError && error.code === "RESTART_SECTION" && current.round >= 0) {
       // A permanently rejected response must not trap every future retry in the
       // same cached failure. Accepted batch/segment maps live outside this round.
       await store.write(`${current.policy}-round-${current.round}-failed`, { content: "validation-failed" });
@@ -111,6 +115,26 @@ export async function recordProviderSend(attemptId: string) {
   return () => slot.store.write(slot.name + "-declined", { content: attemptId });
 }
 
+const reviewMismatch = () => new AppError(409, "Không tìm thấy đúng lượt kiểm chứng cần khôi phục.", "REVIEW_REPLAY_MISMATCH");
+export function isReviewReplay() { return context.getStore()?.reviewOnly === true; }
+
+// This permits only the missing verification step and its downstream checks.
+// The caller must demonstrate a defective receipt for the exact previous wire.
+export function resumeReview() {
+  const current = context.getStore();
+  if (!current?.reviewOnly || !current.policy || current.round < 0 || current.round >= 3 || current.generated !== 0) throw reviewMismatch();
+  current.reviewOnly = false;
+}
+
+// A read-only probe after the first inference established the signed policy.
+// It cannot start a round, consume a request or migrate an older approval.
+export async function savedInCurrentRound(identity: unknown) {
+  const current = context.getStore();
+  if (!current?.policy || current.round < 0 || current.round >= 3) return;
+  const hash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  return current.store.read(`${current.policy}-round-${current.round}-inference-${hash}`);
+}
+
 export async function checkpointInference(identity: unknown, generate: () => Promise<CheckpointValue>,
   onModelUsed?: (model: string) => void): Promise<string> {
   const current = context.getStore();
@@ -127,7 +151,7 @@ export async function checkpointInference(identity: unknown, generate: () => Pro
   }
   const key = `${current?.policy}-round-${current?.round || 0}-inference-${identityHash}`;
   let value = current ? await current.store.read(key) : null;
-  if (!value && current?.round === 0) {
+  if (!value && current?.round === 0 && !current.reviewOnly) {
     // Migrate only an exact request from a legacy round not marked rejected.
     // Failed legacy responses and prior failed rounds of this policy never replay.
     if (current.legacyRound === undefined) {
@@ -140,6 +164,7 @@ export async function checkpointInference(identity: unknown, generate: () => Pro
     }
   }
   if (!value) {
+    if (current?.reviewOnly) throw reviewMismatch();
     if (current && current.generated >= 1) throw new GenerationContinuation();
     if (current) current.generated++;
     const slot = current?.guardDispatch ? await dispatchSlot(current.store, key) : undefined;
@@ -166,6 +191,7 @@ export async function checkpointSnapshot<T>(key: string, create: () => Promise<T
   // changing public search response cannot invalidate a saved prompt identity.
   const cached = await current.store.read(key);
   if (cached) return JSON.parse(cached.content) as T;
+  if (current.reviewOnly) throw reviewMismatch();
   const value = await create();
   await current.store.write(key, { content: JSON.stringify(value) });
   return value;

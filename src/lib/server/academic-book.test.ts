@@ -1,7 +1,7 @@
 import { academicSlots } from "../../../scripts/academic-slots.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
@@ -102,21 +102,53 @@ function unconfirmed(row: { upstreamStatus?: number; outcome?: string; failureCl
     row.upstreamStatus < 300 && row.outcome !== "completed" && row.failureClass !== "app_422:MODEL_OUTPUT_EXHAUSTED";
 }
 
-function transport(dir: string, live: boolean, sourceMd5: string, size: number, log: Log) {
+// Explicit, one-shot loss acceptance is separate from an upstream receipt.
+// Only a known no-header transport failure can be replaced. Scope comes from
+// the provider trace (concurrent workers may change the outer log context).
+type AttemptEvent = { event: string; attemptId: string; replaces?: string; part?: number; phase?: string;
+  operationId?: string; upstreamStatus?: number; failureClass?: string; digest?: string };
+function recoveryPlan(rows: AttemptEvent[], operationId: string | undefined, approved: string[]) {
+  const sent = new Map<string, AttemptEvent>();
+  const pending = new Set<string>();
+  const errors = new Map<string, AttemptEvent>();
+  const used = new Set<string>();
+  for (const row of rows) {
+    if (row.event === "send") {
+      if (sent.has(row.attemptId)) throw Error("Duplicate journal identity");
+      if (row.replaces) {
+        if (!pending.delete(row.replaces) || used.has(row.replaces)) throw Error("Invalid replacement lineage");
+        used.add(row.replaces);
+      }
+      sent.set(row.attemptId, row);
+      pending.add(row.attemptId);
+    } else if (row.event === "receipt") pending.delete(row.attemptId);
+    else if (row.event === "ai_provider") errors.set(row.attemptId, row);
+  }
+  const permits = new Map<number, { phase: string; id: string; digest: string }>();
+  for (const id of pending) {
+    const send = sent.get(id);
+    const trace = errors.get(id);
+    if (!operationId || !approved.includes(id) || send?.replaces || !send?.digest ||
+        trace?.operationId !== operationId || !trace.part || permits.has(trace.part) || !trace.phase ||
+        trace.upstreamStatus !== undefined || trace.failureClass !== "TypeError")
+      throw Error("Unconfirmed provider dispatch. Reconcile the journal before resuming.");
+    permits.set(trace.part, { phase: trace.phase, id, digest: send.digest });
+  }
+  if (approved.some(id => !used.has(id) && !pending.has(id))) throw Error("Unknown replacement approval");
+  return permits;
+}
+
+function transport(dir: string, live: boolean, sourceMd5: string, size: number, log: Log,
+  recovery?: { operationId?: string; approved: string[]; probe?: boolean }) {
   let drive = virtualDrive(dir, sourceMd5, size, !live);
   const network = globalThis.fetch;
   const pending = new Set<string>();
   const reserved = new Map<number, string>();
   const completed = new Map<number, string>();
   const ledger = join(dir, "events.jsonl");
-  if (existsSync(ledger)) {
-    for (const line of readFileSync(ledger, "utf8").trim().split("\n")) {
-      const row = JSON.parse(line);
-      if (row.event === "send") pending.add(row.attemptId);
-      if (row.event === "receipt") pending.delete(row.attemptId);
-    }
-    if (pending.size) throw Error("Unconfirmed provider dispatch. Reconcile the journal before resuming.");
-  }
+  const rows = existsSync(ledger) ? readFileSync(ledger, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const permits = recoveryPlan(rows, recovery?.operationId, recovery?.approved ?? []);
+  const probed = new Set<number>();
   function confirm(attemptId: string) {
     log("receipt", { attemptId });
     pending.delete(attemptId);
@@ -133,7 +165,7 @@ function transport(dir: string, live: boolean, sourceMd5: string, size: number, 
     log(event, Number.isInteger(details?.part) ? { ...details, index: details.part - 1 } : details);
     if (event === "ai_quota" && details.reserved) reserved.set(details.part, details.attemptId);
     if (event === "ai_provider") {
-      if (unconfirmed(details)) halted = true;
+      if (unconfirmed(details)) halted = !recovery?.probe;
       else if (details.upstreamStatus >= 400) confirm(details.attemptId);
       else completed.set(details.part, details.attemptId);
     }
@@ -143,10 +175,12 @@ function transport(dir: string, live: boolean, sourceMd5: string, size: number, 
     if (url.origin === "https://www.googleapis.com") return drive(url, init);
     if (url.origin + url.pathname === "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
       && (init.method || "GET") === "GET") {
+      if (recovery?.probe) throw Error("Unexpected research in offline recovery");
       log("research", { live });
       return live ? network(url, { ...init, redirect: "error" }) : Response.json(research);
     }
-    const part = inferenceTrace()?.part;
+    const trace = inferenceTrace();
+    const part = trace?.part;
     const attemptId = part && reserved.get(part);
     const body = JSON.parse(String(init.body));
     if (halted || url.href !== "https://integrate.api.nvidia.com/v1/chat/completions" || init.method !== "POST"
@@ -156,9 +190,35 @@ function transport(dir: string, live: boolean, sourceMd5: string, size: number, 
       throw Error("Rejected unreserved or unexpected dispatch");
     }
     reserved.delete(part);
+    const permit = permits.get(part);
+    const digest = sha256(String(init.body));
+    if (permit && (trace?.operationId !== recovery?.operationId || trace?.phase !== permit.phase)) {
+      halted = true;
+      throw Error("Changed replacement scope");
+    }
+    if (permit && digest !== permit.digest) {
+      // Only the required fields changed for this blind schema migration.
+      // Prove the same task, choices, evidence and settings before replacing.
+      const old = structuredClone(body);
+      const reviews = old.response_format?.json_schema?.schema?.properties?.reviews?.items;
+      if (permit.phase !== "quiz_v7_blind" || !reviews ||
+          JSON.stringify(reviews.required) !== JSON.stringify(["id", "status", "choices", "strongestAlternative", "missing"]))
+        throw Error("Unexpected replacement request");
+      reviews.required = ["id", "status"];
+      if (sha256(JSON.stringify(old)) !== permit.digest) throw Error("Replacement input drift");
+    }
+    const detail = { attemptId, index: part - 1, model: body.model, effort: body.reasoning_effort, live,
+      phase: trace?.phase, part, operationId: trace?.operationId, replaces: permit?.id,
+      sameWire: permit ? digest === permit.digest : undefined,
+      bytes: Buffer.byteLength(String(init.body)), schema: body.response_format?.json_schema?.name, digest };
+    if (recovery?.probe) {
+      log("next-request", detail);
+      probed.add(part);
+      throw Error("Offline probe ends before dispatch");
+    }
+    permits.delete(part);
     pending.add(attemptId);
-    log("send", { attemptId, index: part - 1, model: body.model, effort: body.reasoning_effort, live,
-      bytes: Buffer.byteLength(String(init.body)), schema: body.response_format?.json_schema?.name, digest: sha256(String(init.body)) });
+    log("send", detail);
     sent++;
     try {
       return live ? await network(url, { ...init, redirect: "error" }) : controlledReply(body);
@@ -169,7 +229,14 @@ function transport(dir: string, live: boolean, sourceMd5: string, size: number, 
     }
   });
   return { reconnect: () => { drive = virtualDrive(dir, sourceMd5, size); }, sent: () => sent, checkpoint,
-    ready: async () => { if (halted) throw Error("Uncertain or denied dispatch. Inspect the journal."); } };
+    probed,
+    ready: async () => {
+      if (halted) throw Error("Uncertain or denied dispatch. Inspect the journal.");
+      // Let an admitted request save its receipt. Stop before another chunk,
+      // outside the transport so there is no false outbound send or quota.
+      if (live && !recovery?.probe && existsSync(join(dir, "pause.requested")))
+        throw Object.assign(Error("Operator pause. Inspect saved work before resuming."), { code: "OPERATOR_PAUSE" });
+    } };
 }
 
 const plan = { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN, quizProfile: BOUNDED_QUIZ_PROFILE,
@@ -255,7 +322,7 @@ function repairable(parts: number[], id: string, prefix: SignedMap[], sparse: (S
 
 type Open = { operation: GenerationOperation; dailyCallLimit: number } | { artifact: ArtifactRecord };
 
-async function exercise(dir: string, bytes: Buffer, live: boolean) {
+async function exercise(dir: string, bytes: Buffer, live: boolean, probe = false) {
   const file = (name: string) => join(dir, name);
   const log: Log = (event, details) => appendFileSync(file("events.jsonl"), JSON.stringify({
     at: new Date().toISOString(), event, index: active.getStore()?.index, ...details,
@@ -267,9 +334,10 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
   }), { flag: "wx", flush: true });
   const state = JSON.parse(readFileSync(stateFile, "utf8"));
   if (hash !== state.hash) throw Error("Different source on resume");
-  configure(live, state.secret);
+  configure(live && !probe, state.secret);
   const sourceMd5 = createHash("md5").update(bytes).digest("hex");
-  const wire = transport(dir, live, sourceMd5, bytes.length, log);
+  const approved = live ? process.env.MARGIN_B222_REPLACE_ATTEMPTS?.split(",").filter(Boolean) ?? [] : [];
+  const wire = transport(dir, live, sourceMd5, bytes.length, log, { operationId: state.id, approved, probe });
   const settings = await (await config()).json();
   if (!settings.academicQuiz || !settings.boundedQuiz || !settings.knowledge) throw Error("Inactive profile");
   log("prepare", { live, workers: settings.aiWorkers });
@@ -279,7 +347,9 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
   const budgetSource = await createQuizBudgetInput(study.pages, chunks, study.sections, study.materials?.guides, true);
   const budget = allocateQuizBudget(budgetSource, true);
   const id = quizBudgetOperationId(sha256(quizBudgetOperationIdentity(state.budgetNonce, documentId, sourceMd5, budget)));
-  const work = chunks.flatMap((_, i) => budget.limits[i] ? [i] : []);
+  const started = probe ? new Set<number>(readFileSync(file("events.jsonl"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(r => r.event === "ai_provider" && r.upstreamStatus === 200).map(r => r.part)) : null;
+  const work = chunks.flatMap((_, i) => budget.limits[i] && (!started || started.has(i + 1)) ? [i] : []);
   if (!work.length || !study.semanticPlan.groups.length || !budget.academic || live && !budget.book)
     throw Error("No matching academic workload");
   if (state.id && id !== state.id) throw Error("Operation identity drift");
@@ -310,7 +380,33 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
         log("repair-scope", { parts, resumeId: state.resumeId });
       }
     } else if (state.partialReady) {
-      throw Error("Inspect the partial bank. Supply only the authorized repair parts.");
+      const prefix: SignedMap[] = JSON.parse(readFileSync(file("maps.json"), "utf8"));
+      const planned = budget.limits.flatMap((limit, index) => limit ? [index] : []);
+      // An interrupted pool may have committed a readable prefix. Continue
+      // the outstanding work with its existing nonce, never reopen a signed
+      // partial for a new round merely because the destination was readable.
+      if (prefix.length >= planned.length || !prefix.length || prefix.some((entry, index) =>
+        entry.map.operationId !== id || entry.map.chunkIndex !== planned[index] || !verifyMap(entry.map, entry.signature)))
+        throw Error("Inspect the partial bank. Supply only the authorized repair parts.");
+      state.partialReady = false;
+      persist(stateFile, state);
+    }
+    const verify = live && process.env.MARGIN_B222_REVIEW_PARTS;
+    if (verify) {
+      if (!/^\d+(,\d+)*$/u.test(verify)) throw Error("Invalid review scope");
+      const parts = [...new Set(verify.split(",").map(Number))].sort((a, b) => a - b);
+      if (state.reviewId) {
+        if (JSON.stringify(state.reviewParts) !== JSON.stringify(parts)) throw Error("Review scope changed");
+      } else {
+        if (parts.some(part => state.parts?.includes(part))) throw Error("Overlapping recovery scope");
+        const sparse = file("all-signed-results.json");
+        repairable(parts, id, JSON.parse(readFileSync(file("maps.json"), "utf8")),
+          existsSync(sparse) ? JSON.parse(readFileSync(sparse, "utf8")) : []);
+        state.reviewId = randomUUID();
+        state.reviewParts = parts;
+        persist(stateFile, state);
+        log("review-scope", { parts });
+      }
     }
     opened = await resume();
   }
@@ -352,7 +448,10 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
     evidenceMode: "research", assessmentWorkVersion: ASSESSMENT_WORK_VERSION };
   const body = (i: number) => {
     const c = chunks[i];
-    return post({ ...common, resumeId: state.parts?.includes(i + 1) ? state.resumeId : undefined, chunkIndex: i, chunkCount: chunks.length, startPage: c.startPage, endPage: c.endPage,
+    const recheck = state.reviewParts?.includes(i + 1);
+    return post({ ...common, reviewOnly: recheck || undefined,
+      resumeId: recheck ? state.reviewId : state.parts?.includes(i + 1) ? state.resumeId : undefined,
+      chunkIndex: i, chunkCount: chunks.length, startPage: c.startPage, endPage: c.endPage,
       pageCount: study.pages.length, emptyPages: c.emptyPages, text: c.text, excluded: c.excluded,
       section: budget.sections[budget.ranges[i].sectionIndex], boundaryContext: summaryBoundaryContext(chunks, i, true),
       quizStudyGuide: c.groupIndex === null ? undefined : study.materials?.guides.get(c.section.id) });
@@ -370,8 +469,10 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
       const i = work[job];
       let steps = 32;
       for (let step = 0; step < steps; step++) {
-        const result = await learningRequest(pressure, signal, wire.ready, () =>
-          send<SignedMap | { pending: true; maxRequests?: number; focusedTargets?: number }>(chunk, "ai/chunk", body(i)), () => log("throttle", {}));
+        const result = await learningRequest(pressure, signal, wire.ready, async () => {
+          await wire.ready();
+          return send<SignedMap | { pending: true; maxRequests?: number; focusedTargets?: number }>(chunk, "ai/chunk", body(i));
+        }, () => log("throttle", {}));
         wire.checkpoint(i + 1);
         await wire.ready();
         if ("pending" in result) {
@@ -383,11 +484,17 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
         return result;
       }
       throw Error("Unfinished bounded continuation");
-    }), (job, completed) => log("progress", { window: work[job], completed, total: work.length }), signal);
+    }), (job, completed) => log("progress", { window: work[job], completed, total: work.length }), signal, probe ? (_error, job) => wire.probed.has(work[job] + 1) : undefined);
+  if (probe) {
+    expect(wire.sent()).toBe(0);
+    expect(pool.completed + wire.probed.size).toBe(work.length);
+    return;
+  }
   const maps = completedPrefix(pool.results);
   if (pool.error) persist(file("all-signed-results.json"), pool.results);
   persist(file("maps.json"), maps);
   if (pool.error) log("interruption", { prefix: maps.length, code: (pool.error as ApiError).code });
+  if ((pool.error as ApiError | undefined)?.code === "OPERATOR_PAUSE") throw pool.error;
   if (!maps.length) throw pool.error || Error("No maps");
   if (!live) {
     const before = wire.sent();
@@ -412,7 +519,7 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
     expect(audit.counts.retained).toBe(1);
     expect(audit.slots[0].history).toContainEqual(expect.objectContaining({ normalized: true, solved: true, reviewed: true }));
   }
-  if (artifact.completion === "partial" && artifact.resumable) {
+  if (!pool.error && artifact.completion === "partial" && artifact.resumable) {
     state.partialReady = true;
     persist(stateFile, state);
   }
@@ -420,6 +527,23 @@ async function exercise(dir: string, bytes: Buffer, live: boolean) {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it("drains a requested operator pause without dispatch or loss of continuation", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "margin-pause-"));
+  try {
+    const wire = transport(dir, true, "fixture", 1, () => {});
+    await wire.ready();
+    writeFileSync(join(dir, "pause.requested"), "");
+    await expect(wire.ready()).rejects.toMatchObject({ code: "OPERATOR_PAUSE" });
+    expect(wire.sent()).toBe(0);
+    // Read-only inspection is allowed while live work is paused.
+    const inspection = transport(dir, true, "fixture", 1, () => {}, { approved: [], probe: true });
+    await inspection.ready();
+    expect(inspection.sent()).toBe(0);
+    rmSync(join(dir, "pause.requested"));
+    await wire.ready();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 it("blocks an outstanding send on restart before installing a live transport", () => {
   const dir = mkdtempSync(join(tmpdir(), "margin-pending-"));
@@ -433,6 +557,19 @@ it("blocks an outstanding send on restart before installing a live transport", (
     entry("receipt", "a");
     expect(transport(dir, false, "fixture", 1, () => {}).sent()).toBe(0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("allows only an explicitly accepted first loss in the same operation and never retries its replacement", () => {
+  const send = { event: "send", attemptId: "original", digest: "digest" };
+  const failure = { event: "ai_provider", attemptId: "original", operationId: "one", part: 3, phase: "blind", failureClass: "TypeError" };
+  const replacement = { ...send, attemptId: "next", replaces: "original" };
+  const recover = (rows: AttemptEvent[], ids = ["original"]) => recoveryPlan(rows, "one", ids);
+  expect(recover([send, failure]).get(3)).toMatchObject({ phase: "blind", id: "original" });
+  expect(() => recover([send, failure], [])).toThrow();
+  expect(() => recover([send, { ...failure, operationId: "two" }])).toThrow();
+  expect(() => recover([send, { ...failure, upstreamStatus: 200 }])).toThrow();
+  expect(() => recover([send, failure, replacement, { ...failure, attemptId: "next" }], ["next"])).toThrow();
+  expect(recover([send, failure, replacement, { event: "receipt", attemptId: "next" }]).size).toBe(0);
 });
 
 let controlPassed = false;
@@ -468,6 +605,24 @@ it.skipIf(process.env.MARGIN_B222_LIVE !== "1")("runs one private B222 operation
   mkdirSync(dir, { recursive: true });
   const lock = join(dir, "running.pid");
   writeFileSync(lock, String(process.pid), { flag: "wx" });
-  try { await exercise(dir, bytes, true); }
-  finally { rmSync(lock); }
+  try {
+    if (process.env.MARGIN_B222_PREFLIGHT === "1") {
+      if (!existsSync(join(dir, "operation.json"))) throw Error("No operation for recovery preflight");
+      const snapshot = mkdtempSync(join(dir, "..", "b222-offline-"));
+      try {
+        cpSync(dir, snapshot, { recursive: true });
+        await exercise(snapshot, bytes, true, true);
+      } finally {
+        const events = join(snapshot, "events.jsonl");
+        if (existsSync(events)) {
+          const rows = readFileSync(events, "utf8").trim().split("\n").map(line => JSON.parse(line));
+          const probes = rows.filter(row => ["next-request", "ai_plan_reused"].includes(row.event))
+            .map(row => ({ event: row.event, part: row.part || row.range + 1, phase: row.phase, sameWire: row.sameWire,
+              duplicate: row.digest && rows.some(r => r.event === "send" && r.digest === row.digest && !row.replaces) }));
+          process.stdout.write("Preflight only " + JSON.stringify(probes) + "\n");
+        }
+        rmSync(snapshot, { recursive: true, force: true });
+      }
+    } else await exercise(dir, bytes, true);
+  } finally { rmSync(lock); }
 }, 86_400_000);

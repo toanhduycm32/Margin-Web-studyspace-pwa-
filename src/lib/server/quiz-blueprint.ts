@@ -8,7 +8,8 @@ import type { ReserveInferenceQuota } from "./ai-admission";
 import type { AcademicBrief } from "./academic-brief";
 import { professionalBackground } from "./assessment-methods";
 import type { LearningWindow } from "./nemotron-learning";
-import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL } from "./nvidia";
+import { savedInCurrentRound } from "./generation-checkpoints";
+import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL, nvidiaRequestIdentity } from "./nvidia";
 import { withInferencePhase } from "./provider-dispatch";
 import { readModelList } from "./model-output";
 import { PULP_FINDINGS_QUESTION } from "./quiz-assessment-skills";
@@ -455,7 +456,20 @@ export async function planQuizBlueprint(input: LearningWindow, catalog: Catalog,
     withInferencePhase(phase, async () => {
       let raw: string;
       try {
-        raw = await callNvidia(text, academic ? Math.min(24000, 14000 + tokens) : tokens, academic ? "high" : "none", reserve, signal, onModelUsed, true,
+        const allowance = academic ? Math.min(24000, 14000 + tokens) : tokens;
+        // The former planner allowed arbitrary strings for e/s. Recover the
+        // original plan only under its own exact wire identity. Treat its rows
+        // as untrusted input to the current parser, never as verified items.
+        const earlier = academic && budget && remainingSlots && !prior?.length
+          ? await savedInCurrentRound(nvidiaRequestIdentity(text, allowance, "high", true,
+            blueprintSchema([], undefined, remainingSlots), NEMOTRON_MODEL, "quiz_assessment_blueprint", true))
+          : undefined;
+        if (earlier?.model === NEMOTRON_MODEL && !earlier.exhausted &&
+            parseQuizBlueprint(earlier.content, input, catalog, [], true).length) {
+          onModelUsed?.(NEMOTRON_MODEL);
+          console.info("ai_plan_reused", { range: budget?.range });
+          raw = earlier.content;
+        } else raw = await callNvidia(text, allowance, academic ? "high" : "none", reserve, signal, onModelUsed, true,
           blueprintSchema(scopes.map(({ scope }) => scope), visible?.map(span => span.id) ?? allowedSpans,
             remainingSlots, primary?.map(span => span.id)),
           NEMOTRON_MODEL, "quiz_assessment_blueprint", true);

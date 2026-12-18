@@ -1,7 +1,7 @@
 # Margin · 18 tháng 12 năm 2026
 
-**Bản cập nhật từ `11d4768`.** Quiz học thuật policy 2 tách chứng cứ PDF, đối chiếu chuyên môn và mẫu đề có quyền sử dụng. Đã sửa khâu lập kế hoạch, giải độc lập, tiếp tục sau lỗi và xử lý đoạn Tóm tắt bị bác. Giữ các cờ thử nghiệm tắt mặc định. [Kết quả và giới hạn](AI_QUALITY_DECISIONS.md#academic-operation--18-december-2026).
+**Đã dừng theo yêu cầu.** Một tác vụ Quiz học thuật đã đọc đầu vào 222 trang. Đã giao riêng 133 bản nháp ở mốc 36/49 phần trên Drive. Khi các yêu cầu đã nhận trả về, kho cục bộ có 37 phần dở, 138 bản nháp, 0 câu đủ điều kiện xuất bản và 12 phần còn lại. Tiến trình đã thoát. Không thay bộ cũ.
 
-**Đã kiểm tại local.** 589 ca thuộc bản giao đạt, 9 ca có điều kiện được bỏ qua. TypeScript và production build đạt. Reader trên Chrome 390 × 844 mở PDF và chấm đúng bộ đáp án kiểm soát qua HTTP giả lập. Chưa xác nhận Drive thật hoặc iPhone.
+**Bản cập nhật.** Đã sửa ngữ cảnh hàng đợi, theo dõi lượt gửi, khôi phục kiểm chứng, ràng buộc phản hồi và cơ chế tạm dừng. Kiểm tra ngoại tuyến trước lệnh dừng có 595 ca đạt và 9 ca bỏ qua. TypeScript và bản dựng production đạt. Giữ các cờ thử nghiệm tắt mặc định.
 
-**B222 chưa hoàn tất.** Sau 25 phút 59 giây có 54 phản hồi trên 56 lần gửi. Hai phần ký dở, chưa có câu được nhận và chưa lưu được bộ đề. Đã sửa và kiểm tra ngoại tuyến. Giữ nguyên nhật ký riêng. Trước khi tiếp tục, đối soát hai yêu cầu chưa rõ kết quả và kiểm tính tương thích của từng yêu cầu với checkpoint cũ theo [quy trình](TESTING.md). Chưa đủ bằng chứng để bật chế độ học thuật cho người học.
+**Bàn giao.** Xem [báo cáo vận hành](AI_QUALITY_DECISIONS.md#owner-requested-stop-and-recovery-report) và [hướng dẫn tiếp tục](TESTING.md). Giữ nguyên trạng thái riêng và dấu dừng. Chưa có yêu cầu chạy tiếp, chưa đủ bằng chứng để dùng bộ nháp làm học liệu.

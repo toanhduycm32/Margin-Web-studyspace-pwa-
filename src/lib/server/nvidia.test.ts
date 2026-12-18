@@ -1,10 +1,71 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { callNvidia, modelName, NEMOTRON_MODEL, nvidiaRequestIdentity } from "./nvidia";
-import { GENERATION_RECOVERY_REVISION, withGenerationCheckpoints } from "./generation-checkpoints";
+import { checkpointInference, checkpointSnapshot, GENERATION_RECOVERY_REVISION, isReviewReplay, resumeReview,
+  savedInCurrentRound, withGenerationCheckpoints } from "./generation-checkpoints";
 import { withInferenceContext } from "./provider-dispatch";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it("probes only exact active-round planner inputs without creating a receipt or advancing the work", async () => {
+  const entries = new Map<string, { content: string }>();
+  const store = { read: async (key: string) => entries.get(key) ?? null,
+    write: async (key: string, value: { content: string }) => { entries.set(key, value); } };
+  const first = { slot: 1 };
+  const old = { stage: "planning", source: "control" };
+  const initialize = () => checkpointInference(first, async () => ({ content: "read" }));
+  await withGenerationCheckpoints(store, initialize);
+  await withGenerationCheckpoints(store, async () => {
+    await initialize();
+    await checkpointInference(old, async () => ({ content: "raw" }));
+  });
+  await withGenerationCheckpoints(store, async () => {
+    expect(await savedInCurrentRound(old)).toBeUndefined();
+    await initialize();
+    expect(await savedInCurrentRound(old)).toEqual({ content: "raw" });
+    expect(await savedInCurrentRound({ ...old, source: "changed" })).toBeNull();
+    expect(entries.size).toBe(2);
+    expect(await checkpointInference({ stage: "solve" }, async () => ({ content: "new" }))).toBe("new");
+  });
+  await withGenerationCheckpoints(store, async () => {
+    await initialize();
+    expect(await savedInCurrentRound(old)).toBeNull();
+  }, "other-policy");
+  const prefix = [...entries.keys()][0].split("-inference-")[0];
+  entries.set(prefix + "-failed", { content: "failed" });
+  await withGenerationCheckpoints(store, async () => {
+    await initialize();
+    expect(await savedInCurrentRound(old)).toBeNull();
+  });
+});
+
+it("cannot spend, migrate legacy work or advance a review-only scope without proof", async () => {
+  const entries = new Map<string, { content: string }>();
+  const store = { read: async (key: string) => entries.get(key) ?? null,
+    write: vi.fn(async (key: string, value: { content: string }) => { entries.set(key, value); }) };
+  const send = vi.fn(async () => ({ content: "new" }));
+  const replay = <T>(work: () => Promise<T>) => withGenerationCheckpoints(store, work, undefined, true, true);
+  const error = { code: "REVIEW_REPLAY_MISMATCH" };
+  const hash = createHash("sha256").update(JSON.stringify("legacy")).digest("hex");
+  entries.set("round-0-inference-" + hash, { content: "legacy" });
+  await expect(replay(() => checkpointInference("legacy", send))).rejects.toMatchObject(error);
+  await expect(replay(() => checkpointInference("different", send))).rejects.toMatchObject(error);
+  await expect(replay(() => checkpointSnapshot("missing", send))).rejects.toMatchObject(error);
+  await expect(replay(async () => "finished early")).rejects.toMatchObject(error);
+  expect(send).not.toHaveBeenCalled();
+  expect(store.write).not.toHaveBeenCalled();
+  expect(isReviewReplay()).toBe(false);
+  expect(() => resumeReview()).toThrow();
+  await withGenerationCheckpoints(store, () => checkpointInference("first", async () => ({ content: "signed" })));
+  await expect(replay(async () => {
+    expect(await checkpointInference("first", send)).toBe("signed");
+    expect(isReviewReplay()).toBe(true);
+    resumeReview();
+    expect(() => resumeReview()).toThrow();
+    return checkpointInference("review", send);
+  })).resolves.toBe("new");
+  expect(send).toHaveBeenCalledOnce();
+});
 
 it("keeps the historical MiniMax wire unchanged by a stale deployment override", () => {
   vi.stubEnv("NVIDIA_MODEL", "mistralai/mistral-large-4-1t-a52b");
@@ -256,4 +317,41 @@ it("allows another academic send on confirmed refusal and replays a committed re
   expect(await run()).toEqual("approved");
   expect(await run()).toEqual("approved");
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each(["A", "B"])("preserves the queued checkpoint across capacity release by another job (subject %s)", async subject => {
+  vi.stubEnv("NVIDIA_API_KEY", "fixture");
+  vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", "0");
+  const first = new Map<string, { content: string }>();
+  const second = new Map<string, { content: string }>();
+  const sent: string[] = [], conflicts: string[] = [];
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    const task = JSON.parse(init.body).messages[1].content;
+    sent.push(task);
+    if (task === "first") { started.resolve(); await resume.promise; }
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: task } }] });
+  }));
+  const run = (task: string, owner: string, store: typeof first) => withInferenceContext({
+    subject: owner, account: owner, accountLimit: 1, processLimit: 1, operationId: task,
+  }, () => withGenerationCheckpoints({
+    read: async key => store.get(key) ?? null,
+    write: async (key, value) => {
+      if (store.has(key)) conflicts.push(task);
+      else store.set(key, value);
+    },
+  }, () => callNvidia(task, 500, "high", async () => {}, undefined, undefined, true, undefined, NEMOTRON_MODEL), undefined, true));
+  const running = run("first", "A", first);
+  await started.promise;
+  const waiting = run("second", subject, second);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(sent).toEqual(["first"]);
+  resume.resolve();
+  const results = await Promise.allSettled([running, waiting]);
+  expect(conflicts).toEqual([]);
+  expect(results).toEqual([{ status: "fulfilled", value: "first" }, { status: "fulfilled", value: "second" }]);
+  for (const saved of [first, second]) expect([...saved.keys()].filter(k => k.endsWith("-send-0"))).toHaveLength(1);
+  expect(await run("second", subject, second)).toBe("second");
+  expect(sent).toEqual(["first", "second"]);
 });

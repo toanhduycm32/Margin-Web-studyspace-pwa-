@@ -9,7 +9,7 @@ import { AppError } from "./errors";
 import { modelName, NEMOTRON_MODEL } from "./nvidia";
 import { checkedPdf, generationOperation, getDocumentRecord, getMap, saveArtifact, saveMap } from "./store";
 import { withAiAdmission } from "./ai-admission";
-import { checkpointEvidence, GenerationContinuation, withGenerationCheckpoints } from "./generation-checkpoints";
+import { checkpointEvidence, GenerationContinuation, isReviewReplay, withGenerationCheckpoints } from "./generation-checkpoints";
 import { driveCheckpointStore } from "./checkpoint-store";
 import { sectionQuestionFormats } from "../shared/learning-workload";
 import { sourceWindow, type BoundaryContext } from "../shared/source-context";
@@ -68,6 +68,7 @@ export type ChunkInput = {
   learningPlan?: SignedMap;
   excluded?: boolean;
   resumeId?: string;
+  reviewOnly?: true;
   repair?: { round: number; base: SignedMap };
   // Optional look-ahead hint. It never changes this member's map identity.
   selectionPeer?: ChunkInput;
@@ -358,7 +359,13 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     revision++;
   }
   const name = revisionName(revision);
-  const prior = previous?.map;
+  const reviewOnly = input.reviewOnly === true;
+  if (reviewOnly && (!operation.academicProfile || !coveredQuiz || !budget || !input.resumeId || revision !== 1 ||
+      previous?.map.segmentStatus !== "partial" || previous.map.questions?.length || !previous.map.quizBlueprint?.length))
+    throw new AppError(409, "Không thể kiểm lại phần đã lưu này.", "REVIEW_REPLAY_MISMATCH");
+  // Rebuild the original inputs in their signed scope. Save the resulting
+  // revision separately. No new authoring is allowed to reach the reviewer.
+  const prior = reviewOnly ? undefined : previous?.map;
   const focusedTargets = prior && !budget ? focusedQuizTargets(prior) : [];
   const priorQuestions = (prior?.questions || []).map((item) => "id" in item ? polishedQuestions.get(item.id) || item : item);
   const retainedQuestions = priorQuestions.filter((item) => !("id" in item && flaggedQuestions.has(item.id)));
@@ -370,6 +377,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
   const running = activeSegments.get(flightKey);
   if (running) return running;
   async function persistMap(map: MapRecord) {
+    if (isReviewReplay()) throw new AppError(409, "Thiếu xác nhận của lượt kiểm cũ.", "REVIEW_REPLAY_MISMATCH");
     if (signal?.aborted) throw new AppError(499, "Processing stopped. Retry to reuse completed work.");
     if (budget) checkBoundedMap(budget, map);
     const signed = { map, signature: signMap(map) };
@@ -382,7 +390,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       group: input.chunkIndex + 1, elapsedMs: Date.now() - persistStarted, status: map.segmentStatus || "complete" });
     return checked;
   }
-  const work = withGenerationCheckpoints(driveCheckpointStore(principal, name, input.documentId, input.sourceMd5,
+  const work = withGenerationCheckpoints(driveCheckpointStore(principal, reviewOnly ? baseName : name, input.documentId, input.sourceMd5,
     input.operationId), async () => {
     if (prior && revision && input.resumeId && polishedQuestions.size && !flaggedQuestions.size && !canResume(prior)) {
       return persistMap({ ...prior, questions: priorQuestions, segmentRetry: { revision, requestId: input.resumeId } });
@@ -489,7 +497,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
           revision, coverage: { ...quizCoverage, repairItems: savedRepairItems } }, reserve, signal, onModel) : undefined;
         const verifiedRepairs = savedRepair?.questions.filter((item) => targetedRepairs.has(item.id)) ?? [];
         const existing = [...retainedQuestions, ...verifiedRepairs];
-        const options = { evidence, existing, revision, ...(coveredQuiz ? { coverage: quizCoverage } : {}) };
+        const options = { evidence, existing, revision: reviewOnly ? 0 : revision, ...(coveredQuiz ? { coverage: quizCoverage } : {}) };
         if (!focusedTargets.length) {
           if (savedRepair && prior && !canResume(prior) && targetedRepairs.size === flaggedQuestions.size)
             return { ...savedRepair, questions: [], savedRepair };
@@ -792,7 +800,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     } else map.questions = [];
     if (modelsUsed.size) map.modelsUsed = [...modelsUsed];
     return persistMap(map);
-  }, undefined, !!operation.academicProfile).catch((error: unknown) => {
+  }, undefined, !!operation.academicProfile, reviewOnly).catch((error: unknown) => {
     if (coveredQuiz && (focusedTargets.length || savedRepairItems.length) && error instanceof GenerationContinuation) return {
       pending: true as const, stage: error.message, focusedTargets: focusedTargets.length,
       // Saved-item repair can precede recovery of missing assessment targets.

@@ -13,7 +13,8 @@ import { academicAdjudication, academicAuthoring, academicCorrection, attributed
 import { evidencePrompt, type EvidenceSource } from "./evidence";
 import { readModelList } from "./model-output";
 import { parseNemotronWindow, type LearningWindow } from "./nemotron-learning";
-import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL } from "./nvidia";
+import { isReviewReplay, resumeReview, savedInCurrentRound } from "./generation-checkpoints";
+import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL, nvidiaRequestIdentity } from "./nvidia";
 import { semanticTargetId } from "./semantic-understanding";
 import { withInferencePhase } from "./provider-dispatch";
 import { PULP_FINDINGS_QUESTION, quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
@@ -85,9 +86,41 @@ function authorSchema(tasks: AuthorTask[], evidenceIds: string[], focused = fals
       items: contracts.length === 1 ? contracts[0] : { anyOf: contracts } } } };
 }
 
+type ReviewContract = {
+  fields: ReturnType<typeof quizRationaleFields>;
+  sources: string[];
+  previous: boolean;
+};
+
+function reviewClaims(item: ReviewContract, legacy: boolean) {
+  const proof = sourceClaimReviewSchema(item.sources, item.fields.map(unit => unit.field));
+  const fields = proof.items.properties;
+  const row = { ...proof.items, properties: { ...fields,
+    sourceIds: { ...fields.sourceIds, minItems: 1 }, quote: { ...fields.quote, minLength: 1 } } };
+  const claims = { ...proof, minItems: item.fields.length, maxItems: item.fields.length, items: row };
+  if (legacy) return claims;
+  // Mirrors quizClaimIssue. One sentence about a distractor must carry its
+  // contrast. In a longer rationale any sentence can supply that contrast.
+  // Insufficient evidence must remain expressible for every role.
+  const roles = new Map<string, string[]>();
+  for (const { field, distractor } of item.fields) {
+    const role = distractor === undefined ? "fact" :
+      item.fields.some(unit => unit.field !== field && unit.distractor === distractor) ? "multi" : "single";
+    const ids = roles.get(role) ?? [];
+    ids.push(field);
+    roles.set(role, ids);
+  }
+  const variants = [...roles].map(([role, ids]) => ({ ...row, properties: { ...row.properties,
+    field: { type: "string", enum: ids },
+    status: { type: "string", enum: fields.status.enum.filter(value =>
+      role === "fact" ? value !== "distinguishes" : role !== "single" || value !== "supported") },
+  } }));
+  return { ...claims, items: variants.length === 1 ? variants[0] : { anyOf: variants } };
+}
+
 function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boolean, caseRepair: boolean,
   singleChoiceRepair: boolean, rationaleRepairs: ReadonlyMap<string, string[]>, decisionRepairs: ReadonlySet<string>, claimIds: string[],
-  professionalIds?: string[]) {
+  professionalIds?: string[], perItem?: Map<string, ReviewContract>, legacy = false) {
   const claims = claimIds.length > 0;
   const evidence = evidenceArray(evidenceIds);
   const properties = {
@@ -113,14 +146,32 @@ function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boo
   const regularIds = ids.filter((id) => !mayRepair || !rationaleRepairs.has(id) && !decisionRepairs.has(id));
   const regular = { ...row, ...(claims ? { required: [...row.required, "claims"] } : {}),
     properties: { ...properties, id: { type: "string", enum: regularIds } } };
+  // Accept is a complete per-item evidence receipt. A pooled field enum
+  // allowed another item's claims (or no claims) to satisfy the wire format.
+  // Reject and repair must remain possible without inventing a witness.
+  const decisions = perItem ? [
+    ...regularIds.flatMap(id => {
+      const item = perItem.get(id);
+      if (!item?.fields.length || !item.sources.length || item.fields.length > 21) return [];
+      return [{ ...regular, ...(!mayRepair && item.previous && !legacy ? { required: [...regular.required, "sameDecision"] } : {}),
+        properties: {
+          id: { type: "string", enum: [id] }, status: { type: "string", enum: ["accept"] },
+          reason: answerText, sources: evidence, coversTarget: properties.coversTarget, demand: properties.demand,
+          ...(!mayRepair ? { sameDecision: { type: "boolean" } } : {}),
+          claims: reviewClaims(item, legacy),
+        } }];
+    }),
+    { ...row, properties: { id: regular.properties.id, reason: answerText, sources: evidence,
+      demand: properties.demand, coversTarget: properties.coversTarget, status: { type: "string", enum: ["reject"] } } },
+  ] : [{ ...regular, properties: { ...regular.properties, status: { type: "string", enum: ["accept", "reject"] } } }];
   const contracts: Record<string, unknown>[] = !regularIds.length ? [] : claims && mayRepair ? [
-    { ...regular, properties: { ...regular.properties, status: { type: "string", enum: ["accept", "reject"] } } },
+    ...decisions,
     { ...regular, required: [...row.required, "patch"], properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } },
     ...(professionalIds && !caseRepair && singleChoiceRepair ? [{ ...regular, required: [...row.required, "choice"],
       properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } }] : []),
     ...(!caseRepair ? [{ ...regular, required: [...row.required, "fix"],
       properties: { ...regular.properties, status: { type: "string", enum: ["repair"] } } }] : []),
-  ] : [regular];
+  ] : perItem ? decisions : [regular];
   if (mayRepair && decisionRepairs.size) {
     const base = { id: { type: "string", enum: [...decisionRepairs] }, demand: properties.demand,
       reason: answerText, coversTarget: properties.coversTarget, sources: evidence };
@@ -142,6 +193,14 @@ function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boo
         properties: Object.fromEntries(fields.map((field) => [field, answerText])) },
     } });
     contracts.push({ ...row, properties: { ...base, status: { type: "string", enum: ["reject"] } } });
+  }
+  // A decoder that emits properties in schema order must see the actual
+  // status choice before any branch-specific key. Preserve the historical
+  // schema for exact legacy lookups and other profiles.
+  if (perItem) for (const contract of contracts) {
+    const { id, status, ...rest } = contract.properties as Record<string, unknown>;
+    contract.properties = { id, status, ...rest };
+    contract.required = ["id", "status", ...(contract.required as string[]).filter(k => k !== "id" && k !== "status")];
   }
   return { type: "object", additionalProperties: false, required: ["verdicts"],
     properties: { verdicts: { type: "array", minItems: ids.length, maxItems: ids.length,
@@ -751,10 +810,38 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       mayRepair ? 1200 + items.length * 690 : 1000 + items.length * 165;
     const reviewEffort = academic ? "high" : focusedReview && !bounded ? "low" : "none";
     const allowance = academic ? Math.min(28000, 15000 + reviewTokens) : reviewTokens;
-    const response = await call(phase, reviewPrompt, allowance, reviewEffort, coverage
-      ? adjudicationSchema(items.map(({ id }) => id), evidenceIds,
-        mayRepair, caseRepair, singleChoiceRepair, rationaleRepairs, decisionRepairs,
-        claimIds, academic?.professional.map(({ id }) => id)) : undefined, "quiz_item_verdicts");
+    if (academic && mayRepair && isReviewReplay()) {
+      const original = adjudicationSchema(items.map(item => item.id), evidenceIds, mayRepair, caseRepair,
+        singleChoiceRepair, rationaleRepairs, decisionRepairs, claimIds, academic.professional.map(ref => ref.id));
+      const saved = await savedInCurrentRound(nvidiaRequestIdentity(reviewPrompt, allowance, reviewEffort, true,
+        original, NEMOTRON_MODEL, "quiz_item_verdicts", true));
+      if (saved?.model === NEMOTRON_MODEL && !saved.exhausted) {
+        const previous = verdictIndex(saved.content);
+        if (data.length && data.every(row => {
+          const verdict = previous.get(row.id);
+          return !!row.claimFields?.length && verdict?.status === "accept" &&
+            Array.isArray(verdict.claims) && verdict.claims.length === 0;
+        })) resumeReview();
+      }
+    }
+    const contracts = academic && bounded ? new Map(data.map(row => [row.id, {
+      fields: row.claimFields ?? [], sources: [...new Set(row.claimSources)], previous: !!row.previous,
+    }])) : undefined;
+    const schema = (legacy: boolean) => adjudicationSchema(items.map(({ id }) => id), evidenceIds,
+      mayRepair, caseRepair, singleChoiceRepair, rationaleRepairs, decisionRepairs,
+      claimIds, academic?.professional.map(({ id }) => id), contracts, legacy);
+    // A signed first review may have already initiated a correction. Keep
+    // its input to the correction stable. Never dispatch the former schema
+    // or reuse a verdict as an approval without the downstream checks.
+    if (contracts && mayRepair && !isReviewReplay()) {
+      const prior = await savedInCurrentRound(nvidiaRequestIdentity(reviewPrompt, allowance, reviewEffort, true,
+        schema(true), NEMOTRON_MODEL, "quiz_item_verdicts", true));
+      if (prior?.model === NEMOTRON_MODEL && !prior.exhausted) {
+        onModelUsed?.(prior.model);
+        return verdictIndex(prior.content);
+      }
+    }
+    const response = await call(phase, reviewPrompt, allowance, reviewEffort, coverage ? schema(false) : undefined, "quiz_item_verdicts");
     return verdictIndex(response.text);
   }
 
@@ -782,6 +869,8 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const references = academic && attributedComparisons(fields, verdict.claims, academic.professional);
     if (bounded) {
       if (!task || lacksCoverage || !allowed) return withhold("incomplete_target");
+      if (academic && (!Array.isArray(verdict.claims) || verdict.claims.length !== fields.length))
+        return withhold("incomplete_review");
       if (academic && !references) return withhold("source_role_mismatch");
       const allowedSources = academic ? new Set([...allowed, ...academic.professional.map(({ id }) => id)]) : allowed;
       const issue = quizClaimIssue(fields, verdict.claims, allowedSources, evidenceTexts, !!academic);

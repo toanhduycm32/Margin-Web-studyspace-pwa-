@@ -143,11 +143,14 @@ export async function dispatchProvider<T>(work: () => Promise<T>, signal?: Abort
         console.info("ai_dispatch", { ...trace, waitMs: Date.now() - ready, outcome: "deferred", retryAfterMs: error.retryAfterMs });
         reject(error);
       },
-      start: () => {
+      // The worker releasing a slot can belong to another segment or
+      // account. Restore the enqueueing request's entire async context,
+      // including its signed send marker, before quota and network work.
+      start: AsyncLocalStorage.bind(() => {
         signal?.removeEventListener("abort", ticket.cancel);
         console.info("ai_dispatch", { ...trace, waitMs: Date.now() - ready, outcome: "started", queueDepth: waiting.length,
           active: state.active, effectiveLimit: Math.max(1, scope.processLimit - state.reduction) });
-        void Promise.resolve().then(() => context.run(scope, work)).then(resolve, reject).finally(() => {
+        void Promise.resolve().then(work).then(resolve, reject).finally(() => {
           state.active--;
           const phase = phaseKey(scope);
           if (phase) {
@@ -160,7 +163,7 @@ export async function dispatchProvider<T>(work: () => Promise<T>, signal?: Abort
           else bySubject.delete(scope.subject);
           pump();
         });
-      },
+      }),
     };
     if (signal?.aborted) { ticket.cancel(); return; }
     signal?.addEventListener("abort", ticket.cancel, { once: true });

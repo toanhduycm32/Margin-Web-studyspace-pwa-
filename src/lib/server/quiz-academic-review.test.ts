@@ -141,8 +141,45 @@ function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
     if (name === "quiz_option_review") return reply({ checks: schema.properties.checks.items.properties.id.enum
       .map((id: string) => ({ id, relation: "distinct" })) });
     if (name === "quiz_item_verdicts") {
-      const review = read("untrusted_quiz_review") as { id: string; question: string; issue?: string;
+      const review = read("untrusted_quiz_review") as { id: string; question: string; issue?: string; previous?: unknown;
         claimFields: { field: string; text: string; distractor?: number }[] }[];
+      // An empty list cannot be a completed approval. Bind the evidence
+      // contract to this item's fields even in a multi-question batch.
+      const schemaItem = schema.properties.verdicts.items;
+      for (const task of review) {
+        const branches = schemaItem.anyOf ?? [schemaItem];
+        // Ordered constrained decoding must expose every allowed verdict
+        // at the same point. The name of the second key is not a decision.
+        const related = branches.filter((branch: { properties: { id: { enum: string[] } } }) =>
+          branch.properties.id.enum.includes(task.id));
+        expect(related.length).toBeGreaterThan(0);
+        for (const branch of related) {
+          expect(Object.keys(branch.properties).slice(0, 2)).toEqual(["id", "status"]);
+          expect(branch.required.slice(0, 2)).toEqual(["id", "status"]);
+        }
+        for (const branch of branches) {
+          const { id, status, claims } = branch.properties;
+          if (!id.enum.includes(task.id) || !status.enum.includes("accept")) continue;
+          expect(branch.required).toContain("claims");
+          expect(branch.required.includes("sameDecision")).toBe(!!task.previous);
+          expect(claims.minItems).toBe(task.claimFields.length);
+          expect(claims.maxItems).toBe(task.claimFields.length);
+          const roles = claims.items.anyOf ?? [claims.items];
+          for (const unit of task.claimFields) {
+            const matches = roles.filter((role: { properties: { field: { enum: string[] } } }) =>
+              role.properties.field.enum.includes(unit.field));
+            expect(matches).toHaveLength(1);
+            const p = matches[0].properties;
+            expect(p.sourceIds.minItems).toBe(1);
+            expect(p.quote.minLength).toBe(1);
+            expect(p.status.enum).toContain("unsupported");
+            expect(p.status.enum.includes("distinguishes")).toBe(unit.distractor !== undefined);
+            expect(p.status.enum.includes("supported")).toBe(unit.distractor === undefined ||
+              task.claimFields.filter(other => other.distractor === unit.distractor).length > 1);
+          }
+          expect(status.enum).toEqual(["accept"]);
+        }
+      }
       return reply({ verdicts: review.map((row) => {
         const task = targets.find(({ q }) => q === row.question)!;
         if (mode === "accept" || mode === "repair") expect(row).toMatchObject({

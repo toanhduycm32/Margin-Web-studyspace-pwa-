@@ -2,13 +2,49 @@
 
 ## Academic operation · 18 December 2026
 
+### Owner-requested stop and recovery report
+
+**Stopped by the owner on 18 December 2026.** The observations below cover one local operation across several software revisions, starting from the initial measurement below and continuing after `1f7810d`. No new book or model comparison was started. All 222 pages were available at ingestion. At the requested snapshot, 36 of the 49 selected ranges had partial results. Thirteen remained outstanding. No quiz was published. The private TXT supplied to the owner preserves the 133 original draft records from the requested snapshot. It includes two incomplete records. It is unsuitable for grading or clinical use.
+
+| At the requested snapshot | Count | What the count measures |
+|---|---:|---|
+| Allocated | 286 | Whole-book slots, including 143 clinical targets |
+| Planned | 191 | Signed targets across 210 allocated slots in the 36 partial ranges, with 49 clinical and 142 theory targets |
+| Stage telemetry | 189 | Two ranges each logged one fewer target than their signed blueprint. Retain both observations. |
+| Drafted | 133 | Initial drafts from the latest integrated revision per processed range |
+| Normalized | 127 | Recognized structure |
+| Independently solved | 104 | Usable solver output from a separate request to the same model |
+| Reviewed | 98 | Solved with a matched first review |
+| Revised / solved again | 6 / 5 | Repair and verification events within that group |
+| Passed first review / retained | 1 / 0 | A downstream academic check withheld the one remaining candidate |
+
+**Final stop accounting.** The local pause marker was written at 17:19:47 UTC+7. Three previously queued requests reached dispatch in the following 15 seconds. The worker exited with an operator pause at 17:23:05. No request remains in flight locally. One late partial range saved five additional drafts, none normalized. The final store has 37 partial ranges, 138 draft records, zero admitted items and 12 outstanding ranges. The export and table retain the requested earlier snapshot.
+
+Across five active intervals the operation took 2 h 33 min 04 s of execution and 2 h 56 min 24 s including pauses. This is time to stop. There is no completion time. Of 363 sends, 361 received responses, including four output-limit stops. Two originals remain unconfirmed. Observed usage totaled 5,113,926 tokens, excluding any unreported use. No price is inferred.
+
+**Why it took so long.** Every dispatch used High reasoning. Planning, drafting, an independent solve, option checks, evidence appraisal, adjudication and correction can each require separate calls. Jobs can overlap, but a group must wait for its dependencies. A single call can draft several items. During the run we identified repeated chapter inputs, long individual waits and repeated validation failures. The most frequent coded failure was a quotation missing from its cited passage, 60 of 75 recorded validation failures on the latest integrated results. This is one subset of the losses. Some drafts never yielded a usable solve. An AI acceptance alone cannot establish the key or provenance. Preserve that distinction in any follow-up.
+
+**Failure analysis and retests**
+
+1. Two original calls ended without response headers near 300 seconds. A controlled delayed POST on local Node reproduced `UND_ERR_HEADERS_TIMEOUT` at 305.540 s on the default path. The local streaming dispatcher read the response at 306.028 s. Three subsequent real calls passed 300 seconds and responded successfully. The original socket causes and charges remain unknown. Two explicitly authorized replacements returned HTTP 200. Neither original was marked successful.
+2. The dispatch queue inherited the preceding worker’s asynchronous checkpoint scope. Four requests stopped before sending. Binding the waiting context at enqueue time repaired the same-account and different-account controls. The four blocked steps later received responses. This is separate from the transport timeouts.
+3. The reviewer could approve without any field evidence. Eleven saved decisions had this defect. Reuse of the exact signed prior inputs allowed recovery of adjudication alone. Ordered schemas also exposed different next property names before the verdict. All 22 decisions in that interval used the rejection path. The controlled prefix test failed in 15 of 16 cases before the fix and passed all 16 after. Later calls returned a mix of decisions. This does not establish what the provider would have chosen for the earlier questions.
+4. A changed decision could lack explicit confirmation of the original objective. A single-sentence distractor justification could claim generic support without distinguishing the option. The [review contract](src/lib/server/quiz-learning-v5.ts) now matches those checks while preserving explicit rejection and insufficient evidence. Returned phrases still sometimes paraphrase or combine passages. No answer keys, source text, educational prompts or rejected decisions were edited to improve the results.
+5. A controlled local pause before a dedicated stop signal existed caused nine simulated storage failures on chunk entry. Count them separately from provider failures. The [test driver](src/lib/server/academic-book.test.ts) now stops at chunk boundaries, preserves signed results and accepts offline preflight while paused. Previously admitted work can drain after a stop request.
+
+**Checks before the stop.** 595 tests passed for the proposed checkout, with 9 conditional tests skipped. The complete working directory including unrelated local files passed 622 with 9 skipped. TypeScript and production build succeeded. Local Chrome at 390 × 844 opened the 222-page PDF and exercised controlled scoring, reshuffling, rationale, source navigation and reloaded history through simulated HTTP responses. The real trial used isolated Google identity and simulated app storage. The separate private Drive export was verified by size, checksums and owner-only metadata. There is no new live Margin bank, score, iPhone verification, educational sign-off or production flag change.
+
+**Handoff.** Leave this operation paused. Preserve the signed state privately. A future assessment should separate exact quote selection from original explanation, compare page and span matches, measure unnecessary repeated reading and check the independent role of external evidence before any new large workload. Follow [the recovery procedure](TESTING.md) only if authorized.
+
+### First interruption and initial controls
+
 The opt-in policy 2 candidate builds on `11d4768`. [Source and review](ATLAS.md) separate chapter relations, original PDF spans, professional appraisal and exam permissions. The planner and writer can use allowed design patterns. The independent solver receives shuffled choices without the draft key or pattern. A clinical decision needs both a decisive change and an irrelevant control. Repaired content needs a fresh solve. A saved correction can retain a method within its authorized scope. It cannot establish a new textbook fact.
 
 **Operational evidence.** One isolated [B222](TESTING.md) Quiz used actual application handlers, Nemotron High and the professional lookup path with simulated Google identity and private Drive transport. Preparation matched 222 pages, 516 witnesses, 49 selected ranges and 286 planned slots. The run stopped after 25 min 59 s. Of 56 sends, 54 returned HTTP 200 including three output-limit stops. Two sends lack a confirmed response. Two signed partial ranges produced zero admitted items. Finalization rejected the empty publication. There is no saved bank, new live score or end-to-end completion time. Keep the operation and journal. Reconcile both sends and confirm effective request compatibility before considering continuation.
 
 **Repairs verified offline.** Coalesce matching simultaneous chapter requests within one process. Record uncertain academic sends before retry. Enforce the planner's PDF ID space and the blind reviewer's required fields. Accept bounded compact same-block references with visible endpoints. Replay of the affected stored response recovered five plan entries from zero, without modifying the signed result. A loopback [transport control](src/lib/server/local-stream.test.ts) contrasts an early header timeout with a delayed stream and explicit cancellation. Two failures near five minutes are consistent with a transport deadline. The original log cannot prove their underlying socket cause.
 
-**Limit.** The [controlled route](src/lib/server/academic-book.test.ts) and mobile-sized local Reader used constructed answers, a simulated session and storage. The offline suite also exercised shared Summary behavior. The 17 December controls now have execution evidence within this suite. The corrected transport and schemas have no subsequent live result. No educational qualification, production activation or real Google round trip follows from these controls.
+**Limit.** The [controlled route](src/lib/server/academic-book.test.ts) and mobile-sized local Reader used constructed answers, a simulated session and storage. The offline suite also exercised shared Summary behavior. The 17 December controls now have execution evidence within this suite. At this first interruption the corrected transport and schemas had no subsequent live result. See the later observations above. No educational qualification, production activation or real Google round trip follows from these controls.
 
 ## Consistency update · 17 December 2026
 
