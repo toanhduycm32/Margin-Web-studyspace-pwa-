@@ -20,6 +20,7 @@ export const academicAuthoring = [
 ].join("\n");
 
 export const academicAdjudication = [
+  "Trong independent, các chỉ số tính từ 0. Đọc lại chứng cứ cho từng lựa chọn, nhất là strongestAlternative. Kiểm xem missing có làm thay đổi đáp án không. Không lấy kết luận của người giải làm bằng chứng. Khi có previous, so sánh với phiên bản trước và chỉ ghi sameDecision: true nếu vẫn đánh giá cùng thao tác, điều kiện cốt lõi và quan hệ kiến thức. Một câu khác cùng chủ đề phải bị loại.",
   "Tìm lỗi cụ thể và trường bị ảnh hưởng. Xét từng phương án dưới cùng điều kiện. Thử coi nhiễu gần nhất là đúng và giải thích điều gì thực sự loại nó. Tránh bác cách lập luận lạ nhưng hợp lệ. Đổi riêng điều kiện hoặc dấu hiệu quyết định để phát hiện ca chỉ hỏi thuộc lòng. Phân biệt yếu tố nguy cơ và bằng chứng đủ, dấu hiệu chung và dấu hiệu phân biệt, các trục phân loại độc lập.",
   "Kiểm tra lỗi tiếng Việt ngay cả khi ký tự hợp lệ, số nhóm so với danh sách cùng cấp, mẫu số, cơ chế bị gộp nhầm, chiều so sánh và đối tượng. Giữ điều kiện, ngoại lệ, mức bất định và nguồn của khuyến cáo theo thời điểm. Không tự biến lời dạy có giới hạn thành chuẩn hiện hành.",
   "Câu đối chiếu bên ngoài phải đứng riêng trong explanation, bắt đầu bằng ‘Đối chiếu [id]’. Với field đó, chỉ trả đúng id chuyên môn trong sourceIds và một cụm có ý nghĩa chép nguyên văn từ abstract của nguồn ấy làm quote. Các field khác chỉ dùng mã PDF. Không gán nguồn chuyên môn cho PDF hoặc ngược lại.",

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { academicRelation, knowledgeFormat, normalizeTerm, type Witness } from "../shared/academic-relations";
+import { academicRelation, knowledgeFormat, normalizeTerm, teachingPassage, type Witness } from "../shared/academic-relations";
 import { methodFor, teachingMethod } from "./professional-library";
 import { AppError } from "./errors";
 
@@ -57,6 +57,7 @@ export function developChapters(subject: string, documentId: string, sourceMd5: 
     if (!row || !pageOK(row.page) || gaps.has(row.page) || typeof row.text !== "string" ||
       row.text.length > 700 || row.text.trim().length < 20 || typeof row.chapter !== "string" ||
       !row.chapter.trim() || row.chapter.length > 240) throw bad();
+    if (!teachingPassage(row.text) || !teachingPassage(row.chapter, true)) continue;
     const unit = develop({ page: row.page, chapter: row.chapter, text: row.text }, source);
     if (unit.priority) unique.set(unit.id, unit);
   }
@@ -84,6 +85,35 @@ export function reconcile(a: Unit, b: Unit): keyof typeof labels {
 const labels = { conflict: "Mâu thuẫn cần đối chiếu, chưa chọn đáp án", edition: "Khác phiên bản",
   scope: "Khác điều kiện", certainty: "Khác mức chắc chắn", terminology: "Biến thể thuật ngữ",
   support: "Nguồn khác cùng ghi nhận", repeat: "Lặp trong tài liệu", related: "Quan hệ liên quan", unrelated: "Chưa xác định" };
+
+// Rank retrieval candidates against ONE endpoint at a time. Word overlap
+// across separate lessons cannot supply a bridge. Only reviewed links may
+// become premises. This also keeps independent evidence selection free of
+// model claims, keys, output order and author/reviewer search suggestions.
+export function lessonNeighbours(primary: Unit[], pool: Unit[]) {
+  const selected = new Set(primary.map(u => u.id));
+  const terms = primary.map(u => ({ u, words: topicTerms(u.text) }));
+  return pool.filter(u => !selected.has(u.id)).flatMap(unit => {
+    const other = [...topicTerms(unit.text)];
+    let best: { unit: Unit; anchor: Unit; conflict: boolean; score: number } | undefined;
+    for (const { u, words } of terms) {
+      const shared = other.filter(word => words.has(word)).length;
+      const exact = u.key === unit.key;
+      const axis = u.axis && u.axis === unit.axis;
+      const same = u.topic === unit.topic && u.topic !== normalized(u.chapter);
+      if (!exact && !axis && shared < (same || unit.facets.includes("exception") ? 2 : 3)) continue;
+      const comparison = reconcile(u, unit);
+      if (comparison === "repeat") continue;
+      const conflict = comparison === "conflict";
+      const score = (conflict ? 100 : 0) + (axis || same ? 12 : 0) +
+        (unit.facets.includes("exception") ? 20 : 0) +
+        (comparison === "scope" || comparison === "edition" ? 6 : 0) +
+        (u.source === unit.source ? 3 : 0) + Math.min(10, shared);
+      if (!best || score > best.score) best = { unit, anchor: u, conflict, score };
+    }
+    return best ? [best] : [];
+  }).sort((a,b) => b.score - a.score || a.unit.id.localeCompare(b.unit.id));
+}
 export function comparisons(unit: Unit, pool: Unit[]) {
   return pool.filter(u => u.id !== unit.id && (u.topic === unit.topic || u.key === unit.key || u.canonical === unit.canonical))
     .map(other => ({ other, type: reconcile(unit, other) })).filter(x => x.type !== "repeat" && x.type !== "unrelated")

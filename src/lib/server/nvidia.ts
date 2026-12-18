@@ -1,8 +1,9 @@
+import { networkFailureCode, streamTransport } from "./local-stream";
 import { randomUUID } from "node:crypto";
 import { readJsonBody } from "./body";
 import type { ReserveInferenceQuota } from "./ai-admission";
 import { AppError, ModelOutputExhausted } from "./errors";
-import { checkpointInference } from "./generation-checkpoints";
+import { checkpointInference, recordProviderSend, uncertainDispatch } from "./generation-checkpoints";
 import { aiExecutionPolicy, providerIdleError, type AiExecutionPolicy } from "./execution-policy";
 import { dispatchProvider, inferenceTrace, providerCooldownError, providerFinished, providerStarted,
   providerSucceeded, providerThrottled } from "./provider-dispatch";
@@ -168,6 +169,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
   let outcome = "failed";
   let upstreamStatus: number | undefined;
   let failureClass: string | undefined;
+  let transportCode: string | undefined;
   let usage: unknown;
   let retryAfter: string | null = null;
   let rateLimitHeaders: Record<string, string> | undefined;
@@ -182,15 +184,22 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
   };
   const signals = [idle.signal, ...(signal ? [signal] : []),
     ...(policy.providerTimeoutMs === undefined ? [] : [AbortSignal.timeout(policy.providerTimeoutMs)])];
+  const declined = model === NEMOTRON_MODEL ? await recordProviderSend(attemptId) : undefined;
+  if (signal?.aborted) {
+    await declined?.();
+    checkCancellation(signal);
+  }
   resetIdle();
   observedInFlight = providerStarted();
   try {
     markSent();
     response = await fetch(endpoint, {
+      ...streamTransport(policy),
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify(body), signal: AbortSignal.any(signals), cache: "no-store",
     });
     upstreamStatus = response.status;
+    if (declined && response.status >= 400 && response.status < 500 && response.status !== 408) await declined();
     retryAfter = response.headers.get("retry-after");
     if (response.status === 429) {
       const allowed = ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset",
@@ -241,8 +250,11 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
     providerSucceeded();
     return content;
   } catch (error) {
+    transportCode = networkFailureCode(error);
     failureClass = error instanceof AppError ? `app_${error.status}:${error.code || "error"}` :
       error instanceof Error ? error.name : "unknown";
+    if (declined && !(error instanceof ModelOutputExhausted) && (upstreamStatus === undefined ||
+        upstreamStatus < 400 || upstreamStatus === 408 || upstreamStatus >= 500)) throw uncertainDispatch();
     checkCancellation(signal);
     if (idle.signal.aborted) throw providerIdleError();
     if (error instanceof AppError) throw error;
@@ -257,7 +269,7 @@ async function requestAdmittedModel(body: ReturnType<typeof modelRequest>, polic
       promptCharacters: body.messages.reduce((total, message) => total + message.content.length, 0),
       outcome, startedAt: new Date(started).toISOString(), elapsedMs: Date.now() - started, usage,
       ...(model === MISTRAL_CHALLENGER ? { usageReported: !!usage } : {}),
-      upstreamStatus, failureClass, observedInFlight,
+      upstreamStatus, failureClass, transportCode, observedInFlight,
       ...(upstreamStatus === 429 ? { retryAfter } : {}),
       ...(rateLimitHeaders ? { rateLimitHeaders } : {}),
       progress });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boundedReadablePages, detectHeadingSections, documentSections, quizStudyMaterials, sectionLearningText } from "./structure";
+import { boundedReadablePages, detectHeadingSections, documentSections, quizStudyMaterials, studyMaterials, sectionLearningText } from "./structure";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { extractTextPages, partitionSectionPages } from "./extract";
 
@@ -163,4 +163,13 @@ describe("source structure and processing segments", () => {
       "Phép đo được thực hiện trong mẫu kín.", "",
     ]);
   });
+});
+
+it.each(["Đáp án: 1.A, 2.B", "Answer key: 1-A", "Đáp số: 42"])("holds back inline keys %s from both consumers", key => {
+  const first = "Cách đối chiếu đáp án cần tính đến điều kiện đo.";
+  const next = "Chỉ so sánh trong cùng điều kiện.";
+  const pages = [{ page: 1, text: [first, key, "3. C", "NỘI DUNG BÀI HỌC", next].join("\n") }];
+  const sections = [{ id: "a", title: "Phép đo", startPage: 1, endPage: 1, source: "heading" as const }];
+  for (const kind of ["quiz", "summary"] as const)
+    expect(studyMaterials(pages, sections, kind).pages[0].text).toBe(first + "\n\n" + next);
 });

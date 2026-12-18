@@ -10,6 +10,7 @@ export type ProfessionalEvidence = EvidenceReference & {
 
 export type AcademicBrief = {
   context: string;
+  blindEvidence?: string;
   focus: string[];
   clinicalTarget: number;
   professional: ProfessionalEvidence[];

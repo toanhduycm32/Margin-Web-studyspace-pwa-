@@ -66,6 +66,24 @@ it("withholds a block with a malformed or cross-block review while retaining the
     .toMatchObject({ blocks: [], omitted: 1, uncoveredTargets: 2, recovered: true });
 });
 
+// TESTING.md T02/T05 · Explicit rejection differs from an incomplete prior-block receipt.
+it.each(["unsupported", "missing"] as const)("preserves the supported sibling when a prior block is %s", async status => {
+  const prior = parse(withBlocks(time)).blocks;
+  const unsupported = { ...prior[0], text: "Hộp A được giữ kín trong 40 phút." };
+  const decisions = [
+    ...(status === "unsupported" ? [{ id: "b1", status, sourceIds: ["p1b1"], defect: "Sai thời lượng", correction: "" }] : []),
+    { id: "b2", status: "supported", sourceIds: ["p1b1"], proof: [{ claim: 0, source: "p1b1", quote: "10 phút" }] },
+    { id: "b3", status: "supported", sourceIds: ["p2b1"], proof: [{ claim: 0, source: "p2b1", quote: "màng lọc bị hỏng" }] },
+  ];
+  vi.mocked(callNvidia).mockResolvedValueOnce(withBlocks(exception))
+    .mockResolvedValueOnce(JSON.stringify({ blocks: decisions, coverage: [] }));
+  const result = await generateNemotronWindow(input, { evidence: [], existing: [unsupported, ...prior], revision: 1,
+    executionPlan: NEMOTRON_COMPACT_PLAN, verifySummary: true, academic: true }, vi.fn());
+  expect(result).toMatchObject({ retainedSummaryBlocks: status === "unsupported" ? prior : [unsupported, ...prior],
+    blocks: [{ text: exception.text }], omitted: status === "unsupported" ? 1 : 0, recovered: true });
+  expect(unsupported.text).toContain("40 phút");
+});
+
 it("keeps a previously selected missing target in the review after the repair author stops listing it", () => {
   const first = parse(withBlocks(time));
   const priorTargets = summaryReviewInput(source, first.understanding!, [], first.blocks, window).targets;

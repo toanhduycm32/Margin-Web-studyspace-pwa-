@@ -116,6 +116,8 @@ export type LearningObjective = {
 export type LearningPlan = { objectives: LearningObjective[]; limitations: string[] };
 export type AcademicProfile = {
   version: "academic-v1";
+  /** Missing on published legacy operations. */
+  policy?: 2;
   specialist?: "mistral" | "minimax";
 };
 
@@ -205,8 +207,17 @@ export type AttemptRecord = {
   questionCount: number;
 };
 
+export type ExamDiscoveryRecord = {
+  query: string[];
+  outcome: "design" | "locator" | "revoked" | "no-match" | "unavailable";
+  selected?: string;
+  matches: Array<{ id: string; title: string; url: string; version: string; checked: string; permission: string;
+    rights: string; score: number; disposition: string; reason: string }>;
+};
+
 export type MapRecord = {
   academic?: {
+    examSearch?: ExamDiscoveryRecord;
     clinicalTarget: number;
     drafted: number;
     chapterGoals?: string[];

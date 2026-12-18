@@ -16,7 +16,7 @@ export function memoryFor<T>({ principal, operation }: AcademicOwner, role: "app
   const { documentId, sourceMd5, knowledge, academicProfile } = operation;
   const { sub, accessToken } = principal;
   const id = digestOf([role, 1, sub, documentId, sourceMd5, knowledge?.id, knowledge?.peers,
-    academicProfile?.version, academicProfile?.specialist, NEMOTRON_MODEL, scope]);
+    academicProfile?.version, academicProfile?.policy, academicProfile?.specialist, NEMOTRON_MODEL, scope]);
   const name = role + "-" + id + ".json";
   const props = { kind: "knowledge", documentId, sourceMd5, memoryId: id };
   type Signed = { body: { id: string; subject: string; value: T }; signature: string };

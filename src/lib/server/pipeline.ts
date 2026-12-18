@@ -28,6 +28,7 @@ import { SOURCE_SPAN_FORMAT, sourceCatalog } from "../shared/source-catalog";
 import { generateNemotronWindow } from "./nemotron-learning";
 import { generateQuizV5 } from "./quiz-learning-v5";
 import { requireAcademicProfile } from "./academic-profile";
+import { creditExamDesign } from "./exam-discovery";
 import { buildAcademicBrief } from "./academic-work";
 import { assessmentReview, reviewAcademicQuestions } from "./academic-review";
 import { loadKnowledge } from "./knowledge-store";
@@ -466,6 +467,12 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
             [JSON.stringify([note.url, note.support, note.agreement]), note])).values()];
           map.academic = { clinicalTarget, notes, drafted: prior?.academic?.drafted || 0,
             withheld: prior?.academic?.withheld || 0, unresolved: [] };
+          if (academic.exam) {
+            const { need, selected, receipts, reused } = academic.exam;
+            map.academic.examSearch = { query: Object.values(need), matches: receipts, selected: selected?.id,
+              outcome: academic.exam.outcome };
+            console.info("ai_exam_search", { reused, matches: receipts.length, outcome: academic.exam.outcome });
+          }
           map.evidenceReferences = notes.map(({ title, url, year, reviewedAt, kind, license, pmcid }) =>
             ({ title, url, year, reviewedAt, kind, license, pmcid }));
         }
@@ -493,10 +500,10 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
             ...(result.unselectedScopes || [])])];
           const review = await reviewAcademicQuestions({ work: academic, pdf: window.text,
             retained: existing.map(q => "id" in q ? { ...q, id: "saved-" + q.id } : q),
-            questions: result.questions, priorities, reserve, signal, onModel,
-            repair: async (items, feedback) => (await generateQuizV5(learning, {
+            questions: result.questions, independent: result.independent, priorities, reserve, signal, onModel,
+            repair: (items, feedback) => generateQuizV5(learning, {
               ...options, coverage: { ...quizCoverage, prior: result.quizBlueprint, repairItems: items, academicRepair: feedback },
-            }, reserve, signal, onModel)).questions,
+            }, reserve, signal, onModel),
           });
           if (review.challengeUnavailable)
             map.planningLimitations!.push("Chưa nhận được phản biện bổ sung. Bản sửa vẫn phải qua kiểm tra độc lập.");
@@ -508,14 +515,20 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
             const reason = review.substitution.reason === "foundational" ? "ưu tiên kiến thức nền" : "thiếu dữ kiện phân biệt";
             map.planningLimitations!.push("Trang " + input.startPage + "–" + input.endPage + " có thể giảm số ca vì " + reason + ". " + review.substitution.quote);
           }
-          map.academic.withheld += result.reviewWithheld + review.withheld;
+          const pattern = academic.exam?.selected;
+          const questions = pattern ? review.questions.flatMap(item => creditExamDesign(item, pattern) ?? []) : review.questions;
+          const excluded = review.questions.length - questions.length;
+          if (excluded) map.planningLimitations!.push(
+            `Trang ${input.startPage}–${input.endPage} có ${excluded} câu cần xem lại tính nguyên bản hoặc dung lượng dẫn nguồn.`);
+          const withheld = review.withheld + excluded;
+          map.academic.withheld += result.reviewWithheld + withheld;
           map.academic.unresolved = review.unresolved;
-          return { ...result, questions: review.questions, reviewWithheld: result.reviewWithheld + review.withheld,
-            quizStages: { ...result.quizStages, admitted: { total: review.questions.length,
-              multiple: review.questions.filter(q => q.responseType === "select_all").length,
-              clinical: review.questions.filter(q => q.assessmentCategory === "clinical").length },
-              repaired: review.questions.filter(q => q.verificationStatus === "repaired").length,
-              countercheckHeld: review.withheld }, savedRepair };
+          return { ...result, questions, reviewWithheld: result.reviewWithheld + withheld,
+            quizStages: { ...result.quizStages, admitted: { total: questions.length,
+              multiple: questions.filter(q => q.responseType === "select_all").length,
+              clinical: questions.filter(q => q.assessmentCategory === "clinical").length },
+              repaired: questions.filter(q => q.verificationStatus === "repaired").length,
+              countercheckHeld: withheld }, savedRepair };
         }
         // Keep checkpoint order stable across HTTP replays and don't replan this signed segment.
         const results: Awaited<ReturnType<typeof generateQuizV5>>[] = [];
@@ -577,8 +590,9 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         }))].map((objective) => [objective.id, objective])).values()];
       } else {
         if ("summaryTargets" in output && output.summaryTargets?.length) map.summaryTargets = output.summaryTargets;
+        const reviewedPrior = "retainedSummaryBlocks" in output ? output.retainedSummaryBlocks : undefined;
         map.summaryBlocks = assembleStudySummary([input.section], [{ ...map,
-          summaryBlocks: [...(prior?.summaryBlocks || []), ...output.blocks] }])[0].blocks;
+          summaryBlocks: [...(reviewedPrior ?? prior?.summaryBlocks ?? []), ...output.blocks] }])[0].blocks;
         map.digest = renderSummaryBlocks(map.summaryBlocks) || "Phần này chưa có đoạn tóm tắt gắn được với nguồn PDF.";
       }
       map.evidenceReferences = [...new Map([...(prior?.evidenceReferences || []), ...(map.evidenceReferences || [])]
@@ -778,7 +792,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
     } else map.questions = [];
     if (modelsUsed.size) map.modelsUsed = [...modelsUsed];
     return persistMap(map);
-  }).catch((error: unknown) => {
+  }, undefined, !!operation.academicProfile).catch((error: unknown) => {
     if (coveredQuiz && (focusedTargets.length || savedRepairItems.length) && error instanceof GenerationContinuation) return {
       pending: true as const, stage: error.message, focusedTargets: focusedTargets.length,
       // Saved-item repair can precede recovery of missing assessment targets.

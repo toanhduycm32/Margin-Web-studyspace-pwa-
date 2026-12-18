@@ -213,3 +213,47 @@ describe("local long inference", () => {
     expect(write).toHaveBeenCalledWith(`policy-${policy}-round-0-inference-${key}`, expect.objectContaining({ content: "accepted" }));
   });
 });
+
+it.each(["network", "partial", "pending", "gateway"] as const)(
+  "blocks automatic and resumed academic duplicate sends after %s until a signed result exists", async issue => {
+    vi.stubEnv("NVIDIA_API_KEY", "local-fixture");
+    vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", "0");
+    const entries = new Map<string, { content: string }>();
+    const store = { read: async (key: string) => entries.get(key) ?? null,
+      write: async (key: string, v: { content: string }) => { entries.set(key, v); } };
+    const fetch = vi.fn(async () => {
+      if (issue === "network") throw new TypeError("lost");
+      return new Response("{", { status: issue === "pending" ? 202 : issue === "gateway" ? 504 : 200 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const reserve = vi.fn(async () => {});
+    const run = () => withGenerationCheckpoints(store,
+      () => callNvidia("book", 500, "high", reserve, undefined, undefined, true, undefined, NEMOTRON_MODEL),
+      undefined, true);
+    await expect(run()).rejects.toMatchObject({ status: 409, code: "PROVIDER_UNCONFIRMED" });
+    await expect(run()).rejects.toMatchObject({ code: "PROVIDER_UNCONFIRMED" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    const marker = [...entries.keys()].find(name => name.endsWith("-send-0"))!;
+    await store.write(marker.slice(0, -7), { content: "reconciled" });
+    await expect(run()).resolves.toEqual("reconciled");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+it("allows another academic send on confirmed refusal and replays a committed result without charge", async () => {
+  vi.stubEnv("NVIDIA_API_KEY", "local-fixture");
+  vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", "0");
+  const values = new Map<string, { content: string }>();
+  const store = { read: async (key: string) => values.get(key) ?? null,
+    write: async (key: string, v: { content: string }) => { values.set(key, v); } };
+  const fetch = vi.fn().mockResolvedValueOnce(new Response("", { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: "stop", message: { content: "approved" } }] }));
+  vi.stubGlobal("fetch", fetch);
+  const run = () => withGenerationCheckpoints(store,
+    () => callNvidia("book", 500, "high", async () => {}, undefined, undefined, true, undefined, NEMOTRON_MODEL),
+    undefined, true);
+  await expect(run()).rejects.toMatchObject({ code: "PROVIDER_ACCESS" });
+  expect(await run()).toEqual("approved");
+  expect(await run()).toEqual("approved");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

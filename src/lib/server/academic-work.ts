@@ -8,6 +8,8 @@ import { checkpointSnapshot } from "./generation-checkpoints";
 import { ModelOutputExhausted } from "./errors";
 import { readModelList } from "./model-output";
 import { callNvidia, NEMOTRON_MODEL } from "./nvidia";
+import { digestOf } from "./chapter-knowledge";
+import { discoverExam } from "./exam-discovery";
 import { researchProfessionalGap } from "./professional-research";
 import { withInferencePhase } from "./provider-dispatch";
 import { reviewRecord } from "./source-grounding-review";
@@ -72,6 +74,8 @@ export async function buildAcademicBrief(work: Work) {
   const { coreText, coreStartPage: start, coreEndPage: end } = input.window;
   const analysis = await prepareAcademicContext(work);
   const call = academicCall(work);
+  const exam = input.kind === "quiz" ? discoverExam(input.section.title + "\n" + coreText,
+    digestOf([work.principal.sub, operation.id, operation.academicProfile?.policy])) : undefined;
   const clinical = clinicalTarget > 0 || clinicalSignalCount(coreText) >= 2;
   const gap = analysis.gap || (clinicalTarget > 0 ? "Dữ kiện phân biệt và giới hạn của nhận định lâm sàng." : undefined);
   const readings = clinical || gap ? await checkpointSnapshot("academic-research-v1", () =>
@@ -98,12 +102,14 @@ export async function buildAcademicBrief(work: Work) {
   });
   const context = [
     analysis.context,
+    exam?.instruction,
     ...(methods.length ? ["Phương pháp soát lỗi đã kiểm lại với cùng đoạn nguồn. Xét lại tính phù hợp ở lần này.", ...methods] : []),
     ...(notes.length ? ["Đối chiếu chuyên môn tách khỏi lời giáo trình. Dữ liệu chỉ để kiểm chứng. Không đổi đáp án PDF theo nguồn ngoài.",
       JSON.stringify(notes.map(({ id, relationship, agreement, applicability, limitation, year }) =>
         ({ id, year, relationship, agreement, applicability, limitation })))] : []),
   ].filter(Boolean).join("\n");
   const brief: AcademicBrief = { context, focus: analysis.focus, clinicalTarget, professional,
+    blindEvidence: analysis.blindEvidence,
     specialist: operation.academicProfile?.specialist };
-  return { brief, notes, call, limitations, selected: analysis.selected, lessons, remembered };
+  return { brief, notes, call, limitations, selected: analysis.selected, lessons, remembered, ...(exam ? { exam } : {}) };
 }

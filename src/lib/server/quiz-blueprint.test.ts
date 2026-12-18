@@ -31,6 +31,13 @@ it("expands only visible, ordered same-page evidence ranges in the assessment pl
   const local = { ...input, window: sourceWindow(text, 1, 1, undefined, section, true) };
   const spans = sourceCatalog(local.window.text, { startPage: 1, endPage: 1 }, true);
   expect(spans.spans.size).toBe(10);
+  const compact = (e: string, s: string[] = []) =>
+    parseQuizBlueprint(JSON.stringify({ targets: [{ ...task, e, s }] }), local, spans);
+  expect(compact("[p1b1s2–s4]", ["p1b1s4-s5"])).toMatchObject([
+    { e: "p1b1s2", s: ["p1b1s3", "p1b1s4", "p1b1s5"] },
+  ]);
+  for (const id of ["p1b1s5-s3", "p1b1s1-s9", "p1b1s2-s33", "p1b1s2-4", "p1b1-s2", "p1b1s2-b2s4"])
+    expect(compact(id)).toEqual([]);
   const raw = JSON.stringify({ targets: [{ ...task, e: "p1b1s1-p1b1s9" },
     { ...task, e: "p1b1s2-p1b1s4", s: ["p1b1s4-p1b1s5"] }] });
   expect(parseQuizBlueprint(raw, local, spans)).toMatchObject([

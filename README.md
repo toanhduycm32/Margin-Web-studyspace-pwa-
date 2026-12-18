@@ -15,9 +15,9 @@ Margin supports **multiple explicitly authorized Google accounts** at the same U
 - Drive `appDataFolder` storage for library references, intermediate results, artifacts, attempts, and reading progress.
 - Installable web app manifest and iPhone Home Screen icons.
 
-Original PDF pages without extractable text are reported separately from front matter, textbook self-tests and references deliberately excluded from learning input. The app does not perform OCR or interpret image-only details. It refuses documents beyond 5,000 pages, 80 major sections, 160 processing segments or 250 MB. The two actions are “Tóm tắt tài liệu” and “Tạo trắc nghiệm”, with explicit regeneration. A fresh operation sends extracted text to NVIDIA-hosted Nemotron 3.5 Super VL. Fresh quizzes plan learning targets per lesson window, then draft and independently verify questions. Margin checkpoints the operation privately and publishes the accepted material to Drive. The Reader shows unassessed essential targets with a continuation action when attempts remain. See [STATUS.md](STATUS.md) for observed coverage, output quality and release qualification.
+Original PDF pages without extractable text are reported separately from front matter, textbook self-tests and references deliberately excluded from learning input. The app does not perform OCR or interpret image-only details. The file limit is 250 MB. Learning preparation supports up to 5,000 pages and 80 major sections. The non-budgeted learning path has a 160-segment limit. Bounded Quiz uses its own range and slot limits. The two actions are “Tóm tắt tài liệu” and “Tạo trắc nghiệm”, with explicit regeneration. A fresh operation sends extracted text to NVIDIA-hosted Nemotron 3.5 Super VL. Fresh quizzes plan learning targets per lesson window, then draft and independently verify questions. Margin checkpoints the operation privately and publishes the accepted material to Drive. The Reader shows unassessed essential targets with a continuation action when attempts remain. See [STATUS.md](STATUS.md) for observed coverage, output quality and release qualification.
 
-Each PDF has a current summary and a current quiz. The reader keeps older resources and their quiz attempts in the learning history. A partial result stays separate from the previous complete resource. The server confirms the saved content with a Drive readback and uses operation identity and ordering to recover an interrupted publication. [Architecture and recovery limits](ARCHITECTURE.md)
+Each PDF has a current summary and a current quiz. Older resources stay available in the learning history. The Reader shows the latest recorded score and date for the opened Quiz. Saved attempts stay linked to the bank that was graded. A partial result stays separate from the previous complete resource. The server confirms the saved content with a Drive readback and uses operation identity and ordering to recover an interrupted publication. [Architecture and recovery limits](ARCHITECTURE.md)
 
 ## Run locally on Windows
 
@@ -62,7 +62,7 @@ Official references: [OAuth web-server flow](https://developers.google.com/ident
 
 ## Continuing an interrupted generation
 
-Closing the study panel while keeping the reader visible allows generation to continue. Hiding the page, switching apps, locking the phone or losing connectivity can pause it. Before the next request, the reader waits for visibility and connectivity. Closing and reopening the same browser/PWA retains an account-, PDF-version-, action- and rule-scoped operation identifier and offers “Tiếp tục”; accepted content remains in the user's Drive. Clearing browser storage, a different device, or a changed generation rule requires a new operation. This is recovery, not a continuously running background worker. An interrupted replacement never replaces the previous accepted resource.
+Closing the study panel while keeping the reader visible allows generation to continue. Hiding the page, switching apps, locking the phone or losing connectivity can pause it. Before the next request, the reader waits for visibility and connectivity. Closing and reopening the same browser or PWA can carry its saved operation identifier. On another device or after clearing local storage, “Tiếp tục” can still appear when the same account and PDF revision have a compatible operation visible in recent Drive records with a saved map or eligible inference checkpoint. If no compatible operation can be found, start a new one. Generation advances while the Reader is active. An interrupted replacement leaves the previous accepted resource available.
 
 ## NVIDIA setup
 
@@ -84,6 +84,10 @@ The deployed origin is `https://margin-web-studyspace-pwa.vercel.app`; your PC n
 5. On iPhone, open the HTTPS URL in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App** when offered, and tap **Add**. [Apple's current instructions](https://support.apple.com/en-az/guide/iphone/iphea86e5236/26/ios/26) describe this flow.
 
 The production bundle, origin, OAuth redirect, and unauthenticated library denial were checked, but simultaneous AI use has not yet been verified with two real Google accounts or on two physical iPhones; see [STATUS.md](STATUS.md). Each user's Drive data survives code deployments. Existing finished artifacts and attempts remain readable. New artifacts and attempts use schema 2; new intermediate maps use schema 3, and old map caches are deliberately not reused.
+
+## Maintainer references
+
+Start with [Project Context](PROJECT_HANDOFF.md). Use [Atlas](ATLAS.md) to find the running path, [Quality Checks](QUALITY_CHECKS.md) for acceptance and the [testing specification](TESTING.md) for authorized execution. Check [STATUS](STATUS.md) for the current evidence and resumption state.
 
 ## Commands
 

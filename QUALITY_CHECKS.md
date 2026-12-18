@@ -1,8 +1,10 @@
 # Margin Quality Checks
 
-These criteria govern acceptance of the behaviors owned by the [project context](PROJECT_HANDOFF.md). The IDs resolve in the [Atlas](ATLAS.md). A test or report can supply evidence for a criterion within its stated scope. The [technical record](AI_QUALITY_DECISIONS.md) owns observed outcomes.
+These criteria govern acceptance of the behaviors owned by the [project context](PROJECT_HANDOFF.md). The IDs resolve in the [Atlas](ATLAS.md). The number in each QC title is its criterion revision. [Testing](TESTING.md) owns the executable and manual procedures. The [technical record](AI_QUALITY_DECISIONS.md) owns observed outcomes, including historical [F01–F09](AI_QUALITY_DECISIONS.md#retained-consolidation-findings). A recorded result applies to its inspected source, environment and receiving artifact. The 17 December cross-references and controls specify how to check the existing requirements. The consistency update adds controls for invalid prior blocks, evidence-only repairs and justified theory substitutions.
 
 ## QC-01 · Account and source isolation · 1
+
+**Trace and control.** A01–A03, A06, A09 and A18 connect the verified account to the source and saved bank. T01 uses two approved synthetic subjects with a shared document locator and separate storage, then switches a tab's marker. The correct connection reaches only its own records. Access to any foreign record, or acceptance of a wider Picker grant, fails even when both users have permission to the same PDF. [Account authority](MULTI_USER_ARCHITECTURE.md#tenant-boundaries) · [Test cases](TESTING.md#case-catalog).
 
 **Academic profile · 15 December 2026.** Swap owner, peer set or PDF revision after a cached hit. Reject foreign attestations and recheck Drive authority before committing. Verify the public query contains only allowlisted terms.
 
@@ -18,7 +20,9 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-02 · Source fidelity and roles · 2
 
-**Academic profile · 15 December 2026.** Require common witness identity across both actions. Mutate a negation, exception, compound unit or denominator under a real citation. Preserve an equivalent normalized rate. Compare Summary headings, sentences and missing relations independently.
+**Trace and control.** A04, A05, A10, A17 and A18 connect the displayed page to its instructional span and delivered claim. T02 changes a unit, denominator or qualifier under an unchanged quote, then checks an equivalent normalized rate as a valid control. An unavailable figure gets a visible limitation. A revision change with the same page count must leave the saved excerpt visible and its old jump disabled. [Source authority](VIETNAMESE_LEARNING_CONTEXT.md#professional-knowledge-and-source-authority) · [Test cases](TESTING.md#case-catalog).
+
+**Academic profile · 15 December 2026.** Require common witness identity across both actions. Mutate a negation, exception, compound unit or denominator under a real citation. Preserve an equivalent normalized rate. Compare Summary headings, sentences and missing relations independently. An explicit rejection of a prior block excludes it from the next saved version. An absent or ambiguous verdict preserves earlier accepted work and leaves that window pending.
 
 **Consolidation checks · 14 December 2026.** R02/R09. Replace the PDF mid-range and between ranges. A matching page count is insufficient. Preserve repeated teaching text, paired quantities, columns, true headers and sparse body pages. Test every historical jump, including each answer rationale. Repeat after layout, marker or range changes.
 
@@ -32,7 +36,9 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-03 · Coverage and meaningful decisions · 2
 
-**Academic profile · 15 December 2026.** Inspect actual accepted clinical and theory decisions and justified substitutions. A guide goal in a later batch closes only in the same chapter and only while its slot survives. A saturated budget with missing goals remains incomplete.
+**Trace and control.** A05, A08, A11, A15 and A18 connect independent curriculum goals to the saved bank. T03 removes the only eligible question for an essential goal after deduplication. The goal reopens even if the target count is met. A surviving item in the correct chapter can still establish coverage when it actually assesses the goal. Count distinct accepted decisions, report justified clinical substitutions and leave the planned split as guidance. [Budget authority](PROJECT_HANDOFF.md#bounded-book-assessment) · [Test cases](TESTING.md#case-catalog).
+
+**Academic profile · 15 December 2026.** Inspect actual accepted clinical and theory decisions and justified substitutions. A guide goal in a later batch closes only in the same chapter and only while its slot survives. A saturated budget with missing goals remains incomplete. A wholly theoretical result can satisfy the clinical allocation when all targeted ranges have a source-supported substitution and no held clinical task.
 
 **Consolidation checks · 14 December 2026.** R02–R04. Compare a decisive short mechanism against incidental density. Count original ranges, batches, represented sections, decisions, unselected pages and accepted slots separately. Exercise a 12-slot budget with only eight valid tasks and a no-evidence control. Recheck selection and hashes after changing packing.
 
@@ -46,7 +52,9 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-04 · Professional question validity · 2
 
-**Academic profile · 15 December 2026.** Contrast risk versus diagnosis or treatment, shared versus decisive findings, independent axes and current versus dated scope. Reverse and remove one finding. Challenge simple recall in a vignette and preserve unfamiliar valid reasoning. Check external contribution, applicability and both excerpts. Count members and read every Vietnamese reason.
+**Trace and control.** A10–A13, A15 and A18 link the learner's interpretation to source and review. T04 holds answer key and source location fixed while changing one demonstration, quantity, claim or reason. A chapter classification that names seven exhaustive peer members after announcing eight fails. A valid nested subtype or an open list survives. An exception for an apparent flat-list mismatch accounts for the written groups and cites the PDF passage supporting the grouping. A hypothetical case gets clinical credit when changing or removing one consequential observation changes the conclusion or certainty. A different age alone should preserve the answer unless the evidence makes age consequential. Examine both the stored and displayed option-specific reasons. [Learning standard](VIETNAMESE_LEARNING_CONTEXT.md#academic-and-clinical-standard--15-december-2026) · [Bank evaluation](TESTING.md#evaluating-the-saved-bank).
+
+**Academic profile · 15 December 2026.** Contrast risk versus diagnosis or treatment, shared versus decisive findings, independent axes and current versus dated scope. Reverse and remove one finding. Challenge simple recall in a vignette and preserve unfamiliar valid reasoning. Check the item-specific use of the external source against the original findings and excerpt. Separately verify that the displayed appraisal describes the relevant source segment and its limits. Count members and read every Vietnamese reason.
 
 **Consolidation checks · 14 December 2026.** R04/R05. Trace a reference distinction into applicability, misconception and a visible decision. The blind solver needs independent source proof. Reverse the key finding, remove it, then change irrelevant age. Test wrong option reasons, altered units, unsupported certainty and legitimate cautious answers. Repeat when the source registry, prompt or judge changes.
 
@@ -60,7 +68,9 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-05 · Checkpoint and repair integrity · 1
 
-**Academic profile · 15 December 2026.** Split exhausted work at High. Require stable IDs and substantive correction of a single reason, key or premise. Re-solve a changed decision. Preserve supported siblings and their coverage on continuation. Refuse an unchanged or substituted repair.
+**Trace and control.** A06, A07 and A12–A16 connect the saved operation to the accepted sibling and its revised item. T05 interrupts after a signed stage and resumes the same scope. Verify provider and readback receipts. A genuine wording correction may preserve proof when meaning is unchanged. A new correct answer, changed premise or substituted objective must undergo new evidence checks before publication. Reaching the original slot number with a different decision fails. [Recovery design](ARCHITECTURE.md#academic-profile--15-december-2026) · [Test cases](TESTING.md#case-catalog).
+
+**Academic profile · 15 December 2026.** Split exhausted work at High. Require stable IDs and substantive correction of a single reason, key or premise. Re-solve a changed decision or changed decisive citation. The final examiner's proof for a citation repair must appear in the repaired decisive evidence. Preserve supported siblings and their coverage on continuation. Refuse an unchanged or substituted repair.
 
 **Consolidation checks · 14 December 2026.** R03/R05. Keep all eight accepted IDs while recovering only four empty slots. Check a sparse prior plan, exhaustion, repeated resume and a corrected rationale. Pin the source representation and current knowledge dependencies. Recheck when scope or checkpoint identity changes.
 
@@ -73,6 +83,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 **Evidence.** Interrupt after an individual receipt, reopen from a second simulated session, compare re-dispatch count and item IDs. Exercise altered proof, old/new operation profiles, timeout, rejection and accepted siblings. Reconsider when identity inputs, checkpoint readers, operations or policy phases change.
 
 ## QC-06 · Admission, progress and provider work · 2
+
+**Trace and control.** A06, A07 and A14 connect phase policy, usage reservation and an actual request. T06 observes an admitted High request where the effective profile requires it. On wrong-profile rejection, quota stop or pre-send cancellation, join dispatch evidence to the operation and check that no new request was sent. A signed cache hit can legitimately advance work with zero sends. Quota consumption, provider wall time and the learner's time to read back the result are separate measurements. [Workload protocol](TESTING.md#planned-222-page-evaluation).
 
 **Academic profile · 15 December 2026.** Inspect effective model, effort, response format, max tokens and dispatch count. No model contest. Check challenge denial, malformed output, stop on cancellation/quota, specialist disagreement and exact replay. Measure hosted cost independently.
 
@@ -88,6 +100,8 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-07 · Publication, transport and study history · 1
 
+**Trace and control.** A15, A16 and A18 distinguish save acknowledgment, exact readback, durable attempt history and eligible cleanup. T07 simulates a lost acknowledgment and a replay after a newer publication. The same old ID and stored payload must reopen, with the new artifact still current. A 2xx response alone cannot establish that the requested artifact is retrievable. Check forged signatures, oversized payloads and publication losses against the source and signed maps. [Preservation rules](ARCHITECTURE.md#current-resource-replacement-and-recovery) · [Test cases](TESTING.md#case-catalog).
+
 **Academic profile · 15 December 2026.** Round-trip professional notes, coverage, version and source references. Verify exact historical identity and storage limits with the largest eligible bank. Discarding the question that carries a priority invalidates that coverage.
 
 **Consolidation checks · 14 December 2026.** R07. Simultaneous begin and finalize, hidden write, duplicate head and conflicting replay must converge or stop safely. Verify durable assignment reachability after head cleanup and complete JSON readback by physical ID. Requalify against real Drive consistency and property limits.
@@ -102,19 +116,23 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 ## QC-08 · Learner and export journey · 2
 
-**Academic profile · 15 December 2026.** Read accepted counts, omissions, reason for a clinical shortfall and the two differentiated sources on the learner device. Ensure an exhausted bounded operation cannot offer legacy recovery. Reopen the correct attempt after a newer save.
+**Trace and control.** A03, A04 and A17–A19 connect account, PDF, resource, answer and export consumers. T08 swaps display order, opens an older bank and checks its recent attempt records through the API and its latest submitted score and date in the Reader. Use independently chosen answer sets and inspect the display labels, each stored option ID and paired reason. The accepted Markdown projection is checked by the downloaded contents, including source and limits, and by access on the intended device when authorized. [Product authority](PROJECT_HANDOFF.md) · [Test cases](TESTING.md#case-catalog).
+
+**Academic profile · 15 December 2026.** Read accepted counts, omissions, reason for a clinical shortfall and the two differentiated sources on the learner device. Ensure an exhausted bounded operation cannot offer legacy recovery. Read back the attempts attached to the older bank after a newer save. On iPhone check installation, Home Screen cold launch, authentication, interruption and recovery.
 
 **Consolidation checks · 14 December 2026.** R09. Inspect a downloaded Markdown file with Vietnamese text, chapter links, recoverable IDs, backlinks and uncertainty. Check no executable embeds or credentials. Separate HTTP readback from actual Files or Obsidian opening on iPhone. Recheck when the export or viewer changes.
 
 **Authority and applicability.** iPhone-first reading, practice and private delivery apply from library to reopening work after interruption.
 
-**Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated. Navigate to a source page only in the matching PDF revision and preserve stored excerpts when the revision differs. A requested export represents the actual saved bank and preserves earlier comparisons.
+**Required property.** Reach organized questions without revealing answers ahead of grading. Keep interrupted practice state isolated. Navigate to a source page only in the matching PDF revision and preserve stored excerpts when the revision differs. A requested Markdown export represents the authorized chapter projection with its related sources and earlier comparisons.
 
 **Contrast.** Fitting a desktop screen and returning a success toast cannot establish that the file opens on mobile. A private TXT that reads back exactly is a valid comparison artifact. An edited transcript cannot qualify the generator.
 
 **Evidence.** Run authenticated, responsive Reader navigation, submit exact and mixed sets, reopen, jump to evidence and read back the export. Distinguish recorded account, artifact revision, device and storage. Reconsider on UI, browser/host, session, format and publication changes.
 
 ## QC-09 · Cumulative knowledge and context fidelity · 1
+
+**Trace and control.** A05–A07, A09, A10, A13, A17 and A19 connect original witnesses, interpretation, reuse, correction and consumer. T09 compares equivalent Quiz and Summary witness identities, then removes authorizing access or a decisive cross-page condition. The obsolete claim must stay out of a new brief. Preserve a valid related witness and a scoped correction method when its authority still holds. Compare the revised brief and resulting view. [Knowledge authority](PROJECT_HANDOFF.md#cumulative-knowledge-and-task-context) · [Test cases](TESTING.md#case-catalog).
 
 **Academic profile · 15 December 2026.** Observe cold and reused chapter development with cross-section exceptions, conflicts and current authorization. Withhold wrong or orphaned evidence. A validated correction may cue a scoped checking method. A past answer must never become a source. Recheck the consumer after changing any context or method.
 
@@ -128,6 +146,14 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 **Evidence.** Compare matched tasks on a new and reopened PDF, a related second source, an explicit conflict, a new source revision, compacted context, interruption and resumption, two isolated accounts, a difficult case using the specialist and real Markdown readback. Check source recovery and decisive meaning in every focused output. Include valid paraphrase and unsupported inference controls, with both false acceptance and false rejection. Record first-use and repeat request, token, Drive and elapsed costs, plus useful accepted scope. Requalify on changed retrieval, compaction, model, eligibility, record or export schema. QC-01/QC-05 protect authority and replay, and QC-02/QC-04 protect fidelity and professional meaning. [Qualification sequence](PROJECT_HANDOFF.md#qualification-order).
 
+## Academic policy 2 controls
+
+- QC-02/09 · T02/T09. Place an exception at each end and in the middle, then remove the condition or revoke the peer. A cross-source premise requires quotations on both sides and an independently supported relationship. Exercise explicit inline answer keys and resumed teaching in Quiz and Summary. Inspect the actual wire.
+- QC-03/04 · T03/T04. Resolve an exam need without a preset item. Compare a locator, scope mismatch, absent source, revoked permission and an independently solved example. Reject copied material. Confirm attribution after reopening. Remove the last surviving slot for one objective. Confirm the gap despite the original planning count.
+- QC-04/05 · T04/T05. Hide author and correction material from blind work. Verify every option, strongest competitor, missing evidence and disputed claim. A clinical approval needs an applicable source, a visible decisive change and an invariant control. A conflicting source requires an explicit course boundary. Refuse a stale same-ID approval after a changed premise or citation.
+- QC-05/06 · T05/T06. Compare two simultaneous cold readings and one separate operation. Count actual sends and both checkpoints. Compare a definite rejection against a lost response after sending. A signed response permits replay. A missing confirmation must stop automatic repeat spend.
+- QC-07/08 · T07/T08. Compare signed identity, learner-visible explanations and the exact shuffled option set after storage. Keep controlled route, browser simulation and real-device evidence separate. [B222 procedure](TESTING.md#planned-222-page-evaluation).
+
 ## Evidence validity
 
-Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. It cannot certify academic meaning by itself.
+Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. Certification of academic meaning requires separate source-based judgment. The 18 December [operational evidence](AI_QUALITY_DECISIONS.md#academic-operation--18-december-2026) supersedes the design-only status for cases actually exercised. Earlier results retain their dated scope.

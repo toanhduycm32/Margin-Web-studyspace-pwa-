@@ -75,7 +75,10 @@ export function exactSourceIds(catalog: ReturnType<typeof sourceCatalog>) {
     if (typeof reference !== "string") return [reference];
     const id = reference.trim().replace(/^\[([^\[\]]+)\]$/u, "$1");
     if (catalog.spans.has(id)) return [id];
-    const range = /^(p\d+b\d+(?:s\d+)?)\s*[-–]\s*(p\d+b\d+(?:s\d+)?)$/u.exec(id);
+    // A repeated block prefix can be elided only between two explicit span
+    // numbers. Both expanded endpoints still need the original visibility checks.
+    const explicit = id.replace(/^(p\d+b\d+)(s\d+)\s*[-–]\s*(s\d+)$/u, "$1$2-$1$3");
+    const range = /^(p\d+b\d+(?:s\d+)?)\s*[-–]\s*(p\d+b\d+(?:s\d+)?)$/u.exec(explicit);
     const first = range ? indices.get(range[1]) : undefined;
     const last = range ? indices.get(range[2]) : undefined;
     // Only a short, ordered range on one page is an unambiguous reference to

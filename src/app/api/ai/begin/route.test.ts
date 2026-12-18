@@ -78,6 +78,6 @@ it("pins the academic profile from server prerequisites and ignores requested ca
   vi.stubEnv("MARGIN_ACADEMIC_CHALLENGER", "minimax");
   await expect(POST(request({ ...body, knowledgeId: "" }))).rejects.toMatchObject({ status: 409 });
   const { operation } = await (await POST(request(body))).json();
-  expect(operation.academicProfile).toEqual({ version: "academic-v1", specialist: "minimax" });
+  expect(operation.academicProfile).toEqual({ version: "academic-v1", policy: 2, specialist: "minimax" });
   expect(vi.mocked(pinKnowledge).mock.lastCall?.[3]).toBe(true);
 });

@@ -25,15 +25,23 @@ const item: QuizQuestionV2 = { id: "q1", objectiveId: "slot-1-1", question: "Có
 const sibling = { ...item, id: "q2", objectiveId: "slot-1-2", clinicalCase: undefined,
   assessmentCategory: "theory" as const, question: "Yếu tố nào là điều kiện phân biệt?", options: ["N", "M", "X"] };
 const accept = { id: item.id, status: "accept", reason: "M là đặc điểm chung.", proof: pdf, key: [0], assesses: true,
-  finding: "chưa biết N", change: "Có kết quả N", outcome: "Có thể phân biệt.", impact: "different-certainty",
+  finding: "chưa biết N", change: "Có kết quả N", outcome: "Từ chưa đủ căn cứ sang có thể phân biệt.", impact: "different-certainty",
+  irrelevantChange: "Đổi mã hồ sơ.", controlImpact: "same", applicable: true,
   external: "P1", externalQuote: support, contribution: "Phạm vi phân biệt của N chỉ giới hạn ở mẫu đang xét." };
 const reply = (checks: unknown[], exhausted = false) => ({ raw: JSON.stringify({ checks, priorities: [] }), exhausted });
 type Request = Parameters<typeof reviewAcademicQuestions>[0];
+function solved(questions: QuizQuestionV2[]) {
+  return { questions, independent: new Map(questions.map(q => [q, {
+    keys: q.correctOptionIds, strongestAlternative: 1, missing: "",
+    choices: q.options.map((_, index) => ({ index, assessment: index ? "contradicted" : "supported",
+      proofIds: ["p1b1"], reason: q.optionExplanations[index] })),
+  }])) };
+}
 function fixture(rows: unknown[]): Request {
-  return { work: { call: vi.fn<AcademicCall>().mockResolvedValue(reply(rows)), notes: [note],
+  return { work: { call: vi.fn<AcademicCall>().mockResolvedValue(reply(rows)), notes: [note], exam: undefined,
     brief: { context: "", focus: [], clinicalTarget: 1, professional: [] }, limitations: [], selected: [], remembered: null,
     lessons: { read: vi.fn(), save: vi.fn() } },
-    questions: [item], retained: [], pdf, priorities: [], reserve: vi.fn(), onModel: vi.fn(), repair: vi.fn().mockResolvedValue([]) };
+    ...solved([item]), retained: [], pdf, priorities: [], reserve: vi.fn(), onModel: vi.fn(), repair: vi.fn().mockResolvedValue(solved([])) };
 }
 
 it("keeps an unfamiliar uncertainty decision with an actual changed finding and attributed clinical support", async () => {
@@ -41,9 +49,22 @@ it("keeps an unfamiliar uncertainty decision with an actual changed finding and 
   expect(result.questions).toMatchObject([{ id: item.id, professionalCheck: { support, url: note.url },
     externalSources: [{ title: "[P1] Test" }] }]);
 });
+it.each([undefined, "M", "hai nhóm", "Trong bài học này", "Theo giáo trình"])(
+  "requires the learner to see the course boundary when guidance conflicts (%s)", async textbookScope => {
+    const input = fixture([{ ...accept, textbookScope }]);
+    Object.assign(input, solved([{ ...item, question: "Theo giáo trình, có thể phân biệt hai nhóm không?" }]));
+    input.work.notes = [{ ...note, agreement: "conflicts" }];
+    expect((await reviewAcademicQuestions(input)).questions).toHaveLength(textbookScope === "Theo giáo trình" ? 1 : 0);
+  });
 it.each([
   ["direct recall with a decorative case", { impact: "same" }],
   ["invented decisive sign", { finding: "đã có dấu hiệu N" }],
+  ["unchanged finding", { change: accept.finding }],
+  ["no change in inference", { outcome: accept.finding }],
+  ["irrelevant control changes decision", { controlImpact: "changed" }],
+  ["same intervention twice", { irrelevantChange: accept.change }],
+  ["missing control", { irrelevantChange: undefined }],
+  ["outside professional scope", { applicable: false }],
   ["title-only support", { externalQuote: "Test" }],
   ["foreign reference", { external: "P2" }],
   ["misattributed proof", { proof: support }],
@@ -59,12 +80,12 @@ it.each(["inference", "scope", "quantity", "wording", "rationale", "key"] as con
   "repairs a diagnosed %s defect only at its own objective and keeps the verified sibling", async method => {
     const issue = { id: item.id, status: "repair", method, reason: correctionMethods[method] };
     const input = fixture([]);
-    input.questions = [item, sibling];
+    Object.assign(input, solved([item, sibling]));
     const call = vi.fn<AcademicCall>().mockResolvedValueOnce(reply([issue, { ...accept, id: sibling.id }]))
       .mockResolvedValueOnce(reply([accept]));
     input.work.call = call;
     const after = { ...item, verificationStatus: "repaired" as const, explanation: "Tín hiệu M không đủ, cần kiểm tra N." };
-    input.repair = vi.fn().mockResolvedValue([after]);
+    input.repair = vi.fn().mockResolvedValue(solved([after]));
     const result = await reviewAcademicQuestions(input);
     expect(input.repair).toHaveBeenCalledWith([item], { q1: issue.reason });
     expect(result.questions[0]).toMatchObject({ explanation: after.explanation, id: item.id, objectiveId: item.objectiveId });
@@ -72,12 +93,53 @@ it.each(["inference", "scope", "quantity", "wording", "rationale", "key"] as con
     expect(input.work.lessons.save).toHaveBeenCalledWith([expect.objectContaining({ method, proof: pdf, objective: item.objectiveId })]);
   });
 
-it.each([{ objectiveId: "slot-9-1" }, { id: "new" }, { explanation: item.explanation }, { assessmentCategory: "theory" }])(
+it("never reuses the original solve after the same question ID is revised", async () => {
+  const input = fixture([{ id: item.id, status: "repair", method: "rationale", reason: "Sửa lý do" }]);
+  input.repair = vi.fn().mockResolvedValue({ independent: input.independent,
+    questions: [{ ...item, explanation: "Cần có bằng chứng N.", verificationStatus: "repaired" }] });
+  expect((await reviewAcademicQuestions(input)).questions).toEqual([]);
+  expect(input.work.call).toHaveBeenCalledTimes(1);
+  expect(input.work.lessons.save).not.toHaveBeenCalled();
+});
+
+it.each([{ objectiveId: "slot-9-1" }, { id: "new" }, { explanation: item.explanation }, { assessmentCategory: "theory" as const },
+  { knowledgeTarget: "Cơ chế khác" }, { assessmentObjective: "Phân tích khác" }, { subtopic: "Bài khác" }, { sectionId: "new" }])(
   "never accepts a substituted or unchanged repair and retains no lesson %o", async patch => {
     const input = fixture([{ id: item.id, status: "repair", method: "rationale", reason: "Sửa lý do" }]);
-    input.repair = vi.fn().mockResolvedValue([{ ...item, explanation: "Cần có bằng chứng N.", verificationStatus: "repaired", ...patch }]);
+    input.repair = vi.fn().mockResolvedValue(solved([{ ...item, explanation: "Cần có bằng chứng N.", verificationStatus: "repaired", ...patch }]));
     expect((await reviewAcademicQuestions(input)).questions).toEqual([]);
+    expect(input.work.call).toHaveBeenCalledTimes(1);
     expect(input.work.lessons.save).not.toHaveBeenCalled();
+  });
+
+// TESTING.md T04/T05 · Verify the repaired source at the outer examiner of the same slot.
+it.each(["decisive", "wrong excerpt", "order only", "related only"] as const)(
+  "rechecks only substantive changes to decisive evidence (%s)", async change => {
+    const first = { startPage: 1, endPage: 1, spanId: "p1b1s1", excerpt: pdf.split(". ")[0] + "." };
+    const decisive = { startPage: 1, endPage: 1, spanId: "p1b1s2", excerpt: "Chỉ N phân biệt X với Y trong mẫu này." };
+    const other = { startPage: 1, endPage: 1, spanId: "p1b1s3", excerpt: "M có ở cả hai nhóm." };
+    const before = { ...item, sourceLocations: [first, other] };
+    const locations = change === "decisive" ? [decisive] : change === "wrong excerpt" ? [other] :
+      change === "order only" ? [other, first, first] : [first, other, { ...decisive, role: "related" as const }];
+    const after = { ...before, sourceLocations: locations, verificationStatus: "repaired" as const };
+    const input = fixture([]);
+    input.pdf += " " + other.excerpt;
+    Object.assign(input, solved([before, sibling]));
+    const call = vi.fn<AcademicCall>().mockResolvedValueOnce(reply([
+      { id: before.id, status: "repair", method: "rationale", reason: "Đổi trích đoạn quyết định." },
+      { ...accept, id: sibling.id },
+    ])).mockResolvedValueOnce(reply([{ ...accept, proof: decisive.excerpt }]));
+    input.work.call = call;
+    input.repair = vi.fn().mockResolvedValue(solved([after]));
+    const result = await reviewAcademicQuestions(input);
+    expect(result.questions.map(q => q.id)).toEqual(change === "decisive" ? [before.id, sibling.id] : [sibling.id]);
+    expect(call).toHaveBeenCalledTimes(change === "decisive" || change === "wrong excerpt" ? 2 : 1);
+    if (change === "decisive") {
+      expect(result.questions[0].sourceLocations).toEqual([decisive]);
+      expect(call.mock.calls[1][1]).toContain(decisive.excerpt);
+      const [lesson] = vi.mocked(input.work.lessons.save).mock.calls[0][0];
+      expect(lesson.before).not.toBe(lesson.after);
+    } else expect(input.work.lessons.save).not.toHaveBeenCalled();
   });
 
 it.each([["mistral", MISTRAL_CHALLENGER], ["minimax", minimax]] as const)(
@@ -114,7 +176,7 @@ it("holds conflicting appraisals apart from irrelevant, misquoted or overstated 
 
 it("resumes only incomplete review rows after exhaustion", async () => {
   const input = fixture([]);
-  input.questions.push(sibling);
+  Object.assign(input, solved([item, sibling]));
   const call = vi.fn<AcademicCall>().mockResolvedValueOnce(reply([accept], true))
     .mockResolvedValueOnce(reply([{ ...accept, id: sibling.id }]));
   input.work.call = call;
@@ -129,6 +191,24 @@ it("flags a cardinality mismatch for adjudication without rewriting compound nam
   expect(enumerationConcern("Có bốn nhóm chính: A, B và C.")).toEqual({ expected: 4, named: 3 });
   expect(enumerationConcern("Có ba nhóm chính: A, B và C.")).toBeUndefined();
   expect(enumerationConcern("Có sáu loại thực vật: ví dụ A, B và C.")).toBeUndefined();
+});
+
+// TESTING.md T04 · Compare an invented count, a valid flat list and a compound step.
+it("requires a complete source-backed grouping when a rationale has an apparent count discrepancy", async () => {
+  const source = "Có hai bước: lấy và xử lý mẫu, ghi kết quả.";
+  const cases = [
+    { explanation: "Có bốn nhóm: A, B và C.", reconciliation: "Đã đối chiếu.", accepted: false },
+    { explanation: "Có bốn nhóm: A, B và C.", reconciliation: [{ index: 0, groups: ["A", "B", "C", "D"], proof: source }], accepted: false },
+    { explanation: "Có ba nhóm: A, B và C.", reconciliation: undefined, accepted: true },
+    { explanation: source, reconciliation: [{ index: 0, groups: ["lấy và xử lý mẫu", "ghi kết quả"], proof: source }], accepted: true },
+    { explanation: source, reconciliation: [{ index: 0, groups: ["lấy và xử lý mẫu", "ghi kết quả"], proof: "Không có trong nguồn" }], accepted: false },
+  ];
+  for (const { explanation, reconciliation, accepted } of cases) {
+    const input = fixture([{ ...accept, id: sibling.id, countReconciliation: reconciliation }]);
+    input.pdf += " " + source;
+    Object.assign(input, solved([{ ...sibling, explanation }]));
+    expect((await reviewAcademicQuestions(input)).questions).toHaveLength(accepted ? 1 : 0);
+  }
 });
 
 it("replays only signed corrections bound to the subject, source, peers, method and exact evidence", async () => {
@@ -212,6 +292,25 @@ it("reconciles chapter goals by published slot, preserves local gaps and records
   expect(assessmentReview(maps, [item, second], plan).unresolved).toContain(goal);
 });
 
+// TESTING.md T03 · Zero clinical questions can be justified per range.
+it("only clears a zero-clinical shortfall when every planned range has a justified substitution and no held case", () => {
+  const substitution = { reason: "no-discriminator" as const, quote: pdf };
+  const maps: Parameters<typeof assessmentReview>[0] = [0, 1].map(chunkIndex => ({
+    schema: 3, kind: "quiz", subject: "test", documentId: "fixture", sourceMd5: "a".repeat(32), chunkCount: 2,
+    pageCount: 2, requestedCount: 0, textHash: "b".repeat(64), emptyPages: [],
+    chunkIndex, startPage: chunkIndex + 1, endPage: chunkIndex + 1, questions: [sibling],
+    academic: { drafted: 1, withheld: 0, notes: [note], unresolved: [], clinicalTarget: 1, substitution },
+  }));
+  const plan = { ranges: [], academic: { clinicalTargets: [1, 1], uncoveredRanges: [] } };
+  expect(assessmentReview(maps, [sibling], plan)).toMatchObject({ clinical: 0, clinicalTarget: 2, unresolved: [] });
+  expect(assessmentReview(maps.slice(0, 1), [sibling], plan).unresolved).toHaveLength(1);
+  maps[1].quizBlueprint = [{ id: "held", category: "clinical" }] as typeof maps[1]["quizBlueprint"];
+  expect(assessmentReview(maps, [sibling], plan).unresolved.join(" ")).toContain("còn ca chưa đạt");
+  maps[1].quizBlueprint = [];
+  delete maps[1].academic!.substitution;
+  expect(assessmentReview(maps, [sibling], plan).unresolved.join(" ")).toContain("chưa xác nhận");
+});
+
 it("keeps a qualified sibling on optional specialist denial and still stops on quota or cancellation", async () => {
   vi.stubEnv("MARGIN_ACADEMIC_PROFILE", "1"); vi.stubEnv("MARGIN_ACADEMIC_CHALLENGER", "minimax");
   vi.stubEnv("MARGIN_LOCAL_LONG_RUNNING", "0"); vi.stubEnv("NVIDIA_API_KEY", "offline");
@@ -219,7 +318,7 @@ it("keeps a qualified sibling on optional specialist denial and still stops on q
   vi.stubGlobal("fetch", request);
   const input = fixture([{ id: item.id, status: "repair", method: "inference", reason: "Lẫn nguy cơ và kết luận." },
     { ...accept, id: sibling.id }]);
-  input.questions.push(sibling);
+  Object.assign(input, solved([item, sibling]));
   input.work.brief.specialist = "minimax";
   const result = await reviewAcademicQuestions(input);
   expect(result.questions).toEqual([sibling]);

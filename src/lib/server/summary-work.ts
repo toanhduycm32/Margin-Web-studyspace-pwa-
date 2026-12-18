@@ -169,9 +169,16 @@ export function readSummaryReview(raw: string, { blocks, targets }: SummaryRevie
     return !cited || !sources.some((source) => cited.sources.includes(source));
   }).length;
   const accepted = blocks.filter(({ id, prior }) => !prior && supported.has(id)).map(({ block }) => block);
-  const omitted = blocks.filter(({ id, prior }) => !prior && !supported.has(id)).length;
+  const rejectedPrior = blocks.filter(({ id, prior }) => {
+    const row = decisions.get(id);
+    return prior && row?.status === "unsupported" && Array.isArray(row.sourceIds);
+  });
+  const rejectedIds = new Set(rejectedPrior.map(({ id }) => id));
+  // An incomplete receipt leaves earlier accepted work in place and the window pending.
+  const retainedSummaryBlocks = blocks.filter(({ id, prior }) => prior && !rejectedIds.has(id)).map(({ block }) => block);
+  const omitted = blocks.filter(({ id, prior }) => !prior && !supported.has(id)).length + rejectedIds.size;
   const unresolved = blocks.some(({ id }) => !supported.has(id));
-  return { blocks: accepted, omitted, uncoveredTargets, recovered: unresolved || uncoveredTargets > 0 };
+  return { blocks: accepted, retainedSummaryBlocks, omitted, uncoveredTargets, recovered: unresolved || uncoveredTargets > 0 };
 }
 
 function summaryClaims(block: SummaryStudyBlock) {
@@ -242,7 +249,7 @@ export async function reviewGroundedSummary(input: SummaryReviewInput, reserve: 
   const raw = await inspectSummary(input, reserve, signal, onModelUsed, academic);
   if (!academic) return readSummaryReview(raw, input);
   const evidence = new Map(input.evidence.map(({ id, text }) => [id, text]));
-  const supported: Record<string, unknown>[] = [];
+  const verdicts: Record<string, unknown>[] = [];
   const coverage: Record<string, unknown>[] = [];
   const replacements = new Map<string, SummaryStudyBlock>();
   const changed: SummaryReviewInput["blocks"] = [];
@@ -253,10 +260,12 @@ export async function reviewGroundedSummary(input: SummaryReviewInput, reserve: 
       const row = decisions.get(entry.id);
       if (!row) continue;
       if (row.status === "supported" && groundedClaims(row, entry, evidence)) {
-        supported.push(row);
+        verdicts.push(row);
         verified.add(entry.id);
         if (repair) replacements.set(entry.id, entry.block);
-      } else if (!repair && !entry.prior && row.status === "unsupported" &&
+      } else if (entry.prior && row.status === "unsupported") {
+        verdicts.push(row);
+      } else if (!repair && row.status === "unsupported" &&
           typeof row.defect === "string" && row.defect.trim() && typeof row.correction === "string") {
         const text = polishMedicalTypography(row.correction).trim();
         const excerpts = entry.sources.map(id => evidence.get(id) || "");
@@ -278,7 +287,7 @@ export async function reviewGroundedSummary(input: SummaryReviewInput, reserve: 
     const patch = { blocks: changed, targets: remaining, evidence: input.evidence.filter(e => ids.has(e.id)) };
     consume(await inspectSummary(patch, reserve, signal, onModelUsed, true, true), changed, true);
   }
-  return readSummaryReview(JSON.stringify({ blocks: supported, coverage }), {
+  return readSummaryReview(JSON.stringify({ blocks: verdicts, coverage }), {
     ...input, blocks: input.blocks.map(entry => ({ ...entry, block: replacements.get(entry.id) ?? entry.block })),
   });
 }

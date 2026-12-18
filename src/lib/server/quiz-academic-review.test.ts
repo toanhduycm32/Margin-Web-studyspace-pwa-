@@ -39,7 +39,8 @@ const reference = { id: "ext-1", title: "Experimental conditions", year: "2026",
   abstract: "Heating increases pressure at constant volume in the fixed sample.", limitation: "Fixed sample only.",
   kind: "research_abstract" as const, reviewedAt: "2026-12-15", license: "CC BY 4.0", pmcid: "PMC123" };
 const academic: AcademicBrief = { clinicalTarget: 0, professional: [reference],
-  context: "Phân biệt đại lượng thay đổi và điều kiện được giữ cố định.", focus: ["Vai trò thể tích"] };
+  context: "Phân biệt đại lượng thay đổi và điều kiện được giữ cố định.", focus: ["Vai trò thể tích"],
+  blindEvidence: "Đoạn liên quan không có đáp án." };
 const targets = [premise, control].map((k, index) => ({
   k, e: "p1b" + (index + 1), s: [], topic: index ? "Thay đổi thể tích" : "Thay đổi nhiệt độ",
   q: index ? "Khi tăng thể tích mà giữ nguyên nhiệt độ, áp suất thay đổi ra sao?" :
@@ -60,12 +61,15 @@ const drafts = targets.map((task, index) => ({
 }));
 const diagnosis = "Chỉ rõ vai trò của điều kiện thể tích trong lời giải.";
 const revision = "Khi thể tích cố định, tăng nhiệt độ làm tăng áp suất của cùng lượng khí.";
-type Mode = "partial" | "mismatched" | "accept" | "repair" | "unchanged";
+type Mode = "partial" | "mismatched" | "accept" | "repair" | "unchanged" | "ambiguous" | "wrong-key" | "incomplete" |
+  "correct-key" | "stale-key" | "substituted" | "no-alternative" | "malformed-proof" | "repeat-fails";
 
 function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   const calls: string[] = [];
   const authored: string[][] = [];
+  const blindOrders: string[][] = [];
+  const keyRepair = mode === "correct-key" || mode === "stale-key" || mode === "substituted";
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     const { name, schema } = body.response_format.json_schema || { name: "academic" };
@@ -85,6 +89,13 @@ function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
     }
     if (name === "academic" && integration) return reply(integration(prompt));
     if (name === "quiz_assessment_blueprint") {
+      const fields = schema.properties.targets.items.properties;
+      expect(fields.e.enum).toContain("p1b1");
+      expect(fields.s.items.enum).toEqual(expect.arrayContaining(fields.e.enum));
+      for (const id of fields.s.items.enum) {
+        expect(id).toMatch(/^p\d+b\d+(s\d+)?$/u);
+        expect(prompt).toContain("[" + id + "]");
+      }
       expect(prompt).toContain(academic.focus[0]);
       expect(prompt).toContain(academic.context);
       return reply({ targets: targets.slice(0, mode === "partial" ? 2 : 1) });
@@ -92,19 +103,39 @@ function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
     if (name === "quiz_authored_items") {
       const refs = read("untrusted_quiz_blueprint").map(({ ref }: { ref: string }) => ref);
       authored.push(refs);
+      if (keyRepair) {
+        const draft = drafts[0];
+        return reply({ questions: [{ ...draft, answers: [draft.distractors[0]],
+          distractors: [draft.answers[0], draft.distractors[1]], explanation: "Nhầm chiều thay đổi." }] });
+      }
       if (mode === "partial" && authored.length === 1) return reply({ questions: drafts.slice(0, 1) }, "length");
       return reply({ questions: drafts.filter(({ target }) => refs.includes(target)) });
     }
     if (name === "quiz_evidence_verdicts") {
-      expect(prompt).toContain(reference.abstract);
-      expect(prompt).toContain(academic.context);
-      expect(prompt).toContain(academic.focus[0]);
+      expect(schema.properties.reviews.items.required).toEqual(expect.arrayContaining(
+        ["id", "status", "strongestAlternative", "missing", "choices"]));
+      expect(prompt).not.toContain(reference.abstract);
+      expect(prompt).not.toContain(academic.context);
+      expect(prompt).not.toContain(academic.focus[0]);
+      expect(prompt).not.toContain("untrusted_priorities");
+      if (!integration) expect(prompt).toContain(academic.blindEvidence);
       expect(prompt).not.toContain(diagnosis);
       expect(prompt).not.toContain(drafts[0].explanation);
       expect(prompt).not.toContain(targets[0].assessment.demonstration);
       return reply({ reviews: read("untrusted_quiz_tasks").map((row: { id: number; question: string; options: string[] }) => {
         const draft = drafts.find(({ question }) => row.question === question)!;
-        return { id: row.id, status: "supported", keys: [row.options.indexOf(draft.answers[0].text) + 1], proofIds: draft.evidence };
+        blindOrders.push(row.options);
+        const wrong = mode === "wrong-key" || mode === "repeat-fails" && blindOrders.length === 2;
+        const correct = row.options.indexOf(wrong ? draft.distractors[0].text : draft.answers[0].text);
+        const alternative = (correct + 1) % row.options.length;
+        const choices = row.options.map((_, index) => ({
+          choice: index + 1, reason: index === correct ? "Đúng chiều thay đổi." : "Không đúng chiều thay đổi.", proofIds: draft.evidence,
+          assessment: index === correct ? "supported" : mode === "ambiguous" ? "ambiguous" : "contradicted",
+        }));
+        if (mode === "incomplete") choices.pop();
+        if (mode === "malformed-proof") choices[alternative].proofIds = ["foreign"];
+        return { id: row.id, status: "supported", choices, strongestAlternative: mode === "no-alternative"
+          ? correct + 1 : alternative + 1, missing: "" };
       }) });
     }
     if (name === "quiz_option_review") return reply({ checks: schema.properties.checks.items.properties.id.enum
@@ -114,12 +145,23 @@ function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
         claimFields: { field: string; text: string; distractor?: number }[] }[];
       return reply({ verdicts: review.map((row) => {
         const task = targets.find(({ q }) => q === row.question)!;
+        if (mode === "accept" || mode === "repair") expect(row).toMatchObject({
+          independent: { keys: [0], strongestAlternative: expect.any(Number), choices: expect.any(Array) },
+        });
         const base = { id: row.id, demand: "analyze", coversTarget: true, sources: [task.e], reason: "Giữ đúng điều kiện." };
-        if ((mode === "repair" || mode === "unchanged") && calls.filter((stage) => stage === name).length === 1) {
-          expect(row.issue).toContain(diagnosis);
-          if (mode === "repair") return { ...base, status: "repair", patch: { explanation: revision } };
+        if (keyRepair) {
+          expect(row).toMatchObject({ independent: { keys: [1] } });
+          const { answers, distractors } = drafts[0];
+          if (blindOrders.length === 1) return { ...base, status: "repair", reason: "Khóa đang đảo chiều thay đổi.",
+            patch: { options: [distractors[0], answers[0], distractors[1]].map((entry, i) => ({ ...entry, correct: i === 1 })),
+              ...(mode === "stale-key" ? {} : { explanation: revision }) } };
+          expect(row).toMatchObject({ previous: { question: task.q } });
         }
-        return { ...base, status: "accept", claims: row.claimFields.map(({ field, text, distractor }) => {
+        if ((mode === "repair" || mode === "unchanged" || mode === "repeat-fails") && calls.filter((stage) => stage === name).length === 1) {
+          expect(row.issue).toContain(diagnosis);
+          if (mode !== "unchanged") return { ...base, status: "repair", patch: { explanation: revision } };
+        }
+        return { ...base, status: "accept", sameDecision: mode !== "substituted", claims: row.claimFields.map(({ field, text, distractor }) => {
           const professional = text.startsWith("Đối chiếu") && mode !== "mismatched";
           return { field, status: distractor === undefined ? "supported" : "distinguishes",
             sourceIds: [professional ? reference.id : task.e], quote: professional ? reference.abstract : task.k };
@@ -128,7 +170,7 @@ function simulate(mode: Mode, integration?: (prompt: string) => unknown) {
     }
     throw new Error("Unexpected offline stage " + name);
   }));
-  return { calls, authored };
+  return { calls, authored, blindOrders };
 }
 
 function run(limit: number, prior?: Awaited<ReturnType<typeof generateQuizV5>>) {
@@ -154,7 +196,27 @@ it("withholds an externally attributed comparison when its witness is passed off
   expect(result.quizStages.verificationFailures).toMatchObject({ source_role_mismatch: 1 });
 });
 
-it.each(["repair", "unchanged"] as const)("requires a real repair at the rejected objective (%s)", async (mode) => {
+it.each(["ambiguous", "incomplete", "wrong-key", "no-alternative", "malformed-proof"] as const)(
+  "withholds a superficially accepted item with %s blind evidence", async mode => {
+    simulate(mode);
+    expect((await run(1)).questions).toEqual([]);
+  });
+
+it.each(["correct-key", "stale-key", "substituted"] as const)(
+  "requires new option mappings, fresh proof and the same decision for a repaired key (%s)", async mode => {
+    const { blindOrders } = simulate(mode);
+    const result = await run(1);
+    if (mode !== "correct-key") expect(result.questions).toEqual([]);
+    else {
+      expect(blindOrders).toHaveLength(2);
+      expect(blindOrders[1]).not.toEqual(blindOrders[0]);
+      expect(result.questions).toMatchObject([{ objectiveId: "slot-1-1", verificationStatus: "repaired",
+        correctOptionIds: [1], explanation: revision }]);
+      expect(result.questions[0].options[1]).toBe(drafts[0].answers[0].text);
+    }
+  });
+
+it.each(["repair", "unchanged", "repeat-fails"] as const)("requires a real repair at the rejected objective (%s)", async (mode) => {
   simulate("accept");
   const original = await run(1);
   expect(original.questions).toHaveLength(1);
@@ -162,9 +224,13 @@ it.each(["repair", "unchanged"] as const)("requires a real repair at the rejecte
   const result = await run(1, original);
   expect(calls).not.toContain("quiz_assessment_blueprint");
   expect(calls).not.toContain("quiz_authored_items");
-  if (mode === "unchanged") expect(result.questions).toHaveLength(0);
+  if (mode !== "repair") {
+    expect(result.questions).toHaveLength(0);
+    if (mode === "repeat-fails") expect(calls.filter(name => name === "quiz_evidence_verdicts")).toHaveLength(2);
+  }
   else {
     expect(calls.filter((name) => name === "quiz_item_verdicts")).toHaveLength(2);
+    expect(calls.filter((name) => name === "quiz_evidence_verdicts")).toHaveLength(2);
     expect(result.questions).toMatchObject([{ id: original.questions[0].id, objectiveId: "slot-1-1",
       verificationStatus: "repaired", explanation: revision }]);
     expect(result.questions[0].externalSources).toBeUndefined();
@@ -189,7 +255,7 @@ it.each([true, false])("routes a signed academic chunk through real provider con
       sectionIndex: 0, clinicalSignals: 0, sourceHash: createHash("sha256").update(quizBudgetSourceIdentity(text)).digest("hex") }] }, true);
   const operation = { ...seed, ...sealed, schema: 1, subject: principal.sub, kind: "quiz", sourceFormat: "layout-v2",
     understandingFormat: "source-spans-v1", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN, quizProfile: BOUNDED_QUIZ_PROFILE,
-    academicProfile: { version: "academic-v1" }, knowledge: { id: current.id, peers: [] }, startedAt: "2026-12-15T00:00:00Z" } as const;
+    academicProfile: { version: "academic-v1", policy: 2 }, knowledge: { id: current.id, peers: [] }, startedAt: "2026-12-15T00:00:00Z" } as const;
   vi.mocked(generationOperation).mockResolvedValue({ ...operation, knowledge: { id: current.id, peers: [] } });
   vi.mocked(getMap).mockResolvedValue(null);
   vi.mocked(saveMap).mockImplementation(async (_token, _name, map) => { vi.mocked(getMap).mockResolvedValue(structuredClone(map)); });
@@ -207,6 +273,8 @@ it.each([true, false])("routes a signed academic chunk through real provider con
     if (prompt.includes("bác bỏ từng đối chiếu")) return { checks: [{ id: reference.id, status: "supported", reason: premise }] };
     if (prompt.includes("Kiểm độc lập từng câu")) {
       const { items: [row] } = JSON.parse(prompt.split("\n").at(-1)!);
+      expect(row.independent).toMatchObject({ keys: [row.options.indexOf(drafts[0].answers[0].text)],
+        strongestAlternative: expect.any(Number), choices: expect.any(Array) });
       return { checks: [{ id: row.id, status: "accept", assesses: true, proof: premise, reason: premise,
         key: [row.options.indexOf(drafts[0].answers[0].text)] }],
         priorities: [{ index: 0, id: row.id, status: reached ? "assessed" : "missing", reason: premise }] };
@@ -255,7 +323,7 @@ it("publishes a checked academic Summary without hiding external material in the
   vi.mocked(researchProfessionalGap).mockResolvedValue([reference]);
   vi.mocked(generationOperation).mockResolvedValue({ ...seed, schema: 1, subject: principal.sub, kind: "summary",
     sourceFormat: "layout-v2", understandingFormat: "source-spans-v1", executionPlan: NEMOTRON_COMPACT_PLAN,
-    summaryVerification: 1, academicProfile: { version: "academic-v1" }, knowledge: { id: current.id, peers: [] },
+    summaryVerification: 1, academicProfile: { version: "academic-v1", policy: 2 }, knowledge: { id: current.id, peers: [] },
     startedAt: "2026-12-15T00:00:00Z" });
   vi.mocked(getMap).mockResolvedValue(null);
   vi.mocked(saveMap).mockImplementation(async (_token, _name, map) => { vi.mocked(getMap).mockResolvedValue(structuredClone(map)); });

@@ -40,11 +40,15 @@ const properties = {
   demand: { type: "string", enum: ["remember", "understand", "apply", "analyze"] },
   priority: { type: "string", enum: ["essential", "supporting"] },
 };
-function blueprintSchema(scopes: string[], allowedSpans?: string[], targetLimit?: number) {
+function blueprintSchema(scopes: string[], allowedSpans?: string[], targetLimit?: number, primarySpans?: string[]) {
   const boundary = { scope: { type: "string", enum: scopes }, topic: string, k: string, q: string };
   const sourceId = { type: "string", enum: allowedSpans };
-  const target = targetLimit ? { ...properties, assessment: { type: "object", additionalProperties: false,
-    required: Object.keys(assessmentFields), properties: assessmentFields } } :
+  const target = targetLimit ? { ...properties,
+    ...(primarySpans?.length && allowedSpans?.length ? {
+      e: { type: "string", enum: primarySpans }, s: { type: "array", maxItems: 12, items: sourceId },
+    } : {}),
+    assessment: { type: "object", additionalProperties: false,
+      required: Object.keys(assessmentFields), properties: assessmentFields } } :
     allowedSpans ? { ...properties, e: sourceId, s: { type: "array", maxItems: 12, items: sourceId } } : properties;
   return { type: "object", additionalProperties: false,
     required: scopes.length ? ["diagnosticTasks", "targets"] : ["targets"],
@@ -368,8 +372,13 @@ export async function planQuizBlueprint(input: LearningWindow, catalog: Catalog,
   reserve: ReserveInferenceQuota, signal?: AbortSignal, onModelUsed?: (model: string) => void) {
   const { window } = input;
   const preferred = budget?.limit ?? Math.max(3, Math.min(16, Math.round(input.window.coreText.length / 235)));
-  const plannerSource = sourceCatalog(input.window.text,
-    { startPage: input.window.coreStartPage, endPage: input.window.coreEndPage }).formatted;
+  const planner = sourceCatalog(input.window.text,
+    { startPage: input.window.coreStartPage, endPage: input.window.coreEndPage });
+  const plannerSource = planner.formatted;
+  // Chapter witness hashes are valid knowledge references but never PDF span
+  // IDs. Bind academic citations to the exact (narrower) planner projection.
+  const visible = academic && budget ? [...planner.spans.values()].filter(span => catalog.spans.has(span.id)) : undefined;
+  const primary = visible?.filter(span => span.page >= window.coreStartPage && span.page <= window.coreEndPage);
   const pages = indexDocumentSource(window.text);
   const outline = quizPlanningOutline(pages.filter(({ page }) => page >= window.coreStartPage && page <= window.coreEndPage)
     .flatMap(({ blocks }) => blocks), catalog, pages.filter(({ page }) => page < window.coreStartPage).flatMap(({ blocks }) => blocks), !!budget);
@@ -447,7 +456,8 @@ export async function planQuizBlueprint(input: LearningWindow, catalog: Catalog,
       let raw: string;
       try {
         raw = await callNvidia(text, academic ? Math.min(24000, 14000 + tokens) : tokens, academic ? "high" : "none", reserve, signal, onModelUsed, true,
-          blueprintSchema(scopes.map(({ scope }) => scope), allowedSpans, remainingSlots),
+          blueprintSchema(scopes.map(({ scope }) => scope), visible?.map(span => span.id) ?? allowedSpans,
+            remainingSlots, primary?.map(span => span.id)),
           NEMOTRON_MODEL, "quiz_assessment_blueprint", true);
       } catch (error) {
         if (!(error instanceof ModelOutputExhausted)) throw error;
@@ -462,7 +472,7 @@ export async function planQuizBlueprint(input: LearningWindow, catalog: Catalog,
         }).slice(0, remainingSlots) }) : raw;
       return parseQuizBlueprint(response, input, catalog, budget ? diagnostics : scopes, !!budget);
     });
-  const skipPlanning = reuseOnly || (budget ? !vacant.length : !!prior?.length);
+  const skipPlanning = reuseOnly || primary?.length === 0 || (budget ? !vacant.length : !!prior?.length);
   const freshTasks = skipPlanning ? undefined : remainingSlots === 0
     ? parseQuizBlueprint(JSON.stringify({ diagnosticTasks: reservedDiagnostics, targets: [] }), input, catalog, diagnostics, true)
     : await request(budget ? "quiz_v7_blueprint" : "quiz_v6_blueprint",

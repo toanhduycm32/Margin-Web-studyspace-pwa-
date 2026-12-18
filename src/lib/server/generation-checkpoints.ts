@@ -10,9 +10,41 @@ export type CheckpointStore = {
 // Bump when a reviewer-only repair must reopen an exhausted section. Accepted
 // signed maps remain outside inference recovery and do not need a global rule bump.
 export const GENERATION_RECOVERY_REVISION = "2026-11-28-medical-review-2";
-type Context = { store: CheckpointStore; generated: number; round: number;
+type Context = { guardDispatch: boolean; store: CheckpointStore; generated: number; round: number;
   policyRevision: string; policy?: string; legacyRound?: number };
 const context = new AsyncLocalStorage<Context>();
+
+// Only parallel chapter readings can join. Scope includes the authorized
+// subject, operation and exact reading dependencies. Never join item reviews.
+// Each caller still saves the response under its own policy/round and signature.
+const readingScope = new AsyncLocalStorage<{ scope: string; signal?: AbortSignal }>();
+const readingFlights = new Map<string, Promise<CheckpointValue>>();
+export function withSharedReading<T>(scope: string, signal: AbortSignal | undefined, work: () => Promise<T>) {
+  return readingScope.run({ scope, signal }, work);
+}
+
+async function generateOnce(key: string, generate: () => Promise<CheckpointValue>) {
+  const reading = readingScope.getStore();
+  if (!reading) return generate();
+  const { scope, signal } = reading;
+  const address = JSON.stringify([scope, key]);
+  const cancelled = () => new AppError(499, "Đã dừng đối chiếu chương.");
+  if (signal?.aborted) throw cancelled();
+  const existing = readingFlights.get(address);
+  if (!existing) {
+    const pending = Promise.resolve().then(generate);
+    readingFlights.set(address, pending);
+    try { return await pending; }
+    finally { readingFlights.delete(address); }
+  }
+  console.info("ai_reading_joined", { shared: true });
+  if (!signal) return existing;
+  return new Promise<CheckpointValue>((resolve, reject) => {
+    const abort = () => reject(cancelled());
+    signal.addEventListener("abort", abort, { once: true });
+    existing.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
 
 // Internal control flow: the completed draft/review has already been saved.
 // Never send this as a failed model response or consume another inference quota.
@@ -41,8 +73,8 @@ export async function peekFirstInference(store: CheckpointStore, identity: unkno
 }
 
 export async function withGenerationCheckpoints<T>(store: CheckpointStore, operation: () => Promise<T>,
-  policyRevision = GENERATION_RECOVERY_REVISION): Promise<T> {
-  const current: Context = { store, generated: 0, round: -1, policyRevision };
+  policyRevision = GENERATION_RECOVERY_REVISION, guardDispatch = false): Promise<T> {
+  const current: Context = { guardDispatch, store, generated: 0, round: -1, policyRevision };
   try { return await context.run(current, operation); }
   catch (error) {
     if (error instanceof AppError && error.code === "RESTART_SECTION" && current.round >= 0) {
@@ -52,6 +84,31 @@ export async function withGenerationCheckpoints<T>(store: CheckpointStore, opera
     }
     throw error;
   }
+}
+
+const dispatch = new AsyncLocalStorage<{ store: CheckpointStore; name: string }>();
+export const uncertainDispatch = () => new AppError(409,
+  "Chưa xác nhận được kết quả yêu cầu NVIDIA. Margin đã dừng gửi lại. Hãy đối chiếu lượt gọi và phần đã lưu trước khi tiếp tục.",
+  "PROVIDER_UNCONFIRMED");
+
+// A committed response wins. Otherwise only a definite refusal permits another
+// attempt for this exact identity. A stopped process cannot infer non-delivery.
+async function dispatchSlot(store: CheckpointStore, key: string) {
+  for (let sequence = 0; sequence < 32; sequence++) {
+    const name = key + "-send-" + sequence;
+    const previous = await store.read(name);
+    if (!previous) return { store, name };
+    if ((await store.read(name + "-declined"))?.content !== previous.content) throw uncertainDispatch();
+  }
+  throw uncertainDispatch();
+}
+
+export async function recordProviderSend(attemptId: string) {
+  const slot = dispatch.getStore();
+  if (!slot) return;
+  await slot.store.write(slot.name, { content: attemptId });
+  if ((await slot.store.read(slot.name))?.content !== attemptId) throw uncertainDispatch();
+  return () => slot.store.write(slot.name + "-declined", { content: attemptId });
 }
 
 export async function checkpointInference(identity: unknown, generate: () => Promise<CheckpointValue>,
@@ -85,7 +142,8 @@ export async function checkpointInference(identity: unknown, generate: () => Pro
   if (!value) {
     if (current && current.generated >= 1) throw new GenerationContinuation();
     if (current) current.generated++;
-    value = await generate();
+    const slot = current?.guardDispatch ? await dispatchSlot(current.store, key) : undefined;
+    value = await generateOnce(key, slot ? () => dispatch.run(slot, generate) : generate);
     // A failed save is a failure, not a completed step. The next request may
     // regenerate it; a missing acknowledgement never marks unreviewed work final.
     if (current) await current.store.write(key, value);

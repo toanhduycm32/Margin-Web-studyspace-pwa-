@@ -5,6 +5,14 @@ type Chapter = { title: string; startPage: number; endPage: number; role?: strin
 export const knowledgeFormat = "chapter-layout-v2.1";
 export const normalizeTerm = (value: string) => value.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
 
+// studyMaterials removes held-out regions. Recheck individual snippets as
+// well, including when reading a signed projection from an earlier release.
+export function teachingPassage(text: string, heading = false) {
+  return !/[?？]|\[(?:Excluded from learning input|No extractable text)|(?:^|\s)(?:đáp án|đáp số|câu hỏi lượng giá|tự lượng giá|answer key|correct answer)(?!\p{L})/iu.test(text) &&
+    !/^\s*(?:câu hỏi|câu\s*\d+[.):]|tài liệu tham khảo|references|bài tập|mục tiêu học tập|learning objectives|review questions|self[- ]assessment|exercises)/imu.test(text) &&
+    (heading || !/^\s*[a-h][.)]\s/imu.test(text));
+}
+
 const axes = [
   ["drill-rate", /(?:tốc độ (?:quay|khoan)|tốc độ[^.!?\n]{0,100}khoan|khoan[^.!?\n]{0,100}tốc độ|vòng\s*\/\s*phút|drill(?:ing)? speed|rpm)/iu,
     /(?<!\p{L})(?:rung|nhiệt|vibration|heat)(?!\p{L})/iu],
@@ -84,10 +92,13 @@ export function selectWitnesses(pages: readonly ReaderPage[], sections: readonly
     const paragraphs = text.normalize("NFC").split(/\n\s*\n/u);
     const candidates: typeof entries = [];
     for (const evidence of new Set(paragraphs.flatMap(evidenceBlocks))) {
-      if (evidence.length < 20 || evidence.length > 700 || /^(?:câu hỏi|tự lượng giá|references|bài tập|[A-D][.)] )/iu.test(evidence) || evidence.includes("?")) continue;
-      const { axis, priority } = academicRelation(evidence);
+      if (evidence.length < 20 || evidence.length > 700 || !teachingPassage(evidence)) continue;
+      const { axis, facets, priority } = academicRelation(evidence);
       if (!priority) continue;
-      candidates.push({ page, chapter: chapter.title.slice(0, 240), text: evidence, priority: priority + (axis ? 3 : 0) });
+      // A later qualification can change an earlier lesson. Keep it in the
+      // same projection budget even on a dense page of high-scoring examples.
+      candidates.push({ page, chapter: chapter.title.slice(0, 240), text: evidence,
+        priority: priority + (axis ? 3 : 0) + (facets.includes("exception") ? 10 : 0) });
     }
     const pageLeaders: typeof entries = [];
     for (const row of candidates.sort((a, b) => b.priority - a.priority)) {

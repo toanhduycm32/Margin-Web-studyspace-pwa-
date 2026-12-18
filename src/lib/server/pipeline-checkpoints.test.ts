@@ -1015,6 +1015,56 @@ it("reopens only the unfinished quiz brief, keeps saved items and promotes the s
   expect(vi.mocked(saveArtifact).mock.calls.at(-1)?.[2]).toBe(input.operationId);
 });
 
+// TESTING.md T05 · Observe Summary rejection at the signed map and artifact boundaries.
+it("publishes a continued Summary without the rejected block and preserves the earlier artifact", async () => {
+  const principal = mockDriveMaps();
+  const passages = [
+    "Mẫu A được đo sau khi hiệu chuẩn thiết bị.",
+    "Mẫu B được kiểm tra bằng quy trình độc lập.",
+    "Mẫu C được giữ kín trong thời gian quan sát.",
+  ];
+  const section = { id: "section-1", title: "Điều kiện đo mẫu", startPage: 1, endPage: 3, source: "heading" as const };
+  const input: ChunkInput = { kind: "summary", operationId: "00000000-0000-4000-8000-000000000081",
+    documentId: "verify-summary-repair-pdf", sourceMd5: "a".repeat(32), section, startPage: 1, endPage: 3, pageCount: 3,
+    text: passages.map((passage, index) => "Page " + (index + 1) + "\n" + passage).join("\n\n"),
+    chunkIndex: 0, chunkCount: 1, requestedCount: 0, emptyPages: [], summaryWorkVersion: SUMMARY_WORK_VERSION,
+    summaryProfile: "medical", wordTarget: 100 };
+  vi.mocked(generationOperation).mockResolvedValue({ schema: 1, subject: principal.sub, kind: input.kind,
+    id: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5, startedAt: "2026-12-17T01:00:00.000Z",
+    executionPlan: NEMOTRON_COMPACT_PLAN, understandingFormat: "source-spans-v1", summaryVerification: 1 });
+  const blocks = passages.map((text, index) => ({ text, sources: ["p" + (index + 1) + "b1"] }));
+  const targets = blocks.map(({ text, sources }) => ({ k: text, e: sources[0] }));
+  const verdict = (index: number, status: "supported" | "unsupported" = "supported") =>
+    ({ id: "b" + (index + 1), status, sourceIds: blocks[index].sources });
+  const fetch = vi.fn().mockResolvedValueOnce(modelReply({ targets, blocks: blocks.slice(0, 2) }))
+    .mockResolvedValueOnce(modelReply({ blocks: [verdict(0), verdict(1)], coverage: [] }))
+    .mockResolvedValueOnce(modelReply({ targets, blocks: blocks.slice(2) }))
+    .mockResolvedValueOnce(modelReply({ blocks: [verdict(0, "unsupported"), verdict(1), verdict(2)], coverage: [] }));
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(processChunk(principal, input)).rejects.toBeInstanceOf(GenerationContinuation);
+  const prior = await processChunk(principal, input);
+  if ("pending" in prior) throw new Error("Expected signed partial Summary");
+  expect(prior.map.summaryBlocks?.map(({ text }) => text)).toEqual(passages.slice(0, 2));
+  await finalize(principal, { ...input, maps: [prior] });
+  const priorSave = vi.mocked(saveArtifact).mock.lastCall!;
+
+  const continuation = { ...input, resumeId: "00000000-0000-4000-8000-000000000082" };
+  await expect(processChunk(principal, continuation)).rejects.toBeInstanceOf(GenerationContinuation);
+  const revised = await processChunk(principal, continuation);
+  if ("pending" in revised) throw new Error("Expected signed continued Summary");
+  expect(verifyMap(revised.map, revised.signature)).toBe(true);
+  expect(revised.map.summaryBlocks?.map(({ text }) => text)).toEqual(passages.slice(1));
+  expect(revised.map.segmentStatus).toBe("partial");
+  await finalize(principal, { ...input, maps: [revised] });
+  const revisedSave = vi.mocked(saveArtifact).mock.lastCall!;
+  expect(revisedSave[1]).toMatchObject({ payload: { studySections: [{ blocks: revised.map.summaryBlocks }] } });
+  expect(revisedSave[1].payload).not.toEqual(priorSave[1].payload);
+  expect(revisedSave[2]).not.toBe(priorSave[2]);
+  expect(prior.map.summaryBlocks?.map(({ text }) => text)).toEqual(passages.slice(0, 2));
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
 it("adds the missing summary paragraph without replacing accepted passages", async () => {
   const principal = mockDriveMaps();
   const first = "Một phép đo dùng mẫu kín để hạn chế ảnh hưởng của môi trường.";

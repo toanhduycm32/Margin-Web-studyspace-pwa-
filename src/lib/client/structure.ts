@@ -110,7 +110,7 @@ const objectiveLead = /^(?:sau khi học|học xong|kết thúc bài|after (?:st
 const objectiveItem = /^(?:(\d{1,2})[.)]|[-•–])\s+((?:trình bày|mô tả|giải thích|phân biệt|so sánh|liệt kê|nêu|nhận biết|nhận diện|xác định|phân tích|định nghĩa|vận dụng|áp dụng|hiểu|biết|describe|explain|distinguish|compare|list|identify|analy[sz]e|define|apply)(?=\s|$).*)$/iu;
 const exerciseHeading = /^(?:TỰ LƯỢNG GIÁ|TỰ ĐÁNH GIÁ|CÂU HỎI (?:ÔN TẬP|TỰ LƯỢNG GIÁ)|SELF[- ]ASSESSMENT|REVIEW QUESTIONS|EXERCISES)\s*[:.]?$/iu;
 const referenceHeading = /^(?:TÀI LIỆU THAM KHẢO|REFERENCES|BIBLIOGRAPHY)\s*[:.]?$/iu;
-const answerHeading = /^(?:ĐÁP ÁN|ANSWER KEY)\s*[:.]?$/iu;
+const answerHeading = /^(?:ĐÁP ÁN|ĐÁP SỐ|ANSWER KEY|CORRECT ANSWERS?)\s*(?:[.:]?\s*$|[:：]\s*\S)/iu;
 const instructionHeading = /^(?:NỘI DUNG (?:BÀI HỌC|HỌC TẬP)|LESSON CONTENT|INSTRUCTIONAL CONTENT)\s*[:.]?$/iu;
 const exerciseStem = /^(?:(?:Câu|Question)\s+)?\d{1,3}[.):-]\s*(.*)$/iu;
 const choiceLine = /^[A-H][.)]\s+/u;

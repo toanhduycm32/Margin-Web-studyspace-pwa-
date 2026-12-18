@@ -50,6 +50,22 @@ export function selectMedicalProfiles(source: string, title = ""): Profile[] {
     .filter(({ score }) => score >= 2).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, 3).map(({ p }) => p);
 }
 
+// Construction advice for both learning modes. Never use a profile as evidence
+// or let a related document choose the specialty of the local lesson.
+export function academicDistinctions(source: string, title: string) {
+  const local = (title + "\n" + source).normalize("NFC").replace(/tuỷ/giu, "tủy");
+  const endodontic = /(?:viêm tủy|tủy răng|quanh chóp|nội nha|thử tủy|pulpitis|periapical)/iu.test(local);
+  const quantitative = /(?:mẫu số|t[iỉỷ] lệ|nguy cơ tương đối|denominator|baseline|\d\s*(?:%|°|m[gl]|kg|mm|mol|rpm|vòng|giây|phút|kpa|hz|cm))/iu.test(local);
+  const field = endodontic ? MEDICAL_PROFILES.find(p => p.id === "endodontics") :
+    selectMedicalProfiles(source, title)[0];
+  const prompts = [
+    endodontic ? "Nội nha. Xác định riêng trục chẩn đoán tủy và trục quanh chóp. Đối chiếu phát hiện với giả thuyết cạnh tranh, giữ năm và trạng thái hệ thuật ngữ của nguồn. Không biến đề xuất thành chuẩn hay suy chỉ định xử trí từ một liên hệ." :
+      field ? `${field.name}. Đối chiếu ${field.relations}. Kiểm tra nhầm lẫn giữa ${field.traps}.` : "",
+    quantitative ? "Khi so sánh số liệu, kiểm tra đơn vị, mức ban đầu, mẫu số, nhóm được đo và khoảng thời gian. Nếu thiếu, giới hạn phép so sánh." : "",
+  ].filter(Boolean);
+  return prompts.length ? "Hướng kiểm tra, không dùng làm chứng cứ. " + prompts.join(" ") : "";
+}
+
 export function medicalAssessmentContext(source: string, title = "", review = false): string {
   const profiles = selectMedicalProfiles(source, title);
   if (!profiles.length) return "Chỉ chọn quan hệ được nguồn hỗ trợ; không ép tài liệu chung thành bài lâm sàng.";

@@ -58,3 +58,19 @@ it("preserves explicit conditions and gives each represented page a chance befor
   const caveat = gather("Đại lượng đo có thể giảm. Tuy nhiên mức giảm phụ thuộc điều kiện quan sát.");
   expect(caveat[0].text).toContain("Tuy nhiên");
 });
+
+it("retains a distant qualification amid dense examples and excludes answer material", () => {
+  const condition = "Ngoại lệ đối với điều kiện thứ hai đã nêu.";
+  const page = [
+    "Đau tự phát trong viêm tủy có thể xuất hiện khi thay đổi nhiệt độ.",
+    "Đau trong viêm tuỷ có thể thay đổi khi kích thích.",
+    "Đau trong viêm tuỷ có thể tăng so với lần trước.",
+    condition,
+    "Đáp án B. Ngoại lệ trong bài tập này là một bẫy.",
+    "Câu 1. Ngoại lệ đối với ca bệnh là tình huống nào.",
+  ].join("\n\n");
+  const found = gather(page).map(w => w.text);
+  expect(found).toHaveLength(3);
+  expect(found).toContain(condition);
+  expect(found.join(" ")).not.toMatch(/Đáp án|Câu 1/u);
+});

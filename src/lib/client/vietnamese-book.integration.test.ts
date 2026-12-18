@@ -48,14 +48,15 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH)("genuine Vietnamese dentistry tex
   }, 120_000);
 });
 
-describe.skipIf(!process.env.MARGIN_BOOK_PATH || !process.env.MARGIN_CHAPTER_PATH)("offline Reader assessment scope", () => {
-  it.each([222, 10])("reconstructs %i pages and the exact academic budget across resume without inference", async count => {
+// TESTING.md T03/T09 · Each private fixture has its own availability gate.
+describe("offline Reader assessment scope", () => {
+  for (const [count, path] of [[222, process.env.MARGIN_BOOK_PATH], [10, process.env.MARGIN_CHAPTER_PATH]] as const)
+    it.skipIf(!path)(`reconstructs ${count} pages and the exact academic budget across resume without inference`, async () => {
     const { academicWitnesses, prepareStudySource } = await import("./learning-source");
     const { createQuizBudgetInput } = await import("./quiz-budget-source");
     const { allocateQuizBudget } = await import("../shared/quiz-budget");
     const { NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_COVERAGE_PLAN, BOUNDED_QUIZ_PROFILE } = await import("../shared/limits");
-    const path = count === 222 ? process.env.MARGIN_BOOK_PATH! : process.env.MARGIN_CHAPTER_PATH!;
-    const pdf = await getDocument({ data: new Uint8Array(await readFile(path)), useSystemFonts: true }).promise;
+    const pdf = await getDocument({ data: new Uint8Array(await readFile(path!)), useSystemFonts: true }).promise;
     try {
       const extracted = await extractTextPages(pdf, () => {});
       const options = { kind: "quiz", executionPlan: NEMOTRON_QUIZ_COVERAGE_PLAN,
@@ -86,7 +87,7 @@ describe.skipIf(!process.env.MARGIN_BOOK_PATH || !process.env.MARGIN_CHAPTER_PAT
       console.info("offline_budget", { count, witnesses: selection.witnesses.length, ranges: budget.ranges.length,
         selected: selected.length, matched: matched.length, total: budget.total, plannedClinical, sections: teaching.length,
         perRange: count === 10 ? budget.limits : [] });
-      expect(matched.length).toBeGreaterThan(0);
+      expect(matched).toHaveLength(selected.length);
     } finally { await pdf.destroy(); }
   }, 120_000);
 });

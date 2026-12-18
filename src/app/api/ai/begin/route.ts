@@ -53,7 +53,8 @@ export async function POST(request: Request) {
       fresh ? "source-spans-v1" : undefined, fresh ? freshPlan : undefined, quizProfile,
       ...((plan || summaryVerification || sourceFormat) ? [verificationOptions] as const : []));
     if (fresh && (operation.executionPlan !== freshPlan || operation.quizProfile !== quizProfile ||
-        operation.academicProfile?.version !== profile?.version || operation.academicProfile?.specialist !== profile?.specialist ||
+        operation.academicProfile?.version !== profile?.version || operation.academicProfile?.policy !== profile?.policy ||
+         operation.academicProfile?.specialist !== profile?.specialist ||
         operation.sourceFormat !== sourceFormat || operation.knowledge?.id !== knowledge?.id))
       throw new AppError(409, "Lượt này đã được bắt đầu với cấu hình cũ. Chọn tiếp tục hoặc tạo lượt mới.");
     if (operation.quizProfile && input.quizProfile !== operation.quizProfile &&

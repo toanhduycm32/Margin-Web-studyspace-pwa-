@@ -15,7 +15,8 @@
     "next": "16.4.6",
     "pdfjs-dist": "5.4.624",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@types/node": "24.10.0",
@@ -24,5 +25,7 @@
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   },
-  "engines": { "node": ">=22.13" }
+  "engines": {
+    "node": ">=22.13"
+  }
 }

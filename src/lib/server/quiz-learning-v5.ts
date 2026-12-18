@@ -17,7 +17,7 @@ import { callNvidia, ModelOutputExhausted, NEMOTRON_MODEL } from "./nvidia";
 import { semanticTargetId } from "./semantic-understanding";
 import { withInferencePhase } from "./provider-dispatch";
 import { PULP_FINDINGS_QUESTION, quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
-import { reviewQuizEvidence, savedQuizEvidenceIds } from "./quiz-evidence-review";
+import { reviewQuizEvidence, savedQuizEvidenceIds, type IndependentSolve } from "./quiz-evidence-review";
 import { asksDocumentNavigation, blueprintGaps, planQuizBlueprint, PULP_FUNCTION_PAIRS, quizPlanningOutline, quizProfessionalContext } from "./quiz-blueprint";
 import { clinicalRestatementHint, divergentApicalRationaleFields, hasPulpTestMethodError, PULP_APICAL_LIMIT, pulpRationaleFields, quizOptionReviewFindings, quizOptionReviewPrompt, quizOptionReviewSchema, quizOptionReviewTasks, quizTextIssue } from "./quiz-option-review";
 import { academicConflict, countercheckQuizSource, explainsPulpCertainty, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields, sourceClaimReviewSchema } from "./source-grounding-review";
@@ -95,6 +95,7 @@ function adjudicationSchema(ids: string[], evidenceIds: string[], mayRepair: boo
     status: { type: "string", enum: mayRepair ? ["accept", "repair", "reject"] : ["accept", "reject"] },
     demand: { type: "string", enum: ["remember", "understand", "apply", "analyze"] },
     coversTarget: { type: "boolean" }, reason: answerText, sources: evidence,
+    ...(!mayRepair && professionalIds ? { sameDecision: { type: "boolean" } } : {}),
     ...(claims ? { claims: sourceClaimReviewSchema([...evidenceIds, ...(professionalIds ?? [])], claimIds) } : {}),
     ...(mayRepair ? {
       patch: { type: "object", additionalProperties: false,
@@ -330,8 +331,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const demanding = (task: QuizAssessmentOpportunity) => task.demand === "analyze" || task.category === "clinical";
   const openClinicalDecision = authorTasks.some((task) => !task.sourcePulpCondition && task.category === "clinical" &&
     task.demand === "analyze" && task.s.some((id) => catalog.spans.get(id)?.page !== catalog.spans.get(task.e)?.page));
-  const substantive = authorTasks.some((task) => task.category === "clinical" || task.demand !== "remember" || task.s.length > 0);
-  const authorEffort = academic ? substantive || !!revision ? "high" : "none" :
+  const authorEffort = academic ? "high" :
     bounded ? openClinicalDecision ? "high" : "none" :
     !coverage?.adaptive || !authorTasks.length || authorTasks.length > 4 || !authorTasks.some(demanding)
       ? "none" : authorTasks.length === 1 ? "high" : "low";
@@ -541,10 +541,10 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       new Set([target.spanId, ...(target.support || []).flatMap(({ spanId }) => spanId ? [spanId] : [])]));
   }
   const solve = (items: QuizQuestionV2[], phase: string) => withInferencePhase(phase, () =>
-    reviewQuizEvidence(items, catalog, window, reserve, signal, onModelUsed, { guidance: skills.review, objectiveAnchors,
-      academicEvidence: academic ? composed : undefined,
-      ...(coverage ? { spanProof: true, sourceGroups: sourceGroupContext,
-        reviewFunctionPairs: items.length === 1 && items[0].question === PULP_FUNCTION_PAIRS,
+    reviewQuizEvidence(items, catalog, window, reserve, signal, onModelUsed, { guidance: academic ? "" : skills.review, objectiveAnchors,
+      academicEvidence: academic ? academic.blindEvidence ?? "" : undefined, recheck: phase.endsWith("_repair_blind"),
+      ...(coverage ? { spanProof: true, sourceGroups: academic ? undefined : sourceGroupContext,
+        reviewFunctionPairs: !academic && items.length === 1 && items[0].question === PULP_FUNCTION_PAIRS,
         compareChoices: directExam,
         verifyChangedClinicalDecision: phase.endsWith("_repair_blind") && items.some((item) =>
           item.assessmentCategory === "clinical" && item.cognitiveDemand === "analyze"),
@@ -590,6 +590,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       overlap.has(id) || coverage.focus && !accepted.has(id)).map(({ id }) => id) : []);
     const data = items.map((item) => {
       const witness = accepted.get(item.id);
+      const before = academic && !mayRepair && candidates.get(item.id)?.question;
       const target = candidates.get(item.id)?.draft.target;
       const task = typeof target === "string" ? opportunities.get(target.trim()) : undefined;
       const sourceCase = task && caseByTarget.get(task.ref);
@@ -625,6 +626,9 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
           why: rationaleFields.includes(`choices[${index}].why`) ? undefined : item.optionExplanations[index] })) } :
           { options: item.options, keys: item.correctOptionIds, why: item.optionExplanations }),
         proof,
+        ...(academic ? { independent: review.independent.get(item.id) } : {}),
+        ...(before && !sameQuestionDecision(before, item) ? { previous: { question: before.question,
+          case: before.clinicalCase, options: before.options } } : {}),
         ...(coverage ? { draftEvidence } : {}),
         ...(caseEvidence?.length ? { caseEvidence } : {}),
         ...(sourceCase ? { sourceCase: sourceCase.kind } : {}),
@@ -648,8 +652,9 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
       items[0].assessmentCategory === "clinical" && items[0].cognitiveDemand === "analyze";
     const reviewData = "<untrusted_quiz_review>\n" + JSON.stringify(data) + "\n</untrusted_quiz_review>";
     const boundedReview = !!coverage && (!unresolvedDecision || sourceBoundRecovery) && !caseRepair;
-    const boundedIds = boundedReview ? [...new Set([...comparisonSpans, ...data.flatMap(({ proof, draftEvidence, task }) =>
-      [...(proof ?? []), ...(draftEvidence ?? []), ...(task?.originalSpans ?? [])])])] : [];
+    const boundedIds = boundedReview ? [...new Set([...comparisonSpans, ...data.flatMap(({ proof, draftEvidence, task, independent }) =>
+      [...(proof ?? []), ...(draftEvidence ?? []), ...(task?.originalSpans ?? []),
+        ...(independent?.choices.flatMap(choice => choice.proofIds) ?? [])])])] : [];
     const reviewIds = [...new Set(boundedIds.flatMap((id) => [id, ...(catalog.continuations.get(id) ?? [])]))];
     const evidenceIds = boundedReview && reviewIds.length ? reviewIds : [...catalog.spans.keys()];
     const boundedSource = "<untrusted_pdf_text>\n" + reviewIds.flatMap((id) => {
@@ -768,7 +773,6 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const firstSolved = new Map(blind.questions.map((question) => [question.id, question]));
   const accepted = new Map<string, QuizQuestionV2>();
   const repairs: QuizQuestionV2[] = [];
-  const evidenceChanges = new Set<string>();
   let repairRequested = 0;
   function verified(question: QuizQuestionV2, verdict: Row, demand: Demand, verificationStatus: "verified" | "repaired"): QuizQuestionV2 | undefined {
     const task = blueprint?.find(({ id }) => id === question.objectiveId);
@@ -848,11 +852,13 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     const item = repair && annotate({ ...repair, id: question.id }, next);
     if (!item || item.objectiveId !== question.objectiveId) continue;
     if (academic) {
-      if (item.responseType !== question.responseType) continue;
+      if (item.responseType !== question.responseType || item.knowledgeTarget !== question.knowledgeTarget ||
+          item.assessmentObjective !== question.assessmentObjective || item.subtopic !== question.subtopic) continue;
+      const changedKey = JSON.stringify(item.correctOptionIds) !== JSON.stringify(question.correctOptionIds);
+      if (changedKey && (!Array.isArray(patch?.options) || typeof patch.explanation !== "string")) continue;
       const changedProof = Array.isArray(patch?.evidence) && JSON.stringify(savedQuizEvidenceIds(item, catalog.spans).sort()) !==
         JSON.stringify(savedQuizEvidenceIds(question, catalog.spans).sort());
-      if (changedProof) evidenceChanges.add(item.id);
-      else if (sameQuestionDecision(item, question) && item.explanation === question.explanation &&
+      if (!changedProof && sameQuestionDecision(item, question) && item.explanation === question.explanation &&
           JSON.stringify(item.optionExplanations) === JSON.stringify(question.optionExplanations)) continue;
     }
     repairs.push(item);
@@ -860,7 +866,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const reusedProof: QuizQuestionV2[] = [];
   const changedDecisions = repairs.filter((question) => {
     const before = firstSolved.get(question.id);
-    if (!coverage || !before || evidenceChanges.has(question.id) || optionIssues.has(question.id) || !sameQuestionDecision(before, question)) return true;
+    if (academic || !coverage || !before || optionIssues.has(question.id) || !sameQuestionDecision(before, question)) return true;
     // The blind input is identical. Keep its verified evidence and send the new rationale to adjudication.
     const verifiedDecision = { ...question, objectiveId: before.objectiveId,
       knowledgeTarget: before.knowledgeTarget, assessmentObjective: before.assessmentObjective,
@@ -881,6 +887,8 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   for (const question of repairBlind.questions) {
     const verdict = repairVerdicts.get(question.id);
     if (verdict?.status !== "accept" || repairOptionIssues.has(question.id) || textIssue(question)) continue;
+    const previous = candidates.get(question.id)?.question;
+    if (academic && (!previous || !sameQuestionDecision(previous, question) && verdict.sameDecision !== true)) continue;
     const demand = reviewedDemand(question, verdict);
     if (!coverage) accepted.set(question.id, { ...question, verificationStatus: "repaired" });
     else if (demand) {
@@ -898,6 +906,13 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const cleared = new Set([...review].filter(([, verdict]) => verdict.status === "accept").map(([id]) => id));
   const confirmed = admitted.filter((item) => !risks.includes(item) || cleared.has(item.id));
   const questions = revision && !savedItems ? excludeRepeatedQuizTasks(confirmed, existing, !!coverage) : confirmed;
+  // Keep this transient and tied to the approved object. A new revision can
+  // keep the same slot and question ID but must never inherit its old solve.
+  const independent = new Map<QuizQuestionV2, IndependentSolve>();
+  if (academic) for (const item of questions) {
+    const solve = (item.verificationStatus === "repaired" ? repairBlind : blind).independent.get(item.id);
+    if (solve) independent.set(item, solve);
+  }
   const recovered = parsed.recovered && !(revision && !!existing.length && !author.exhausted &&
     !drafts.recovered && !drafts.items.length && !targets.recovered && !targets.items.length);
   const counts = (items: QuizQuestionV2[]) => ({
@@ -905,10 +920,18 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
     clinical: items.filter(({ assessmentCategory }) => assessmentCategory === "clinical").length,
   });
   return { ...parsed, understanding, questions, recovered, quizBlueprint: blueprint, unplannedManagement: planning?.unplannedManagement,
+    independent,
     ...(bounded ? { unselectedScopes: planning?.unselectedScopes } : {}),
     omitted: savedItems ? savedItems.length - initial.length : drafts.items.length - initial.length,
     reviewWithheld: initial.length - confirmed.length, reviewRebound: blind.rebound + repairBlind.rebound,
     quizStages: { packets: skills.ids, draft: drafts.items.length, unparsed: parsed.omitted,
+      ...(academic ? { slotStages: gaps.map(task => {
+        const has = (rows: QuizQuestionV2[]) => rows.some(q => q.objectiveId === task.id);
+        return { slot: task.id, drafted: drafts.items.some(value => record(value)?.target === task.ref),
+          normalized: has(initial), solved: has(blind.questions), reviewed: has(blind.questions) &&
+            blind.questions.some(q => q.objectiveId === task.id && firstVerdicts.has(q.id)),
+          revised: has(repairs), solvedAgain: has(repairBlind.questions), cleared: has(questions) };
+      }) } : {}),
       ...(bounded ? { verificationFailures } : {}),
       ...(blueprint ? { opportunities: blueprint.length, scheduled: gaps.length,
         overlappingKeys: optionIssues.size, overlappingRepairKeys: repairOptionIssues.size } : {}),
