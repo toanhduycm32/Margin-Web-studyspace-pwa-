@@ -7,7 +7,7 @@ type Card={id:string;stem:string;role:string;format:string;count:number|null;opt
   gradable?:boolean;extra?:boolean;authorId?:string|null;hasSource?:boolean;explanation?:string;pages?:number[];
   rationales?:{id:string;rationale:string}[]};
 type Preview={preview:string;target:number;independent:number;clinical:boolean;warnings:string[];advisory?:boolean;counts:Record<string,number>;regions:{page:number;line:number;title:string;level:number;match:string}[];missing:{page:number;line:number;kind:string}[]};
-type Study={started?:number;finished?:number|null;versions?:{id:string;created:number;kind:string}[];sequence?:number;driveRevision?:string;bankRevision?:string;protocol?:string;readOnly?:boolean;legacy?:{id:string;created:number;kind:string}[];heldIds?:{id:string;reason:string}[];id?:string;state:string;summary?:{text:string;pages:number[]}[];questions?:Card[];held?:number;
+type Study={recoveredBook?:{text:string;pages:number[]}[];started?:number;finished?:number|null;versions?:{id:string;created:number;kind:string}[];sequence?:number;driveRevision?:string;bankRevision?:string;protocol?:string;readOnly?:boolean;legacy?:{id:string;created:number;kind:string}[];heldIds?:{id:string;reason:string}[];id?:string;state:string;summary?:{text:string;pages:number[]}[];questions?:Card[];held?:number;
   sourceRevision?:string;reviewHeld?:number;mechanical?:boolean;
   layers?:{id:string;phase:string;state:string;reason?:string}[];history?:{question:string;score:number;at:number}[];
   quality?:{allocation:{target:number};approved:number;published:number;held:number;repair:number;review:number;pending:number;
@@ -192,6 +192,14 @@ export default function StudyPage() {
       {!!study.questions&&<button aria-pressed={view==="history"} onClick={()=>setView("history")}>Lịch sử</button>}
       {!study.readOnly&&<button onClick={()=>void journal()}>Tải Journal</button>}
     </nav>}
+    {view==="summary"&&!!study?.recoveredBook?.length&&<details>
+      <summary>Tóm tắt toàn sách bị ngắt · Đọc {study.recoveredBook.length} phần đã nhận trọn vẹn</summary>
+      <p>Bản này thiếu phần cuối và có thể thiếu nội dung một số bài. Đối chiếu với PDF gốc.</p>
+      {study.recoveredBook.map((item,i)=><article key={i}>
+        <p style={{whiteSpace:"pre-wrap"}}>{item.text}</p>
+        <small>PDF · {item.pages.map(page=><a key={page} href={sourceLink(page)} target="_blank" rel="noreferrer">Trang {page} </a>)}</small>
+      </article>)}
+    </details>}
     {view==="summary"&&study?.summary?.map((item,i)=><article key={i}><p>{item.text}</p>
       <small>PDF · {item.pages.map(page=><a key={page} href={sourceLink(page)} target="_blank" rel="noreferrer">Trang {page} </a>)}</small></article>)}
     {view==="summary"&&study?.canSummarizeSaved&&

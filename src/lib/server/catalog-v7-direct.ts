@@ -100,7 +100,7 @@ export function directPacket(c:Catalog,task:Task,basis:Basis,source:string){
 
 // A prefix is admissible only inside the root items array. Validate the
 // complete prefix again with the duplicate-key-aware parser before using it.
-function itemPrefix(raw:string){
+function itemPrefix(raw:string,field:"items"|"parts"="items"){
   const stack:string[]=[];
   let items=false,seen=false,end=-1;
   for(let i=0;i<raw.length;i++){
@@ -109,7 +109,7 @@ function itemPrefix(raw:string){
       const start=i;
       while(++i<raw.length&&raw[i]!=='"')if(raw[i]==="\\")i++;
       if(i>=raw.length)break;
-      if(stack.length===1&&stack[0]==="{"&&JSON.parse(raw.slice(start,i+1))==="items"){
+      if(stack.length===1&&stack[0]==="{"&&JSON.parse(raw.slice(start,i+1))===field){
         const rest=raw.slice(i+1);
         if(seen&&/^\s*:/u.test(rest))throw Error("duplicate-key");
         const match=/^\s*:\s*\[/u.exec(rest);
@@ -128,6 +128,11 @@ function itemPrefix(raw:string){
   }
   if(end<0||!/^\s*(?:,|\]|$)/u.test(raw.slice(end)))throw Error("no-complete-item");
   return raw.slice(0,end)+"]}";
+}
+
+export function summaryPrefix(raw:string){
+  if(!/^\s*\{\s*"parts"\s*:\s*\[/u.test(raw))throw Error("not-a-summary");
+  return itemPrefix(raw,"parts");
 }
 
 export function directEnvelope(raw:string,truncated:boolean,parse:(raw:string)=>Record<string,unknown>){

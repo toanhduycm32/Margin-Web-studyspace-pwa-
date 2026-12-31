@@ -8,6 +8,7 @@ import {orderedOptions,type Question} from "./autonomous-study-design";
 import {scoreStudy} from "./autonomous-study-worker";
 import {isolatedInferenceTransport} from "./local-stream";
 import {digest} from "./catalog-v7-source";
+import {summaryPrefix} from "./catalog-v7-direct";
 import {body,sectionParts,type Task} from "./catalog-v7-plan";
 import {contextChild,deriveD03,envelope,focusBasis,packet,decode,type Context,type Basis,type Publication} from "./catalog-v7-wire";
 import {verify7,transaction7,event7,jobs,queue7,source7,get7,plan7,readLegacy,v7Protocol,type Op,type Job,type DB} from "./catalog-v7-store";
@@ -1235,6 +1236,28 @@ function scoreDirect(q:Question,key:string[],choices:unknown){
 }
 export const cards7=(bank:Question[])=>bank.map(q=>({id:q.id,stem:q.stem,format:q.format,count:q.count,role:q.role,
   options:orderedOptions(q,"reader").map(({id,text})=>({id,text}))}));
+// Render only complete, source-bound objects from a closed partial stream.
+// This is a read projection. It never changes the receipt, result or job state.
+function interruptedBook(db:DB,op:Op,job:Job|undefined){
+  if(!op.finished||op.stopped||!job?.token||job.output||job.lane!=="Summary"||
+     !["unknown","held"].includes(job.state)||job.issue!=="unreadable-author-output")return [];
+  try{
+    const receipt=db.prepare(`SELECT a.input,d.observed,r.raw,r.hash,w.binding,w.payload FROM study_v7_attempt a
+      JOIN study_v7_delivery d USING(token) JOIN study_v7_receipt r USING(token) JOIN study_v7_wire w USING(token)
+      WHERE a.op=? AND a.task=? AND a.token=? AND a.plan=? AND a.fence=? AND a.status=?
+      AND d.op=a.op AND d.projected=1 AND r.late=0`).get(op.id,job.id,job.token,job.plan,op.fence,job.state);
+    if(!receipt||typeof receipt.raw!=="string"||!receipt.raw)return [];
+    const {meta,kind}=JSON.parse(String(receipt.observed)) as DirectObservation;
+    if(meta?.status!==200||meta.modelIdentity!=="confirmed"||
+       (kind!=="unknown"&&meta.finish!=="length")||digest([receipt.raw,meta])!==receipt.hash)return [];
+    const wire=bound(db,op,job);
+    if(wire.hash!==receipt.input||wire.serialized!==receipt.payload||
+       JSON.stringify(wire.map)!==receipt.binding||wire.map.version!=="v7/5")return [];
+    const prefix=summaryPrefix(receipt.raw);
+    const result=decode(source7(db,op),wire.map,prefix);
+    return (result.summary??[]).filter(p=>p.sources.length>0);
+  }catch{return []}
+}
 export function view7(db:DB,op:Op,journal=false){
   const c=source7(db,op),plan=plan7(db,op.id,op.plan),rows=jobs(db,op.id),all=slots(db,op.id);
   const layers=rows.map(j=>({id:j.id,phase:j.lane,state:j.state,reason:j.issue,ready:j.ready,tries:j.tries}));
@@ -1273,6 +1296,8 @@ export function view7(db:DB,op:Op,journal=false){
   const parts=rows.filter(j=>j.lane==="Summary"&&!(compactSummary?.state==="done"&&j.id==="Summary-book"));
   const summary=parts.flatMap(j=>((JSON.parse(j.output??"{}") as Publication).summary??[]).map(s=>({
     text:s.text,pages:unique(s.sources.map(id=>pages.get(id)))})));
+  const recovered=direct?interruptedBook(db,op,compactSummary??parts.find(j=>j.id==="Summary-book"))
+    .map(s=>({text:s.text,pages:unique(s.sources.flatMap(id=>pages.get(id)??[]))})):[];
   const gaps=c.blocks.some(b=>["missing-text","uncertain","table-unresolved","figure"].includes(b.kind))||
     rows.some(j=>context(j)?.gaps.length||context(j)?.missing.length);
   const repairs=all.filter(s=>s.state==="repair").length;
@@ -1297,6 +1322,7 @@ export function view7(db:DB,op:Op,journal=false){
     canCompactSummary,
     canStop:!op.stopped&&(running||!!modelHold||rows.some(j=>j.state==="paused")),
     canAddQuiz:!op.stopped&&op.kind==="summary",mechanical:true,questions,summary,...(delivery?{delivery}:{}),
+    ...(recovered.length?{recoveredBook:recovered}:{}),
     studyProducts:{quiz:!plan.target?"not-requested":(direct?displayCount:bank.length)===plan.target?"available":bank.length?"partial":running?"pending":"held",
       summary:summary.length?parts.every(j=>j.state==="done")&&!gaps?"available":"partial":running?"pending":"held"},
     quality:{allocation:{target:plan.target},published:direct?displayCount:bank.length,approved:0,repair:repairs,review:0,held:held.length,
