@@ -289,7 +289,7 @@ async function verifyPublication(artifact: ArtifactRecord, sourceMd5: string, li
   const ids: string[] = [];
   for (const [misses, selections] of [answers, changed].entries()) {
     const { attempt } = await read<{ attempt: AttemptRecord }>(submit, path + "/attempts",
-      post({ answers: selections }), artifact.id);
+      post({ answers: selections, intent: crypto.randomUUID() }), artifact.id);
     expect(attempt.score).toBe(questions.length - misses);
     ids.push(attempt.id);
   }
@@ -428,6 +428,7 @@ async function exercise(dir: string, bytes: Buffer, live: boolean, probe = false
     persist(stateFile, state);
   }
   if ("artifact" in opened) {
+    if (!live) throw Error("Controlled Quiz must start with a fresh operation");
     if (opened.artifact.generation?.operationId !== id) throw Error("Foreign publication");
     persist(file("artifact.json"), opened.artifact);
     await verifyPublication(opened.artifact, sourceMd5, live, log);
@@ -461,6 +462,180 @@ async function exercise(dir: string, bytes: Buffer, live: boolean, probe = false
     await expect(send(chunk, "ai/chunk", body(work[0]))).rejects.toMatchObject({ code: "ACADEMIC_PROFILE_CHANGED" });
     expect(wire.sent()).toBe(0);
     vi.stubEnv("MARGIN_ACADEMIC_PROFILE", "1");
+
+    // The simulated control follows today's public wire. The historical path
+    // below still owns its signed-map checkpoints, including recovery probes.
+    type Segment = import("../shared/quiz-view").SegmentRef;
+    type Practice = import("../shared/quiz-view").Practice;
+    type Pending = { pending: true; maxRequests?: number; focusedTargets?: number };
+    const { reopenSegments } = await import("./quiz-view");
+    const { getArtifact } = await import("./store");
+
+    // Keep status observable without changing the shared authenticated caller.
+    const request = async <T>(client: typeof send, handler: Route, path: string, init: RequestInit = {}, key = documentId) => {
+      let status = 0;
+      const value = await client<T>(async (req, context) => {
+        const response = await handler(req, context);
+        status = response.status;
+        return response;
+      }, path, init, key);
+      return { status, value };
+    };
+    const checkedSegment = (result: Segment, index: number) => {
+      expect(result).toStrictEqual({ version: "segment-v1", index, ref: expect.stringMatching(/\S/) });
+      expect(result.ref).not.toContain("held-out-key");
+      return result;
+    };
+    const pressure = new ProviderBackpressure(Math.min(6, Math.max(1, settings.aiWorkers || 5)));
+    const signal = new AbortController().signal;
+    const pool = await runDependentWorkPool<Segment>(work.map(() => ({ dependencies: [] })), () => pressure.workerLimit,
+      async job => active.run({ index: work[job] }, async () => {
+        const i = work[job];
+        let steps = 32;
+        for (let step = 0; step < steps; step++) {
+          const { status, value } = await learningRequest(pressure, signal, wire.ready, async () => {
+            await wire.ready();
+            return request<Segment | Pending>(send, chunk, "ai/chunk", body(i));
+          }, () => log("throttle", {}));
+          wire.checkpoint(i + 1);
+          await wire.ready();
+          if ("pending" in value) {
+            expect(status).toBe(202);
+            expect(value.pending).toBe(true);
+            expect(Object.keys(value).filter(k => !["pending", "stage", "maxRequests", "focusedTargets"].includes(k))).toEqual([]);
+            steps = Math.max(steps, value.maxRequests ?? QUIZ_COVERAGE_CONTINUATION_STEPS * (value.focusedTargets || 1));
+            continue;
+          }
+          expect(status).toBe(200);
+          return checkedSegment(value, i);
+        }
+        throw Error("Unfinished bounded continuation");
+      }), (job, completed) => log("progress", { window: work[job], completed, total: work.length }), signal);
+    if (pool.error) throw pool.error;
+    expect(pool.completed).toBe(work.length);
+    const refs = completedPrefix(pool.results);
+    expect(refs.map(row => row.index)).toEqual(work);
+
+    const owner = { sub: subject(false), accessToken: testToken };
+    const maps = await reopenSegments(owner, refs, common, budget.limits);
+    expect(maps.map(({ map }) => map.chunkIndex)).toEqual(work);
+    for (const { map, signature } of maps) {
+      expect(verifyMap(map, signature)).toBe(true);
+      expect(map).toMatchObject({ subject: owner.sub, operationId: id, documentId, sourceMd5 });
+    }
+    await expect(reopenSegments(owner, refs, { ...common, operationId: randomUUID() }, budget.limits)).rejects.toThrow();
+    const before = wire.sent();
+    expect(before).toBeGreaterThan(0);
+    wire.reconnect();
+    const resumed = await resume();
+    expect("operation" in resumed && resumed.operation.id).toBe(id);
+    const replay = await request<Segment>(send, chunk, "ai/chunk", body(work[0]));
+    expect(replay.status).toBe(200);
+    // Sealing can issue a different token for the same signed record.
+    const replayed = [checkedSegment(replay.value, work[0]), ...refs.slice(1)];
+    expect(await reopenSegments(owner, replayed, common, budget.limits)).toStrictEqual(maps);
+    expect(wire.sent()).toBe(before);
+
+    const publish = async () => request<{ artifact: Practice }>(send, finalize, "ai/finalize",
+      await finalizeRequest({ ...common, maps: refs }));
+    const first = await publish();
+    expect(first.status).toBe(200);
+    expect(await publish()).toStrictEqual(first);
+    wire.reconnect();
+    const read = await auth(log, false);
+    const { artifact } = first.value;
+    const path = "artifacts/" + artifact.id;
+    const listing = await read<{ artifacts: { id: string }[] }>(list, "library/" + documentId + "/artifacts");
+    expect(listing.artifacts.map(row => row.id)).toEqual([artifact.id]);
+    expect(await request(read, reopen, path, {}, artifact.id)).toStrictEqual(first);
+
+    // Read the private oracle only in this fixture. Check the public shape
+    // independently instead of calling the production projection as expected.
+    const bank = await getArtifact(testToken, artifact.id);
+    if (!("questions" in bank.payload)) throw Error("Expected a private Quiz bank");
+    const { questions } = bank.payload;
+    expect(bank.completion).toBe("partial");
+    expect(questions).toHaveLength(1);
+    const [question] = questions;
+    expect(bank.professionalNotes?.some(note => note.support === support)).toBe(true);
+    expect(question).toMatchObject({ startPage: 2, responseType: "single_best",
+      assessmentMethodSources: [expect.objectContaining({ kind: "assessment_pattern" })] });
+    if (!("responseType" in question)) throw Error("Expected a typed question");
+    const nonempty = expect.stringMatching(/\S/);
+    expect(first.value).toStrictEqual({ artifact: {
+      id: bank.id, kind: "quiz", view: "practice-v1", section: false, stamp: nonempty,
+      documentId, sourceMd5, createdAt: bank.createdAt, completion: bank.completion,
+      ...(bank.resumable !== undefined ? { resumable: bank.resumable } : {}),
+      pageCount: bank.pageCount, readablePages: bank.readablePages, emptyPages: bank.emptyPages,
+      coveredThroughPage: bank.coveredThroughPage, generation: { operationId: id, startedAt: operation.startedAt },
+      groups: [{ id: "0", title: "Bài 1", indices: [0], startPage: expect.any(Number) }],
+      payload: { questions: [{
+        id: nonempty, question: question.question, options: question.options,
+        startPage: question.startPage, endPage: question.endPage, responseType: question.responseType,
+        shuffle: true, ...(question.clinicalCase ? { clinicalCase: question.clinicalCase } : {}),
+        ...(question.responseType === "select_n" ? { selectionCount: question.selectionCount } : {}),
+      }] },
+    } });
+    expect(JSON.stringify(first.value)).not.toContain("held-out-key");
+    expect(JSON.stringify(first.value)).not.toContain(support);
+    const jump = vi.fn();
+    const link = artifactSourceNavigation(artifact.sourceMd5, sourceMd5, artifact.pageCount, jump);
+    link.openSourcePage?.(artifact.payload.questions[0].startPage);
+    link.openSourcePage?.(artifact.pageCount + 1);
+    artifactSourceNavigation(artifact.sourceMd5, "different", artifact.pageCount, jump).openSourcePage?.(1);
+    expect(jump.mock.calls).toEqual([[2]]);
+
+    const events = readFileSync(file("events.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const audit = academicSlots(budget, maps, bank, events);
+    expect(audit.allocated).toBe(2);
+    expect(audit.counts.retained).toBe(1);
+    const retained = audit.slots.filter((slot: { result: string }) => slot.result === "retained");
+    expect(retained).toHaveLength(1);
+    expect(retained[0].survivor).toBe(question.id);
+    expect(retained[0].history).toContainEqual(expect.objectContaining({ normalized: true, solved: true, reviewed: true }));
+
+    const original = question.options.map((_, i) => i);
+    const [order] = newOptionOrders(questions, [original]);
+    expect(order).not.toEqual(original);
+    const key = order.filter(i => question.options[i] === correct);
+    expect(key).toHaveLength(1);
+    expect(key).toEqual(correctOptionIds(question));
+    const wrong = order.find(i => !key.includes(i));
+    if (wrong === undefined) throw Error("No distractor in the fixture");
+    const receipts: AttemptRecord[] = [];
+    const attemptsPath = path + "/attempts";
+    for (const [misses, selection] of [key, [wrong]].entries()) {
+      const intent = randomUUID();
+      const answers = [selection];
+      const result = await request<{ attempt: AttemptRecord }>(read, submit, attemptsPath,
+        post({ answers, intent }), artifact.id);
+      expect(result).toStrictEqual({ status: 200, value: { attempt: {
+        schema: 2, id: nonempty, artifactId: artifact.id, documentId, intent, answers,
+        createdAt: nonempty, questionCount: 1, score: 1 - misses,
+      } } });
+      receipts.push(result.value.attempt);
+    }
+    expect(receipts[0].id).not.toBe(receipts[1].id);
+    expect(receipts[0].intent).not.toBe(receipts[1].intent);
+    wire.reconnect();
+    const fresh = await auth(log, false);
+    for (const attempt of receipts) {
+      expect(await fresh(attempts, attemptsPath + "?intent=" + attempt.intent, {}, artifact.id))
+        .toStrictEqual({ attempt });
+      expect(await fresh(attempts, attemptsPath + "?attemptId=" + attempt.id, {}, artifact.id))
+        .toStrictEqual({ attempt, stamp: artifact.stamp, questions });
+    }
+    const history = await fresh<{ attempts: { id: string }[] }>(attempts, attemptsPath, {}, artifact.id);
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    const rows = receipts.map(({ id, createdAt, score, questionCount }) => ({ id, createdAt, score, questionCount }));
+    history.attempts.sort(byId);
+    expect(history).toStrictEqual({ attempts: rows.sort(byId) });
+    expect(wire.sent()).toBe(before);
+    process.stdout.write("Controlled Quiz " + JSON.stringify({ indices: work, sends: before,
+      finalSends: wire.sent(), bankCount: listing.artifacts.length, completion: artifact.completion,
+      allocated: audit.allocated, retained: audit.counts.retained,
+      scores: receipts.map(row => row.score), historyCount: rows.length }) + "\n");
+    return;
   }
   const pressure = new ProviderBackpressure(Math.min(6, Math.max(1, settings.aiWorkers || 5)));
   const signal = new AbortController().signal;

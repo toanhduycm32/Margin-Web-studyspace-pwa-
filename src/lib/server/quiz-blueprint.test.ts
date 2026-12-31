@@ -318,6 +318,46 @@ it("resolves ordered-ID proof across two blocks and refuses an out-of-window ID 
     .toEqual([...catalog.spans.keys()]);
 });
 
+it("requires exact quoted evidence for correct and incorrect options on the Drive workflow", async () => {
+  vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
+  const spans = catalog.spans, anchor = "p1b3";
+  const proof = spans.get(anchor)!.text;
+  const item: QuizQuestionV2 = {
+    id:"quote-check", question:"Độ sâu túi cho biết điều gì về mất bám dính?",
+    options:["Có thể thay đổi theo vị trí bờ lợi","Luôn chứng minh mức mất bám dính","Không cần ghi mất bám dính riêng"],
+    correctOptionIds:[0], responseType:"single_best", selectionCount:null, questionFamily:"conceptual",
+    cognitiveDemand:"understand", difficulty:"intermediate", explanation:"Mất bám dính được ghi riêng.",
+    optionExplanations:["Điều kiện có trong nguồn","Nguồn tách riêng","Cần ghi riêng"],
+    sourceExcerpt:spans.get("p1b2")!.text,startPage:1,endPage:1,
+  };
+  const outcomes = ["wrong-span","wrong-key","valid"];
+  vi.stubGlobal("fetch",vi.fn(async (_:unknown, request:RequestInit) => {
+    const prompt = JSON.parse(String(request.body)).messages[1].content as string;
+    const [task] = JSON.parse(prompt.split("<untrusted_quiz_tasks>\n")[1].split("\n</untrusted_quiz_tasks>")[0]);
+    expect(task).not.toHaveProperty("correctOptionIds");
+    const outcome=outcomes.shift();
+    const choices=task.options.map((text:string,i:number)=>{
+      const index=item.options.indexOf(text);
+      const source=outcome==="wrong-span"&&index===1?"p1b2":anchor;
+      return {choice:i+1,assessment:index===(outcome==="wrong-key"?1:0)?"supported":"contradicted",
+        reason:"Đối chiếu điều kiện trong câu dẫn.",proofIds:[source],quotes:[{source,quote:proof}]};
+    });
+    return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify({
+      reviews:[{id:1,status:"supported",choices}],
+    })}}]});
+  }));
+  const solve=()=>reviewQuizEvidence([item],catalog,window,async()=>{},undefined,undefined,{
+    guidance:"",objectiveAnchors:new Map(),spanProof:true,optionQuotes:true,
+  });
+  await expect(solve()).resolves.toMatchObject({withheld:1});
+  await expect(solve()).resolves.toMatchObject({withheld:1});
+  const {questions}=await solve();
+  expect(questions[0].correctOptionIds).toEqual([0]);
+  expect(questions[0].sourceLocations).toEqual([
+    {startPage:1,endPage:1,spanId:anchor,excerpt:proof,optionIndices:expect.arrayContaining([0,1,2])},
+  ]);
+});
+
 it("requires a supported or refuted decision on each permuted choice in focused verification", async () => {
   vi.stubEnv("NVIDIA_API_KEY", "test-key-only");
   const item: QuizQuestionV2 = {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { beginGeneration, importPdf } from "./store";
+import { beginGeneration, importPdf, setProgress } from "./store";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -96,4 +96,31 @@ it("reopens the same Drive generation after a lost response and starts fresh gen
   checksum = "b".repeat(32);
   await expect(beginGeneration("alice", "alice-token", input, true)).rejects.toMatchObject({ status: 409 });
   expect(records.size).toBe(4);
+});
+
+it("sends a strong precondition, reopens the committed position and rejects stale writers",async()=>{
+  const sourceId = "drive-pdf-0001", sourceMd5="a".repeat(32), revision="3";
+  let record = {schema:1,sourceId,progress:{version:2,page:1,offset:0}};
+  let writes = 0;
+  vi.stubGlobal("fetch",async (url: string|URL, init: RequestInit) => {
+    const path = String(url);
+    if (init.method === "PATCH") {
+      expect(new Headers(init.headers).get("If-Match")).toBe('"p2"');
+      writes++; record=JSON.parse(String(init.body));
+      return Response.json({});
+    }
+    if (path.includes("?alt=media")) return Response.json(record,{headers:{etag:'"p2"'}});
+    if (path.includes("/files?")) return Response.json({files:[{id:"drive-record-0001",
+      name:"document-"+sourceId+".json",appProperties:{kind:"document",documentId:sourceId}}]});
+    if (path.includes(sourceId)) return Response.json({id:sourceId,version:revision,mimeType:"application/pdf",size:"5",md5Checksum:sourceMd5});
+    throw Error("Unexpected request");
+  });
+  const expected = {op:crypto.randomUUID(),revision,sourceMd5,version:2};
+  const first = await setProgress("dummy",sourceId,20,.2,expected);
+  expect(first.version).toBe(3);
+  expect(await setProgress("dummy",sourceId,20,.2,expected)).toEqual(first);
+  await expect(setProgress("dummy",sourceId,21,0,{...expected,op:crypto.randomUUID()})).rejects.toMatchObject({status:409});
+  await expect(setProgress("dummy",sourceId,30,0,{...expected,revision:"2"})).rejects.toMatchObject({status:412});
+  await expect(setProgress("dummy",sourceId,50,0)).rejects.toMatchObject({status:409});
+  expect(writes).toBe(1);
 });

@@ -8,6 +8,7 @@ import { GET as artifact } from "@/app/api/artifacts/[id]/route";
 import { POST as picker } from "@/app/api/google/picker-token/route";
 import { GOOGLE_SCOPES, PICKER_SCOPES } from "./google";
 import { sessionCookie } from "./session";
+import { setupMissing } from "./config";
 
 beforeEach(() => {
   vi.stubEnv("APP_ORIGIN", "http://localhost:3000");
@@ -182,17 +183,31 @@ describe("Google account session", () => {
 });
 
 describe("restricted Google Picker authorization", () => {
+  const keyName = "NEXT_PUBLIC_GOOGLE_PICKER_API_KEY", idName = "NEXT_PUBLIC_GOOGLE_APP_ID";
+  const pair = { apiKey: "synthetic-picker-A", appId: "12345678901" };
+  beforeEach(() => {
+    vi.stubEnv(keyName, pair.apiKey);
+    vi.stubEnv(idName, pair.appId);
+    vi.stubEnv("NVIDIA_API_KEY", "synthetic-service-private");
+  });
+  function checkPrivate(response: Response) {
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(JSON.stringify([...response.headers])).not.toMatch(/synthetic-picker|12345678901|server-access|server-refresh|test-client-secret|picker-only|synthetic-service-private/);
+  }
   const origin = "http://localhost:3000";
-  const primary = (sub = "sub-owner", time = new Date().toISOString()) =>
+  const primary = (sub = "sub-owner", time = new Date().toISOString(), validFor = 3600_000) =>
     sessionCookie({ sub, email: "owner@example.com", accessToken: "server-access", refreshToken: "server-refresh",
-      expiresAt: Date.now() + 3600_000, connectedAt: time }).split(";")[0];
+      expiresAt: Date.now() + validFor, connectedAt: time }).split(";")[0];
   const post = (cookie: string, resume = false, site = origin) => picker(new Request(
     origin + "/api/google/picker-token" + (resume ? "?resume=1" : ""), { method: "POST", headers: { Cookie: cookie, Origin: site } }));
   async function begin() {
-    const session = primary();
+    const connectedAt = new Date().toISOString();
+    const session = primary("sub-owner",connectedAt);
     const result = await post(session);
     const json = await result.json();
-    expect(json).not.toHaveProperty("accessToken");
+    checkPrivate(result);
+    expect(json).toEqual({ url: expect.any(String) });
+    expect(json.url).not.toMatch(/synthetic-picker|12345678901|server-access|server-refresh|test-client-secret|picker-only|synthetic-service-private/);
     const url = new URL(json.url);
     expect(url.searchParams.get("redirect_uri")).toBe(origin + "/api/auth/callback");
     expect(url.searchParams.get("login_hint")).toBe("sub-owner");
@@ -202,7 +217,7 @@ describe("restricted Google Picker authorization", () => {
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     const nonce = result.headers.get("set-cookie")!.split(";")[0];
     const href = origin + "/api/auth/callback?code=one&state=" + encodeURIComponent(url.searchParams.get("state")!);
-    return { session, nonce, href, url };
+    return { session, nonce, href, url, connectedAt };
   }
   function mockGrant(scope = PICKER_SCOPES, sub = "sub-owner") {
     const google = vi.fn(async (url: string, options?: RequestInit) => {
@@ -229,11 +244,71 @@ describe("restricted Google Picker authorization", () => {
     expect((await post(primary("sub-other") + "; " + grant, true)).status).toBe(403);
     expect((await post(primary("sub-owner", new Date(Date.now() - 100_000).toISOString()) + "; " + grant, true)).status).toBe(403);
     const token = await post(cookie, true);
-    expect(await token.json()).toEqual({ accessToken: "picker-only" });
+    checkPrivate(token);
+    expect(await token.json()).toEqual({ accessToken: "picker-only", picker: pair });
     expect(token.headers.get("Cache-Control")).toBe("no-store");
     expect(token.headers.get("set-cookie")).toContain("Max-Age=0");
     expect((await post(session, true)).status).toBe(403);
   });
+  it.each([
+    [undefined, pair.appId, [keyName]], [pair.apiKey, undefined, [idName]],
+    ["", "", [keyName, idName]], ["  ", "0", [keyName, idName]],
+    ["fake key", "1e4", [keyName, idName]], ["fake\u0001key", "-1", [keyName, idName]],
+    ["test-client-secret", "000", [keyName, idName]], ["synthetic-service-private", "project-id", [keyName, idName]],
+  ] as const)("checks readiness and both authenticated branches against the same runtime pair %#", async (key, id, missing) => {
+    vi.stubEnv(keyName, key);
+    vi.stubEnv(idName, id);
+    expect(setupMissing()).toEqual(missing);
+    for (const resume of [false, true]) {
+      const result = await post(primary(), resume);
+      expect(result.status).toBe(503);
+      checkPrivate(result);
+      expect(result.headers.has("set-cookie")).toBe(false);
+      expect(await result.json()).toEqual({ error: "Trình chọn Google Drive chưa được cấu hình đầy đủ." });
+    }
+  });
+
+  it("rechecks missing and rotated values after a valid callback without consuming a withheld grant", async () => {
+    const { GET } = await import("@/app/api/config/route");
+    const bootstrap = await GET();
+    const publicView = await bootstrap.json();
+    expect(publicView.missing).toEqual([]);
+    expect(JSON.stringify(publicView)).not.toMatch(/synthetic-picker|12345678901|test-client-secret|synthetic-service-private/);
+    const { session, nonce, href } = await begin();
+    mockGrant();
+    const response = await callback(new Request(href, { headers: { Cookie: session + "; " + nonce } }));
+    const grant = response.headers.get("set-cookie")!.match(/margin_picker=[^;]+/)![0];
+    const cookie = session + "; " + grant;
+    vi.stubEnv(keyName, undefined);
+    const withheld = await post(cookie, true);
+    expect(withheld.status).toBe(503);
+    expect(withheld.headers.has("set-cookie")).toBe(false);
+    checkPrivate(withheld);
+    const rotated = { apiKey: "synthetic-picker-B", appId: "98765432109876543210" };
+    vi.stubEnv(keyName, rotated.apiKey);
+    vi.stubEnv(idName, rotated.appId);
+    const delivered = await post(cookie, true);
+    checkPrivate(delivered);
+    expect(await delivered.json()).toEqual({ accessToken: "picker-only", picker: rotated });
+    expect(delivered.headers.get("set-cookie")).toContain("margin_picker=;");
+    const next = await post(session, true);
+    expect(next.status).toBe(403);
+    checkPrivate(next);
+  });
+
+  it("checks origin, account and tab before configuration and never caches errors", async () => {
+    vi.stubEnv(idName, undefined);
+    const changed = await picker(new Request(origin + "/api/google/picker-token?resume=1", {
+      method: "POST", headers: { Origin: origin, Cookie: primary(), "X-Margin-Session": "stale" },
+    }));
+    for (const [result, status] of [[changed, 409], [await post("", true), 401],
+      [await post(primary(), false, "https://foreign.example"), 403]] as const) {
+      expect(result.status).toBe(status);
+      checkPrivate(result);
+      expect(await result.text()).not.toMatch(/synthetic-picker|server-access|server-refresh|picker-only|test-client-secret|synthetic-service-private/);
+    }
+  });
+
   it.each([[GOOGLE_SCOPES, "sub-owner"], [PICKER_SCOPES, "sub-other"], ["", "sub-owner"],
     [PICKER_SCOPES + " another.scope", "sub-owner"]])("rejects unqualified scope or account %s %s", async (scope, sub) => {
     const { session, nonce, href } = await begin();
@@ -254,4 +329,43 @@ describe("restricted Google Picker authorization", () => {
     }
     expect(google).not.toHaveBeenCalled();
   });
+
+  it.each(["changed subject","changed connection"] as const)("rejects a near-expiry Picker callback after %s without renewal",async (variant)=>{
+    const {nonce,href,connectedAt}=await begin();
+    const time=variant==="changed connection"?new Date(Date.parse(connectedAt)-1000).toISOString():connectedAt;
+    const sub=variant==="changed subject"?"sub-other":"sub-owner";
+    const swapped=primary(sub,time,80_000);
+    const google=mockGrant();
+    const result=await callback(new Request(href,{headers:{Cookie:swapped+"; "+nonce}}));
+    expect(result.headers.get("location")).toBe(origin+"/?auth=picker-failed");
+    expect(result.headers.get("set-cookie")).not.toContain("margin_session=");
+    expect(result.headers.get("set-cookie")).not.toContain("margin_picker=");
+    expect(google).not.toHaveBeenCalled();
+  });
+
+  it("renews the matched Picker session before exchanging its restricted grant",async()=>{
+    const {nonce,href,connectedAt}=await begin();
+    const current=primary("sub-owner",connectedAt,80_000);
+    const actions:string[]=[];
+    vi.stubGlobal("fetch",vi.fn(async(url:string,options?:RequestInit)=>{
+      if(url.endsWith("/token")){
+        const kind=new URLSearchParams(String(options?.body)).get("grant_type")!;
+        actions.push(kind);
+        if(kind==="refresh_token")return Response.json({access_token:"renewed-server",expires_in:3600});
+        return Response.json({access_token:"picker-only",scope:PICKER_SCOPES,expires_in:3600});
+      }
+      if(url.endsWith("/userinfo")){
+        expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer picker-only");
+        actions.push("picker-identity");
+        return Response.json({sub:"sub-owner"});
+      }
+      throw Error("Unexpected mock request");
+    }));
+    const result=await callback(new Request(href,{headers:{Cookie:current+"; "+nonce}}));
+    expect(result.headers.get("location")).toBe(origin+"/?auth=picker");
+    expect(result.headers.get("set-cookie")).toContain("margin_session=");
+    expect(result.headers.get("set-cookie")).toContain("margin_picker=");
+    expect(actions).toEqual(["refresh_token","authorization_code","picker-identity"]);
+  });
+
 });

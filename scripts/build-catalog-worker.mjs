@@ -11,4 +11,3 @@ const result=await build({
 mkdirSync('.margin-build',{recursive:true});
 writeFileSync('.margin-build/worker.gz',gzipSync(result.outputFiles[0].contents));
 if(process.env.VERCEL_ENV==="preview" && process.env.VERCEL_GIT_COMMIT_REF==="release/margin-hosted-v2")await import("./verify-hosted.mjs");
-

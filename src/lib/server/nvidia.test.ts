@@ -247,16 +247,20 @@ describe("local long inference", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("stops an inactive stream and preserves explicit user cancellation", async () => {
+  it("keeps an inactive stream open until explicit user cancellation", async () => {
     configure(); vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn(async (_url, options: RequestInit) => new Response(new ReadableStream({
       start(controller) { options.signal!.addEventListener("abort", () => controller.error(options.signal!.reason)); },
     }))));
-    const idleResult = expect(callNvidia("Source", 8500, "low", async () => {})).rejects.toThrow("stopped sending progress");
-    await vi.advanceTimersByTimeAsync(900_001); await idleResult;
     const user = new AbortController();
-    const cancelled = expect(callNvidia("Source", 8500, "low", async () => {}, user.signal)).rejects.toMatchObject({ status: 499 });
-    await vi.advanceTimersByTimeAsync(1); user.abort(); await cancelled;
+    const settled = vi.fn();
+    const operation = callNvidia("Source", 8500, "low", async () => {}, user.signal);
+    void operation.then(settled, settled);
+    const cancelled = expect(operation).rejects.toMatchObject({ status: 499 });
+    await vi.advanceTimersByTimeAsync(900_001);
+    expect(settled).not.toHaveBeenCalled();
+    user.abort();
+    await cancelled;
   });
 
   it("binds a checkpoint to the full effective model request", async () => {

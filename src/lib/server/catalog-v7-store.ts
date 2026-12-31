@@ -81,9 +81,9 @@ const directSchema = [
 export function transaction7<T>(work:(db:DB)=>T,bootstrap=false){
   const {file}=paths();
   readLegacy(()=>true);
-  if(!existsSync(file)){
+  if(!existsSync(/* turbopackIgnore: true */ file)){
     if(!bootstrap)throw paused();
-    closeSync(openSync(file,"wx",0o600));
+    closeSync(openSync(/* turbopackIgnore: true */ file,"wx",0o600));
   }
   const empty=lstatSync(file).size===0;
   const db=new (sqlite().DatabaseSync)(file);
