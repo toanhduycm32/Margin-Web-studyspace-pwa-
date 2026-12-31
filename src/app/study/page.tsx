@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
+import {explainGaps,type JobState,type Attempt} from "@/lib/client/study-gaps";
 import { api } from "@/lib/client/api";
 
 type Card={id:string;stem:string;role:string;format:string;count:number|null;options:{id:string;text:string}[];
   gradable?:boolean;extra?:boolean;authorId?:string|null;hasSource?:boolean;explanation?:string;pages?:number[];
   rationales?:{id:string;rationale:string}[]};
 type Preview={preview:string;target:number;independent:number;clinical:boolean;warnings:string[];advisory?:boolean;counts:Record<string,number>;regions:{page:number;line:number;title:string;level:number;match:string}[];missing:{page:number;line:number;kind:string}[]};
-type Study={versions?:{id:string;created:number;kind:string}[];sequence?:number;driveRevision?:string;bankRevision?:string;protocol?:string;readOnly?:boolean;legacy?:{id:string;created:number;kind:string}[];heldIds?:{id:string;reason:string}[];id?:string;state:string;summary?:{text:string;pages:number[]}[];questions?:Card[];held?:number;
+type Study={started?:number;finished?:number|null;versions?:{id:string;created:number;kind:string}[];sequence?:number;driveRevision?:string;bankRevision?:string;protocol?:string;readOnly?:boolean;legacy?:{id:string;created:number;kind:string}[];heldIds?:{id:string;reason:string}[];id?:string;state:string;summary?:{text:string;pages:number[]}[];questions?:Card[];held?:number;
   sourceRevision?:string;reviewHeld?:number;mechanical?:boolean;
   layers?:{id:string;phase:string;state:string;reason?:string}[];history?:{question:string;score:number;at:number}[];
   quality?:{allocation:{target:number};approved:number;published:number;held:number;repair:number;review:number;pending:number;
@@ -99,9 +100,18 @@ export default function StudyPage() {
     finally{setPending(false);}
   }
   function move(to:number){setSelectedQuestion(study?.questions?.[to]?.id??null);setReply(null);setPicked([]);setAttempt("");}
-  async function journal() {
+  const [gapReport,setGapReport]=useState<{id:string;lines:string[]}>();
+  const gaps=study?.layers?.filter(item=>["unknown","failed","held"].includes(item.state))??[];
+  const inFlight=study?.layers?.filter(item=>item.state==="intent")??[];
+  const seconds=study?.started && study.finished ? Math.floor((study.finished-study.started)/1000) : null;
+  async function journal(explain=false) {
     try {
-      const data=await api(url+"&journal=1"+(protocol&&!opened&&study?.id?"&op="+encodeURIComponent(study.id):""));
+      const data=await api<{id?:string;layers?:JobState[];attempts?:Attempt[]}>(url+"&journal=1"+(protocol&&!opened&&study?.id?"&op="+encodeURIComponent(study.id):""));
+      if(explain){
+        if(!study?.id || data.id!==study.id)throw Error("Hãy mở lại đúng lượt tạo.");
+        setGapReport({id:study.id,lines:explainGaps(data.layers??[],data.attempts??[])});
+        return;
+      }
       const href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
       const a=document.createElement("a");a.href=href;a.download="Margin-Journal-"+study?.id+".json";a.click();
       setTimeout(()=>URL.revokeObjectURL(href),5000);
@@ -148,6 +158,15 @@ export default function StudyPage() {
     {(study?.state==="new"||study?.canAddQuiz||creating)&&<button onClick={()=>void start(protocol&&study?.canAddQuiz&&!creating?"extend":"begin")} disabled={pending||!!(preview?.warnings.length&&!preview.advisory)||!!edits.length&&!preview} className="primary">
       {pending?"Đang chuẩn bị học liệu":protocol&&study?.canAddQuiz&&!creating?"Thêm trắc nghiệm từ tài liệu này":kind==="summary"?"Tạo tóm tắt":"Tạo trắc nghiệm"}</button>}
     {study?.state==="running"&&<p role="status">Đã xử lý {done}/{total} tác vụ. Có thể mở lại trang để xem tiến độ.</p>}
+    {!!study?.delivery&&study.state==="running"&&inFlight.length>0&&
+      <p className="quiet">Đang chờ phản hồi cho {inFlight.length} tác vụ · {[...new Set(inFlight.map(t=>t.phase))].join(", ")}</p>}
+    {!!study?.delivery&&seconds!==null&&seconds>=0&&<p>Thời gian xử lý · {Math.floor(seconds/60)} phút {seconds%60} giây</p>}
+    {!!study?.delivery&&!!gaps.length&&!study.readOnly&&<details onToggle={e=>{
+      if(e.currentTarget.open)void journal(true);
+    }}>
+      <summary>Vì sao còn thiếu học liệu? ({gaps.length} tác vụ)</summary>
+      {gapReport?.id===study.id&&gapReport ? gapReport.lines.map(line=><p key={line}>{line}</p>):<p>Đang đọc Journal…</p>}
+    </details>}
     {study?.quality && study.quality.allocation.target>0 && <section aria-label="Tiến độ câu hỏi">
       {study.delivery?<p>Đã nhận {study.delivery.received}, đã lưu {study.delivery.saved}, hiển thị {study.delivery.visible} câu.
         Có câu cho {study.delivery.visibleAssigned}/{study.delivery.assigned} vị trí được giao. Chấm được {study.delivery.gradable} câu.
