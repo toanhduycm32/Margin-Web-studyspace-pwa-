@@ -232,6 +232,13 @@ export function validateCatalog(c:Catalog){
 }
 
 export async function extractCatalog(bytes:Uint8Array,identity:Identity,edits:Edit[],clinical:boolean){
+  if(process.env.VERCEL){
+    const {createRequire}=process.getBuiltinModule("node:module") as typeof import("node:module");
+    const {join}=await import("node:path");
+    const load=createRequire(join(process.cwd(),".margin-build","pdf","pdf.mjs"));
+    const canvas=load("./canvas");
+    for(const key of ["DOMMatrix","ImageData","Path2D"])if(!Reflect.has(globalThis,key))Reflect.set(globalThis,key,canvas[key]);
+  }
   const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");
   const task=getDocument({data:bytes,isEvalSupported:false,useSystemFonts:false,disableFontFace:true,disableAutoFetch:true,useWorkerFetch:false,verbosity:0});
   try{

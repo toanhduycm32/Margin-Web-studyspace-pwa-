@@ -21,6 +21,7 @@ import {cards7,grade7,resume7,view7} from "@/lib/server/catalog-v7-lifecycle";
 
 export const runtime="nodejs";
 export const maxDuration=300;
+export const preferredRegion="iad1";
 const unavailable=()=>new AppError(404,"Không tìm thấy lượt học cho phiên này.");
 
 async function study(request:Request) {
@@ -60,13 +61,16 @@ async function study(request:Request) {
         if(bytes.byteLength!==size||createHash("md5").update(bytes).digest("hex")!==md5||
           observed.version!==revision||observed.md5Checksum!==md5||Number(observed.size)!==size)
           throw new AppError(412,"Nguồn PDF đã thay đổi.");
-        const c=await extractCatalog(bytes,{owner,doc,md5,revision,fingerprint,connectedAt},p.edits??[],fingerprint===process.env.MARGIN_STUDY_CLINICAL_SHA256);
+        const c=await extractCatalog(bytes,{owner,doc,md5,revision,fingerprint,connectedAt},p.edits??[],fingerprint===process.env.MARGIN_STUDY_CLINICAL_SHA256).catch(error=>{
+          console.error("PDF import",error?.name,error?.code??"",String(error?.message).slice(0,120).replace(/[^a-zA-Z. /-]/g,""));
+          throw new AppError(502,"Không đọc được cấu trúc PDF trên máy chủ.");
+        });
         const plan=planCatalog(c,kind==="quiz",p.limit,5);
         if(b.action==="preview")return Response.json({preview:plan.source,target:plan.target,clinical:c.clinical,
           independent:plan.independent,warnings:plan.warnings,advisory:true,counts:plan.counts,
           regions:c.regions.map(r=>({title:r.title,level:r.level,match:r.match,page:c.blocks[r.start].page,line:c.blocks[r.start].line})),
           missing:c.blocks.filter(x=>["missing-text","table-unresolved","uncertain","boundary-uncertain","figure"].includes(x.kind)).map(x=>({page:x.page,line:x.line,kind:x.kind}))});
-        if(p.preview!==plan.source)throw new AppError(409,"Xem lại phân mục trước khi tạo.");
+        if(p.preview!==undefined&&p.preview!==plan.source)throw new AppError(409,"Xem lại phân mục trước khi tạo.");
         catalog=c;
       }
       const reply=await callWorker({owner,connectedAt,doc,revision,md5,kind,started,catalog,
