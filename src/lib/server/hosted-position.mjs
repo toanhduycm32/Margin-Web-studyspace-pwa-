@@ -11,6 +11,10 @@ try{
   let progress=row ? JSON.parse(row.state) : null;
   const version=progress ? progress.version : base;
   if(write){
+    // Reject malformed preimages before either replay or compare-and-swap.
+    if(!Number.isSafeInteger(version)||version<0||!Number.isSafeInteger(write.version)||write.version<0||
+      !Number.isSafeInteger(write.page)||write.page<1||!Number.isFinite(write.offset)||write.offset<0||write.offset>1||
+      typeof write.op!=="string"||!write.op)throw Error("conflict");
     if(progress && progress.op===write.op){
       if(progress.page!==write.page || progress.offset!==write.offset || write.version+1!==version) throw Error("conflict");
     }else{

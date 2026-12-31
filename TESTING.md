@@ -2,6 +2,24 @@
 
 **Revision 2 · 18 December 2026.** Reusable design and isolated academic route procedure. Live work needs separate authority each time. Its baseline is application commit `11d476855676087e898972277a0b3cde6dbc8e26`. Refresh the effective checkout and scope before use. [Project Context](PROJECT_HANDOFF.md) owns requirements, [Atlas](ATLAS.md) owns actual paths, [Quality Checks](QUALITY_CHECKS.md) owns acceptance, [AI quality decisions](AI_QUALITY_DECISIONS.md) owns dated evidence, and [STATUS](STATUS.md) owns the next operation.
 
+## Reader and Study recovery
+
+Run `pnpm test -- src/lib/client/study-recovery-regressions.test.ts src/lib/server/hosted-reader.test.ts src/lib/server/catalog-release-regressions.test.ts` in the integrated checkout. Use isolated storage, synthetic PDFs and a controlled transport for interruption cases. Keep browser and live service evidence separate.
+
+1. Delay the artifacts response, return 404, then return valid saved material. Open the same PDF in each case. Confirm the study panel reports and retries its own failure. Repeat with a denied PDF and verify that the source stays closed.
+2. Start two Readers at version V. Save a position in one. Submit V from the other and observe a conflict. Reopen the winning cursor unchanged. Scroll to another page in the second Reader and verify V+2, its new operation, page and offset in storage. Replay the winner with a changed offset and reject it. Open a source link without moving the saved position.
+3. Use a PDF over 5 MiB. Interrupt a PUT before and after commit. On the same session verify an empty PUT with `Content-Range: bytes */N`. Return 308 with `Range: bytes=0-262143` and check the suffix starts at 262144. Hide Range through CORS, regress the prefix and return an expired session separately. Never infer success or allocate another file. For 200 or 201 verify the resulting ID, bytes, registration and edition. Repeat against the real Drive origin only in the authorized test.
+4. Count media reads and extractions on preview and begin, warm and after eviction. Vary account, connection, permission, file, size, version, MD5, edits, kind and plan limit. Abort one preview while a second runs. Only completed matches qualify. An altered preview must fail before the worker begins.
+5. Exercise partial Quiz and Summary separately, older mixed v7 and a read-only legacy archive. Reload after selecting multiple options and after losing a grade response. Verify no automatic submission, one manual retry with identical IDs, original history plus one new score, and explicit new intent on another attempt. Check missing keys, missing sources and session changes on narrow and wide screens.
+6. Read and download the Journal with a queue hold. Confirm no additional inference. Join by token, compare assigned IDs, role, prompt hash, Output Gate, request bytes, received bytes, Unicode characters and known provider token counts. Check the reader observation separately from saved cards. Reconcile `used ∩ gaps` and `disputed` against the saved edition's decoder. Preserve absent measurements as unknown.
+
+## Release recovery controls
+
+- Deliver a truncated author array that contains complete cards before and after scalars and nested non-card values. Reopen the same raw receipt, occurrences, author keys, persisted cards and Reader. A nested object or incomplete card must never become a new question. Include repeated top-level arrays and duplicate keys as separate controls.
+- Commit a new Quiz while the browser has pinned an older Quiz, then lose the create response. Reload and confirm the new Quiz is located by its original create intent, with a single stored operation. Try a different account, PDF revision, product and explicitly chosen older operation. Verify that checking a receipt does not send a model request or create a new operation.
+- Add repeated irrelevant link families around a distinct supported cross-lesson condition. Run Q03 and Q05 with the same source and permutations. Require that selected facts still point to the correct original passages, and record omissions. Run a table past a classified repeated text footer and independently test a genuine heading, differently sized row and explicit exclusion.
+- Start with an idle listener and an already active study containing a ready task. Issue a control for the correct scope, then a denied control on a fresh copy. Inspect the event ledger for claim, transport and fence effects. Repeat with an occupied worker of another release and with an uncertain reply after a committed control.
+
 ## Execution boundaries and evidence
 
 Read the current user direction and [AGENTS.md](AGENTS.md). Name the case, source and revision, expected outcome, accepted variant, fixture version, observation at the consumer and allowed effects before running. Separate offline permission from live access. An earlier authorized workload never grants another run.

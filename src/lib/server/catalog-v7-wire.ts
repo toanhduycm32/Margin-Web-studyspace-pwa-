@@ -9,12 +9,12 @@ import {exactSourceQuote,refersToOptionLetter,type SourceProof} from "./quiz-sou
 
 export type Fact={id:string;group:string;text:string;sources:string[]};
 export type Link={text:string;condition:string;facts:string[]};
-export type Context={facts:Fact[];links:Link[];read:string[];used:string[];gaps:string[];missing:string[];needs?:string[];
+export type Context={facts:Fact[];links:Link[];read:string[];used:string[];gaps:string[];disputed?:string[];missing:string[];needs?:string[];
   linkSlots?:Record<string,Link>};
-export type Basis={facts:Fact[];links:Link[];missing:string[];needs?:string[];requiredLinks?:number;overview?:Link[];
+export type Basis={early?:true;facts:Fact[];links:Link[];missing:string[];needs?:string[];requiredLinks?:number;overview?:Link[];
   prior?:Record<string,unknown>;focus?:Record<string,Link>};
-export type Publication={directRows?:{assignedId:string|null;question:Question}[];normalization?:"global-gap-echo"|"single-author-envelope";rows?:AuthorResult[];context?:Context;summary?:Lesson[]};
-export type Binding={addresses:string[];facts:string[];groups:string[];regions:string[];version:"v7/1"|"v7/2"|"v7/3"|"v7/4"|"v7/5";task:Task;basis:Basis;source:string};
+export type Publication={partial?:boolean;directRows?:{assignedId:string|null;question:Question;ordinal?:number}[];normalization?:"global-gap-echo"|"single-author-envelope";rows?:AuthorResult[];context?:Context;summary?:Lesson[]};
+export type Binding={coverage?:{omittedFacts:number;omittedLinks:number;compact:boolean};addresses:string[];facts:string[];groups:string[];regions:string[];version:"v7/1"|"v7/2"|"v7/3"|"v7/4"|"v7/5";task:Task;basis:Basis;source:string};
 const valid=(s:unknown):s is string=>typeof s==="string"&&!!s.trim();
 const unique=<T>(x:T[])=>[...new Set(x)];
 function lookup(keys:string[],n:unknown){
@@ -127,6 +127,9 @@ function translatePrior(prior:Record<string,unknown>,address:(v:string)=>number)
 }
 const globalGaps=(c:Catalog)=>runs(c.blocks.flatMap((b,i)=>["missing-text","uncertain","figure","table-unresolved"].includes(b.kind)?[i+1]:[]));
 export function packet(c:Catalog,task:Task,basis:Basis,source:string){
+  if(task.authoring!==undefined&&(task.authoring!=="og1"||task.evidenceContract!==5||
+    (task.kind!=="quiz"&&task.kind!=="summary")||task.kind==="quiz"&&task.lane==="Summary"||
+    task.kind==="summary"&&(task.lane.startsWith("Q")||task.ids.length>0)))throw Error("wire-version");
   if(task.evidenceContract===5)return directPacket(c,task,basis,source);
   const {lane,scope}=task;
   const groups=c.regions.filter(g=>!g.level);
@@ -467,13 +470,117 @@ function readFocusSlots(map:Binding,root:Record<string,unknown>,context:Context,
   }
 }
 
-// Original mode reproduces the historical decision for the offline receipt comparison.
+// Only og1 recovery. A cut envelope or a repeated member cannot be read
+// with JSON.parse alone. Count every complete array entry for receipt ordinals.
+function recoverRows(input:string,field:string){
+  if(input[0]!=="{")throw Error("unreadable-envelope");
+  const rows:unknown[]=[],stack=["{"];
+  let key="",start=-1;
+  function collect(end:number){
+    const piece=input.slice(start,end).trim();
+    if(!piece)return;
+    if(!piece.startsWith("{")){
+      // Never descend into a nested array or promote strings to cards.
+      if(field==="items")rows.push({});
+      else if(field==="parts"&&piece.startsWith('"')){
+        try{rows.push(JSON.parse(piece))}catch{/* incomplete */}
+      }
+      return;
+    }
+    try{rows.push(envelope(piece))}
+    catch{
+      if(field!=="items")return;
+      // Preserve readable text but do not attribute an ambiguous ID or key.
+      try{
+        const row=asRecord(JSON.parse(piece));
+        rows.push({...row,id:null,options:array(row.options).map(o=>typeof o==="string"?o:
+          {...asRecord(o),sources:[],correct:undefined})});
+      }catch{rows.push({})}
+    }
+  }
+  let member=1;
+  for(let i=1;i<input.length&&stack.length;i++){
+    const ch=input[i];
+    if(ch==='"'){
+      while(++i<input.length&&input[i]!=='"')if(input[i]==="\\")i++;
+    }else if(ch===":"&&stack.length===1){
+      try{key=JSON.parse(input.slice(member,i))}catch{break}
+      member=i+1;
+    }else if(ch==="{"||ch==="["){
+      if(stack.length===1&&key===field&&ch==="["&&!input.slice(member,i).trim())start=i+1;
+      stack.push(ch);
+    }else if(ch==="}"||ch==="]"){
+      if(stack.at(-1)!==(ch==="}"?"{":"["))break;
+      if(stack.length===2&&start>=0){collect(i);start=-1}
+      stack.pop();
+      if(start>=0&&stack.length===2&&ch==="}"){
+        // A complete last row can precede EOF without a comma or closing bracket.
+        collect(i+1);start=i+1;
+      }
+    }else if(ch===","){
+      if(stack.length===1){member=i+1;key=""}
+      if(stack.length===2&&start>=0){collect(i);start=i+1}
+    }
+  }
+  if(!rows.length||field==="items"&&!rows.some(row=>valid(asRecord(row).stem)))throw Error("no-complete-row");
+  return {[field]:rows};
+}
+
+function authorResult(map:Binding,raw:string,truncated:boolean):Publication{
+  const {task,addresses}=map;
+  const field=task.lane==="D03"?"facts":task.lane==="D04"?"links":task.lane==="Summary"?"parts":"items";
+  const trimmed=raw.trim().replace(/^\x60{3}(?:json)?\s*/iu,"").replace(/\s*\x60{3}$/u,"");
+  const input=trimmed.startsWith("[")?'{"'+field+'":'+trimmed+'}':trimmed;
+  let root:Record<string,unknown>,partial=truncated;
+  try{root=envelope(input)}
+  catch{root=recoverRows(input,field);partial=true}
+  if(task.lane==="D03"){
+    const ctx:Context={facts:[],links:[],read:[],used:[],gaps:[],missing:[]};
+    const issue=(label:string)=>ctx.missing.push(task.id+"/"+label);
+    if(partial)issue("partial");
+    try{
+      const value=Array.isArray(root.read)&&root.read.every(Array.isArray)?expand(root.read,addresses.length):root.read;
+      ctx.read=refs(addresses,value,true);
+    }catch{issue("unverified-read")}
+    let declared:string[];
+    try{declared=refs(addresses,root.gaps,true)}
+    catch{declared=addresses;issue("unverified-gaps")}
+    for(const [i,v] of array(root.facts).entries()){
+      try{
+        const row=asRecord(v);
+        if(!valid(row.text))throw Error("fact-text");
+        const fact={text:row.text,sources:refs(addresses,row.sources)};
+        ctx.facts.push({...fact,group:task.scope,id:digest([map.source,task.id,i,fact])});
+      }catch{issue("fact-"+(i+1))}
+    }
+    if(!ctx.facts.length)throw Error("unsupported-group");
+    ctx.used=unique(ctx.facts.flatMap(f=>f.sources));
+    const used=new Set(ctx.used),read=new Set(ctx.read),unclear=new Set(declared);
+    ctx.disputed=ctx.used.filter(id=>unclear.has(id)||!read.has(id));
+    ctx.gaps=addresses.filter(id=>!used.has(id)&&(!read.has(id)||unclear.has(id)));
+    if(ctx.disputed.length)issue("used-without-clear-read");
+    return {context:ctx,partial};
+  }
+  const result=directResult(map,root);
+  if(result.context){
+    const ctx=result.context,groups=new Map(map.basis.facts.map(f=>[f.id,f.group]));
+    ctx.links=ctx.links.filter((link,i)=>{
+      if(new Set(link.facts.map(id=>groups.get(id))).size>=2)return true;
+      ctx.missing.push(task.id+"/single-lesson-link-"+(i+1));return false;
+    });
+    if(partial)ctx.missing.push(task.id+"/partial");
+    if(map.coverage?.omittedFacts)ctx.missing.push(task.id+"/omitted-"+map.coverage.omittedFacts);
+  }
+  return {...result,partial};
+}
+
 export function decode(c:Catalog,map:Binding,raw:string,truncated=false,mode:"original"|"current"="current"):Publication{
   const mechanical=mode==="current"&&!truncated;
   if(map.source!==digest(c)||map.version!==wireVersion(map.task))throw Error("wire-source");
   const {task,basis,addresses}=map;
   if(digest(packet(c,task,basis,map.source).map)!==digest(map))throw Error("wire-binding");
   if(map.version==="v7/5"){
+    if(task.authoring==="og1")return authorResult(map,raw,truncated);
     if(task.lane!=="D03"){
       const author=task.lane!=="D04"&&task.lane!=="Summary";
       return directResult(map,author?directEnvelope(raw,truncated,envelope):envelope(raw));

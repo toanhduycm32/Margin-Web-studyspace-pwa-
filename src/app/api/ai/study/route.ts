@@ -6,23 +6,47 @@ import { withSession } from "@/lib/server/session";
 import { checkedPdf, getDocumentRecord } from "@/lib/server/store";
 import { event, subject } from "@/lib/server/section-quiz-runtime-store";
 import { orderedOptions, type Lesson } from "@/lib/server/autonomous-study-design";
-import { addQuizToQualityStudy, beginStudy, canSummarizeSaved, catalogEnabled, continueStudy, getStudy, operation, qualityEnabled, recoveryAvailable, stopStudy, studyEnabled, studyTransaction, summarizeSaved, tasks } from "@/lib/server/autonomous-study-store";
+import { getStudy, operation, stopStudy, studyEnabled, studyTransaction, tasks } from "@/lib/server/autonomous-study-store";
 import { organization, qualityProgress } from "@/lib/server/catalog-study-lifecycle";
-import { indexPdf } from "@/lib/server/autonomous-study-source";
+
 import { scoreStudy } from "@/lib/server/autonomous-study-worker";
 import { matchingStudyHolds, matchingSummaryHolds, readStudyReview, studyReviewHolds } from "@/lib/server/autonomous-study-review";
 import { validIntent } from "@/lib/shared/quiz-attempt";
-import { catalogAuthorDelivery, mechanicalStudyDelivery, mechanicalStudyRuntime } from "@/lib/server/nemotron-study-profile";
+import { mechanicalStudyDelivery } from "@/lib/server/nemotron-study-profile";
 
-import {extractCatalog,type Edit} from "@/lib/server/catalog-v7-source";
-import {planCatalog} from "@/lib/server/catalog-v7-plan";
-import {verify7,begin7,extend7,get7,readLegacy,ready7,stop7,transaction7,v7Local,v7Protocol,v7Requested,type Op} from "@/lib/server/catalog-v7-store";
-import {cards7,grade7,resume7,view7} from "@/lib/server/catalog-v7-lifecycle";
+import {digest,extractCatalog,type Catalog,type Edit} from "@/lib/server/catalog-v7-source";
+import {releasePlan} from "@/lib/server/catalog-v7-plan";
+import {verify7,begin7,readLegacy,ready7,transaction7,v7Local,v7Protocol,v7Requested,select7} from "@/lib/server/catalog-v7-store";
+import {mutateStudy7} from "@/lib/server/catalog-cloud-commands";
+import {cards7,view7} from "@/lib/server/catalog-v7-lifecycle";
 
 export const runtime="nodejs";
 export const maxDuration=300;
 export const preferredRegion="iad1";
 const unavailable=()=>new AppError(404,"Không tìm thấy lượt học cho phiên này.");
+
+// Per-process, bounded, completed previews only. Keep neither PDF bytes nor session tokens.
+type PreviewEntry={catalog:Catalog;expires:number;bytes:number;plan:string;timer:ReturnType<typeof setTimeout>};
+const previews=new Map<string,PreviewEntry>();
+const budget=24*1024*1024,ttl=120_000;
+function discard(key:string){
+  const old=previews.get(key);
+  if(old){clearTimeout(old.timer);previews.delete(key)}
+}
+function remember(key:string,catalog:Catalog,plan:string){
+  const bytes=Buffer.byteLength(JSON.stringify(catalog));
+  if(bytes>budget)return;
+  discard(key);
+  let total=bytes;
+  for(const entry of previews.values())total+=entry.bytes;
+  for(const [id,entry] of previews){
+    if(total<=budget&&previews.size<4)break;
+    total-=entry.bytes;discard(id);
+  }
+  const timer=setTimeout(()=>discard(key),ttl);
+  timer.unref?.();
+  previews.set(key,{catalog,plan,bytes,expires:Date.now()+ttl,timer});
+}
 
 async function study(request:Request) {
   const hosted=!!process.env.VERCEL&&process.env.MARGIN_HOSTED_CATALOG==="1";
@@ -30,48 +54,91 @@ async function study(request:Request) {
   return withSession(request,async session=>{
     const url=new URL(request.url);
     const doc=url.searchParams.get("id") ?? "";
-    const kind=url.searchParams.get("kind")==="summary"?"summary":"quiz";
+    const kind=url.searchParams.get("kind")??"quiz";
+    if(kind!=="quiz"&&kind!=="summary")throw unavailable();
     if (!request.headers.get("X-Margin-Session")||!/^[\w-]{8,160}$/.test(doc)) throw unavailable();
     const owner=subject(session.sub);
+    const receipt=url.searchParams.get("receipt");
+    let selectedOp=url.searchParams.get("op");
+    if(selectedOp?.startsWith("receipt:"))throw unavailable();
+    if(receipt!==null){
+      if(request.method!=="GET"||!session.connectedAt||!validIntent(receipt)||selectedOp!==null||
+        url.searchParams.has("legacy")||url.searchParams.get("protocol")!==v7Protocol||
+        ["receipt","kind","id","protocol"].some(key=>url.searchParams.getAll(key).length!==1))throw unavailable();
+      selectedOp="receipt:"+receipt+":"+digest(session.connectedAt);
+    }
     const [source]=await Promise.all([checkedPdf(session.accessToken,doc),getDocumentRecord(session.accessToken,doc,session.sub)]);
     const md5=source.md5Checksum!;
+    // Both paths check Drive permissions and the library record on every request,
+    // including a cache hit. A cold request owns its own transport and abort signal.
+    async function prepare(b:{action:string;edits?:Edit[];limit?:number;preview?:string},product:"quiz"|"summary"){
+      const revision=source.version!,connectedAt=session.connectedAt;
+      const size=Number(source.size),ceiling=80*1024*1024;
+      if(!revision||!md5||!Number.isSafeInteger(size)||size<=0)throw unavailable();
+      if(size>ceiling)throw new AppError(413,"Tạo học liệu hỗ trợ PDF tối đa 80 MiB. Bạn vẫn có thể đọc PDF.");
+      if(b.edits!==undefined&&(!Array.isArray(b.edits)||b.edits.length>128||
+         b.edits.some(x=>!x||!Number.isSafeInteger(x.page)||!Number.isSafeInteger(x.line)||
+         !["section","body","exclude"].includes(x.use))))throw unavailable();
+      if(b.limit!==undefined&&(!Number.isSafeInteger(b.limit)||b.limit<1||product!=="quiz"))throw unavailable();
+      const edits=b.edits??[],preview=b.action==="preview";
+      if(!preview&&b.preview===undefined&&(edits.length||b.limit!==undefined))
+        throw new AppError(409,"Xem lại phân mục trước khi tạo.");
+      const key=digest(["layout-v7/1",v7Protocol,hosted,owner,doc,revision,md5,size,connectedAt,product,edits,
+        process.env.MARGIN_STUDY_CLINICAL_SHA256,process.env.MARGIN_STUDY_ACCEPT_SHA256,process.env.MARGIN_STUDY_ACCEPT_MD5]);
+      const cached=previews.get(key);
+      request.signal.throwIfAborted();
+      let c=cached&&cached.expires>Date.now()&&(preview||cached.plan===b.preview)?cached.catalog:undefined;
+      if(!c){
+        const media=await driveFetch(session.accessToken,"https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(doc)+"?alt=media",
+          {signal:request.signal});
+        if(media.status!==200)throw new AppError(502,"Chưa đọc đủ PDF.");
+        const bytes=await readBodyBytes(media,ceiling);
+        const observed=await checkedPdf(session.accessToken,doc);
+        const fingerprint=createHash("sha256").update(bytes).digest("hex");
+        if(bytes.byteLength!==size||createHash("md5").update(bytes).digest("hex")!==md5||
+          observed.version!==revision||observed.md5Checksum!==md5||Number(observed.size)!==size||
+          !hosted&&(process.env.MARGIN_STUDY_ACCEPT_MD5&&process.env.MARGIN_STUDY_ACCEPT_MD5!==md5||
+            process.env.MARGIN_STUDY_ACCEPT_SHA256&&process.env.MARGIN_STUDY_ACCEPT_SHA256!==fingerprint))
+          throw new AppError(412,"Nguồn PDF đã thay đổi.");
+        c=await extractCatalog(bytes,{owner,doc,md5,revision,fingerprint,connectedAt},edits,fingerprint===process.env.MARGIN_STUDY_CLINICAL_SHA256)
+          .catch(error=>{if(!hosted)throw error;throw new AppError(502,"Không đọc được cấu trúc PDF trên máy chủ.")});
+      }
+      request.signal.throwIfAborted();
+      const plan=releasePlan(c,product,b.limit),hash=digest(plan);
+      if(!preview){
+        // A historical preview identified the source. Only begin7 can verify
+        // that its immutable payload already exists. New work still needs hash.
+        if(b.preview!==undefined&&b.preview!==hash&&b.preview!==plan.source)
+          throw new AppError(409,"Xem lại phân mục trước khi tạo.");
+        return {catalog:c};
+      }
+      const catalog=c;
+      const response=Response.json({preview:hash,source:plan.source,kind:product,authoring:plan.authoring,target:plan.target,clinical:c.clinical,
+        independent:plan.independent,warnings:plan.warnings,advisory:true,counts:plan.counts,
+        regions:c.regions.map(r=>({title:r.title,level:r.level,match:r.match,page:catalog.blocks[r.start].page,line:catalog.blocks[r.start].line})),
+        missing:c.blocks.filter(x=>["missing-text","table-unresolved","uncertain","boundary-uncertain","figure"].includes(x.kind)).map(x=>({page:x.page,line:x.line,kind:x.kind}))},
+        {headers:{"Cache-Control":"private, no-store"}});
+      if(owner&&connectedAt)remember(key,c,hash);
+      return {response};
+    }
     if(hosted){
       if(!source.version||url.searchParams.get("protocol")!==v7Protocol||url.searchParams.has("legacy"))throw unavailable();
       const {callWorker}=await import("@/lib/server/hosted-sandbox.mjs");
       const revision=source.version,connectedAt=session.connectedAt;
-      const b=request.method==="GET"?{action:"read",op:url.searchParams.get("op")??undefined}:
+      const b=request.method==="GET"?{action:"read",op:selectedOp??undefined}:
         await readJsonBody<{action:string;op?:string;nonce?:string;edits?:Edit[];limit?:number;preview?:string;
           question?:string;attempt?:string;choices?:unknown;bank?:string}>(request,16384);
       if(!["read","begin","preview","answer","stop","continue","extend"].includes(b.action))throw unavailable();
+      if(request.method!=="GET"&&b.op!==undefined&&(typeof b.op!=="string"||b.op.startsWith("receipt:")))throw unavailable();
       const started=Date.now();
       let catalog;
       if("edits" in b||b.action==="begin"||b.action==="preview"){
         if(b.action!=="begin"&&b.action!=="preview")throw unavailable();
         const p=b as {nonce?:string;edits?:Edit[];limit?:number;preview?:string};
         if(b.action==="begin"&&(!p.nonce||!validIntent(p.nonce)))throw unavailable();
-        if(p.edits!==undefined&&(!Array.isArray(p.edits)||p.edits.length>128||
-          p.edits.some(x=>!x||!Number.isSafeInteger(x.page)||!Number.isSafeInteger(x.line)||!["section","body","exclude"].includes(x.use))))throw unavailable();
-        const size=Number(source.size),ceiling=80*1024*1024;
-        if(size>ceiling)throw new AppError(413,"PDF vượt dung lượng hỗ trợ.");
-        const media=await driveFetch(session.accessToken,"https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(doc)+"?alt=media",{signal:request.signal});
-        if(media.status!==200)throw new AppError(502,"Chưa đọc đủ PDF.");
-        const bytes=await readBodyBytes(media,ceiling);
-        const observed=await checkedPdf(session.accessToken,doc);
-        const fingerprint=createHash("sha256").update(bytes).digest("hex");
-        if(bytes.byteLength!==size||createHash("md5").update(bytes).digest("hex")!==md5||
-          observed.version!==revision||observed.md5Checksum!==md5||Number(observed.size)!==size)
-          throw new AppError(412,"Nguồn PDF đã thay đổi.");
-        const c=await extractCatalog(bytes,{owner,doc,md5,revision,fingerprint,connectedAt},p.edits??[],fingerprint===process.env.MARGIN_STUDY_CLINICAL_SHA256).catch(error=>{
-          console.error("PDF import",error?.name,error?.code??"",String(error?.message).slice(0,120).replace(/[^a-zA-Z. /-]/g,""));
-          throw new AppError(502,"Không đọc được cấu trúc PDF trên máy chủ.");
-        });
-        const plan=planCatalog(c,kind==="quiz",p.limit,5);
-        if(b.action==="preview")return Response.json({preview:plan.source,target:plan.target,clinical:c.clinical,
-          independent:plan.independent,warnings:plan.warnings,advisory:true,counts:plan.counts,
-          regions:c.regions.map(r=>({title:r.title,level:r.level,match:r.match,page:c.blocks[r.start].page,line:c.blocks[r.start].line})),
-          missing:c.blocks.filter(x=>["missing-text","table-unresolved","uncertain","boundary-uncertain","figure"].includes(x.kind)).map(x=>({page:x.page,line:x.line,kind:x.kind}))});
-        if(p.preview!==undefined&&p.preview!==plan.source)throw new AppError(409,"Xem lại phân mục trước khi tạo.");
-        catalog=c;
+        const result=await prepare(b,kind);
+        if(result.response)return result.response;
+        catalog=result.catalog;
       }
       const reply=await callWorker({owner,connectedAt,doc,revision,md5,kind,started,catalog,
         journal:url.searchParams.get("journal")==="1",command:b});
@@ -103,55 +170,24 @@ async function study(request:Request) {
         })!;
       }
       const current7=(id?:string)=>transaction7(db=>{
-        const selected=id??url.searchParams.get("op");
-        const op=db.prepare("SELECT * FROM study_v7_op WHERE owner=? AND doc=? AND md5=? AND revision=? AND (? IS NULL OR id=?) ORDER BY created DESC LIMIT 1")
-          .get(owner,doc,md5,revision,selected,selected) as Op|undefined;
-        if(selected&&!op)throw unavailable();
-        if(!op)return Response.json({state:"new",protocol:v7Protocol,legacy});
-        const versions=db.prepare("SELECT id,created,kind FROM study_v7_op WHERE owner=? AND doc=? AND md5=? AND revision=? ORDER BY created DESC")
-          .all(owner,doc,md5,revision);
+        const selected=id??selectedOp;
+        verify7(db,owner,connectedAt);
+        const {op,versions}=select7(db,owner,doc,md5,revision,kind,selected);
+        if(!op)return Response.json({state:"new",kind,protocol:v7Protocol,legacy,versions});
         return Response.json({...view7(db,op,url.searchParams.get("journal")==="1"),legacy,versions});
       });
       if(request.method==="GET")return current7();
       const b=await readJsonBody<{action:string;op?:string;nonce?:string;edits?:Edit[];limit?:number;preview?:string;
         question?:string;attempt?:string;choices?:unknown;bank?:string}>(request,16384);
       if(b.action==="begin"||b.action==="preview"){
-        const requested=Date.now(),size=Number(source.size),ceiling=80*1024*1024;
-        if(size>ceiling)throw new AppError(413,"PDF vượt giới hạn 80 MiB của luồng local.");
+        const requested=Date.now();
         if(b.action==="begin"&&(!b.nonce||!validIntent(b.nonce)||!ready7()))throw new AppError(409,"Kiểm tra worker Catalog v7 trước khi tạo.");
-        const media=await driveFetch(session.accessToken,"https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(doc)+"?alt=media",
-          {signal:request.signal});
-        if(media.status!==200)throw new AppError(502,"Chưa đọc đủ PDF.");
-        const bytes=await readBodyBytes(media,ceiling);
-        const observed=await checkedPdf(session.accessToken,doc);
-        const fingerprint=createHash("sha256").update(bytes).digest("hex");
-        if(bytes.byteLength!==size||createHash("md5").update(bytes).digest("hex")!==md5||
-          observed.version!==revision||observed.md5Checksum!==md5||Number(observed.size)!==size||
-          process.env.MARGIN_STUDY_ACCEPT_MD5&&process.env.MARGIN_STUDY_ACCEPT_MD5!==md5||
-          process.env.MARGIN_STUDY_ACCEPT_SHA256&&process.env.MARGIN_STUDY_ACCEPT_SHA256!==fingerprint)throw new AppError(412,"Nguồn PDF đã thay đổi.");
-        if(b.edits!==undefined&&(!Array.isArray(b.edits)||b.edits.length>128))throw unavailable();
-        const c=await extractCatalog(bytes,{owner,doc,md5,revision,fingerprint,connectedAt},b.edits??[],fingerprint===process.env.MARGIN_STUDY_CLINICAL_SHA256);
-        const plan=planCatalog(c,kind==="quiz",b.limit);
-        if(b.action==="preview")return Response.json({preview:plan.source,target:plan.target,clinical:c.clinical,
-          independent:plan.independent,warnings:plan.warnings,advisory:catalogAuthorDelivery(),counts:plan.counts,
-          regions:c.regions.map(r=>({title:r.title,level:r.level,match:r.match,page:c.blocks[r.start].page,line:c.blocks[r.start].line})),
-          missing:c.blocks.filter(x=>["missing-text","table-unresolved","uncertain","boundary-uncertain","figure"].includes(x.kind)).map(x=>({page:x.page,line:x.line,kind:x.kind}))});
-        if(b.preview!==plan.source&&(b.preview!==undefined||b.edits?.length||b.limit!==undefined))
-          throw new AppError(409,"Xem lại phân mục trước khi tạo.");
-        return current7(begin7(c,kind,b.nonce!,requested,b.limit));
+        const result=await prepare(b,kind);
+        if(result.response)return result.response;
+        return current7(begin7(result.catalog,kind,b.nonce!,requested,b.limit,b.preview));
       }
-      if(!b.op)throw unavailable();
-      const response=transaction7(db=>{
-        const op=get7(db,b.op!);
-        if(op.owner!==owner||op.doc!==doc||op.md5!==md5||op.revision!==revision)throw unavailable();
-        if(b.action==="answer"&&b.question&&b.attempt&&validIntent(b.attempt)&&b.bank)
-          return Response.json(grade7(db,op,b.question,b.attempt,b.choices,b.bank));
-        if(b.action==="stop")stop7(db,op);
-        else if(b.action==="continue")resume7(db,op);
-        else if(b.action==="extend")extend7(db,op);
-        else throw unavailable();
-      });
-      return response??current7(b.op);
+      const reply=transaction7(db=>mutateStudy7(db,{owner,connectedAt,doc,md5,revision,kind},b));
+      return reply?Response.json(reply):current7(b.op);
     }
     if(url.searchParams.has("protocol"))throw unavailable();
     const current=()=>studyTransaction(db=>{
@@ -163,59 +199,14 @@ async function study(request:Request) {
     let op=current();
     if (request.method==="POST") {
       const body=await readJsonBody<{action?:string; question?:string; attempt?:string; choices?:unknown; op?:string}>(request,4096);
-      if(mechanicalStudyRuntime()&&op&&op.source.delivery!==mechanicalStudyDelivery&&
-        ["begin","continue","summarize-saved"].includes(body.action??""))
-        throw new AppError(409,"Kết quả cũ vẫn mở được. Dùng bản lưu riêng cho lượt mới.");
-      if(body.action==="begin"&&op?.source.workflow==="catalog-v5"&&op.kind==="summary"&&kind==="quiz"){
-        const id=op.id;
-        studyTransaction(db=>addQuizToQualityStudy(db,owner,id));
-        op=current();
-      } else if (body.action==="begin" && !op) {
-        const requested=Date.now();
-        const size=Number(source.size);
-        const catalog=catalogEnabled(), ceiling=(catalog?80:24)*1024*1024;
-        const pinned=process.env.MARGIN_STUDY_ACCEPT_MD5;
-        if (pinned && md5!==pinned) throw new AppError(412,"PDF không khớp bản được chọn cho lượt nghiệm thu.");
-        if (size>ceiling) throw new AppError(413,"PDF vượt giới hạn "+ceiling/(1024*1024)+" MiB của luồng thử local.");
-        const media=await driveFetch(session.accessToken,
-          "https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(doc)+"?alt=media",
-          {signal:request.signal});
-        if (media.status!==200) throw new AppError(502,"Không đọc được PDF đầy đủ từ Drive.");
-        const bytes=await readBodyBytes(media,ceiling);
-        const observed=await checkedPdf(session.accessToken,doc);
-        if (bytes.byteLength!==size || createHash("md5").update(bytes).digest("hex")!==md5 ||
-          observed.version!==source.version || observed.md5Checksum!==md5) throw new AppError(412,"PDF đã thay đổi. Mở lại tài liệu.");
-        const expected=process.env.MARGIN_STUDY_ACCEPT_SHA256;
-        const fingerprint=catalog&&qualityEnabled()||expected?createHash("sha256").update(bytes).digest("hex"):undefined;
-        if (expected && fingerprint!==expected)
-          throw new AppError(412,"PDF không khớp dấu vân tay của bản nghiệm thu.");
-        const imported=Date.now();
-        let index;
-        try { index=await indexPdf(bytes,doc,md5,catalog); }
-        catch(error) {
-          const category=error instanceof Error ? error.name : "unknown";
-          console.warn("study_pdf_index_failed",{category,localPdfWorker: error instanceof Error && /worker/i.test(error.message)});
-          throw new AppError(422,"Margin chưa lập được chỉ mục cho PDF này.","STUDY_INDEX_FAILED");
-        }
-        if (catalog && qualityEnabled()) {
-          index.workflow="catalog-v5";
-          index.fingerprint=fingerprint;
-          if (process.env.MARGIN_STUDY_CLINICAL_SHA256===fingerprint) index.clinicalCandidate=true;
-        }
-        beginStudy(owner,doc,md5,kind,index,requested,imported);
-        op=current();
-      } else if (body.action==="continue" && op && body.op===op.id) {
-        const id=op.id;
-        studyTransaction(db=>continueStudy(db,owner,id));
-        op=current();
-      } else if (body.action==="stop"&&op&&body.op===op.id) {
+      // Older banks remain readable, but these writers cannot bind the new author contract.
+      if(["begin","continue","summarize-saved"].includes(body.action??""))
+        throw new AppError(409,"Chỉ tạo học liệu mới bằng Catalog v7. Dữ liệu đã lưu vẫn mở được.");
+      if (body.action==="stop"&&op&&body.op===op.id) {
         const id=op.id;
         studyTransaction(db=>stopStudy(db,owner,id));
         op=current();
-      } else if(body.action==="summarize-saved"&&op&&body.op===op.id){
-        const id=op.id;
-        studyTransaction(db=>summarizeSaved(db,owner,id));
-        op=current();
+
       } else if (body.action==="answer") {
         const selected=op?.bank?.find(x=>x.id===body.question);
         const attempt=body.attempt;
@@ -238,7 +229,7 @@ async function study(request:Request) {
           reviews:selected.options.map(o=>({id:o.id,rationale:o.rationale,sources:o.sources})),
           sources:op.source.sections.flatMap(s=>s.anchors.filter(a=>refs.has(a.id))),
         });
-      } else if (body.action!=="begin") throw new AppError(400,"Yêu cầu học liệu không hợp lệ.");
+      } else throw new AppError(400,"Yêu cầu học liệu không hợp lệ.");
     }
     if (!op) return Response.json({state:"new"});
     const id=op.id;
@@ -323,7 +314,7 @@ async function study(request:Request) {
         selected.id+"-"+selected.finished,visibleBank?.length??null,null,"reader");
       const cites=new Map(selected.source.sections.flatMap(s=>s.anchors.map(a=>[a.id,a.page] as const)));
       return Response.json({id:selected.id,state:outcome,layers,started:selected.created,finished:selected.finished,quality,mechanical,sourceRevision:selected.md5,
-        canAddQuiz:!!quality&&kind==="quiz"&&selected.kind==="summary"&&!stopped,
+        canAddQuiz:false,
         studyProducts:quality?{quiz:selected.kind==="summary"?"not-requested":hasBank?"available":selected.finished?"held":"pending",
           summary:hasSummary?(incompleteSummary?"partial":"available"):summaryProgress&&["done","failed","unknown"].includes(summaryProgress.state)||
             selected.finished&&!summaryProgress?"held":"pending"}:undefined,
@@ -331,8 +322,7 @@ async function study(request:Request) {
         questions:visibleBank?.map(q=>({id:q.id,stem:q.stem,format:q.format,count:q.count,role:q.role,
           options:orderedOptions(q,"reader").map(({id,text})=>({id,text}))})),
         held:(selected.held?.length??0)+reviewHolds.length,reviewHeld:reviewHolds.length,history,canStop:!!selected.source.workflow&&running&&!stopped,
-        canSummarizeSaved:canSummarizeSaved(db,selected,records),
-        canContinue:recoveryAvailable(db,selected.id,records)});
+        canSummarizeSaved:false,canContinue:false});
     });
   });
 }

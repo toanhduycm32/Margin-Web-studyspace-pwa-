@@ -12,7 +12,7 @@ import type { mechanicalStudyDelivery, nemotronStudyProfile } from "./nemotron-s
 
 export type Evidence = {
   id: string; page: number; from: number; to: number; text: string; headings: string[];
-  table?: { heads: string[]; cells: string[] }; uncertain?: true;
+  table?: { heads: string[]; cells: string[]; caption?:TableRef; header?:TableRef; note?:TableRef }; uncertain?: true;
 };
 export type Section = { key: string; title: string; group: string; anchors: Evidence[];
   identity?:string; startPage?:number; endPage?:number; missing?:number[] };
@@ -68,6 +68,58 @@ export function sourceContext<T extends { id:string; page:number; from:number; t
       headings: [title, ...headings], ...(row ? {table: row} : tableCandidate ? {uncertain: true as const} : {}) });
   }
   return { anchors, headings };
+}
+
+// V7 keeps the physical rows. Carry the most recent confirmed schema only
+// across contiguous table rows in the same section, never across prose.
+type TableRef=Pick<Evidence,"id"|"page"|"from"|"to"|"text">;
+export function catalogTables(spans:(Evidence&{owner:string;kind:string})[],margins:ReadonlySet<string>=new Set()){
+  const ref=({id,page,from,to,text}:Evidence):TableRef=>({id,page,from,to,text});
+  const headers=new Set<string>();
+  let current:{owner:string;page:number;caption:TableRef;header?:TableRef;heads?:string[];rows:NonNullable<Evidence["table"]>[]} | undefined;
+  for(const span of spans){
+    const text=span.text.normalize("NFC").trim();
+    if(current&&(span.owner!==current.owner||span.page>current.page+1))current=undefined;
+    // A manual exclusion is a boundary, including a manually excluded number.
+    if(span.kind==="blank"||span.kind==="excluded"&&margins.has(span.id))continue;
+    if(span.kind!=="body"){current=undefined;continue}
+    if(/^(?:bảng|table)\s*(?:\d|[.:])/iu.test(text)){
+      current={owner:span.owner,page:span.page,caption:ref(span),rows:[]};
+      continue;
+    }
+    if(!current)continue;
+    if(/^(?:chú thích|ghi chú|notes?)\s*[:.]/iu.test(text)){
+      for(const row of current.rows)row.note=ref(span);
+      current=undefined;
+      continue;
+    }
+    const cells=span.text.split("│").map(s=>s.trim());
+    if(cells.length<2||!cells.every(Boolean)){current=undefined;continue}
+    if(!current.heads){
+      if(!cells.every(s=>/\p{L}/u.test(s))||cells.slice(1).some(s=>/^(?:có|không|\d)/iu.test(s))){
+        current=undefined;continue;
+      }
+      current.heads=cells;
+      current.header=ref(span);
+      current.page=span.page;
+      span.kind="table-header";
+    }else if(cells.length!==current.heads.length){
+      current=undefined;
+    }else if(cells.every((s,i)=>s===current!.heads![i])){
+      current.header=ref(span);
+      current.page=span.page;
+      span.kind="table-header";
+    }else{
+      span.table={heads:current.heads,cells,caption:current.caption,header:current.header};
+      headers.add(current.header!.id);
+      current.rows.push(span.table);
+      current.page=span.page;
+    }
+  }
+  for(const span of spans)if(span.kind==="table-header"&&!headers.has(span.id)){
+    span.kind="table-unresolved";
+    span.uncertain=true;
+  }
 }
 
 type Page = Awaited<ReturnType<PDFDocumentProxy["getPage"]>>;

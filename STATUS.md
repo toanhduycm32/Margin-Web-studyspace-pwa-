@@ -1,7 +1,9 @@
-# Margin · 18 tháng 12 năm 2026
+# Margin · Nghiệm thu Reader và Study ngày 31/12/2026
 
-**Đã dừng theo yêu cầu.** Một tác vụ Quiz học thuật đã đọc đầu vào 222 trang. Đã giao riêng 133 bản nháp ở mốc 36/49 phần trên Drive. Khi các yêu cầu đã nhận trả về, kho cục bộ có 37 phần dở, 138 bản nháp, 0 câu đủ điều kiện xuất bản và 12 phần còn lại. Tiến trình đã thoát. Không thay bộ cũ.
+Bản cập nhật tách lượt Quiz và Summary. Quiz mới dùng hợp đồng tác giả `og1`. Mỗi Agent tự kiểm trong lần sinh, lưu câu đọc được và giữ rõ tình trạng của câu thiếu khóa hoặc nguồn. Các lượt cũ mở lại theo định danh đã lưu.
 
-**Bản cập nhật.** Đã sửa ngữ cảnh hàng đợi, theo dõi lượt gửi, khôi phục kiểm chứng, ràng buộc phản hồi và cơ chế tạm dừng. Kiểm tra ngoại tuyến trước lệnh dừng có 595 ca đạt và 9 ca bỏ qua. TypeScript và bản dựng production đạt. Giữ các cờ thử nghiệm tắt mặc định.
+Reader mở PDF độc lập với lỗi tải học liệu. Bản mới đối chiếu vị trí đã lưu, giữ lựa chọn sau khi mở lại và hỏi trạng thái Drive trong cùng phiên tải khi mất phản hồi. Worker kiểm phiên và bản mã thực thi trước khi nhận lệnh ghi. Lượt đọc nguội dùng kết nối chỉ đọc. Study cho kết nối lại đúng lượt đang mở và giữ một sự kiện dừng khi cùng yêu cầu được gửi lại.
 
-**Bàn giao.** Xem [báo cáo vận hành](AI_QUALITY_DECISIONS.md#owner-requested-stop-and-recovery-report) và [hướng dẫn tiếp tục](TESTING.md). Giữ nguyên trạng thái riêng và dấu dừng. Chưa có yêu cầu chạy tiếp, chưa đủ bằng chứng để dùng bộ nháp làm học liệu.
+Mốc xác minh local là 718 ca đạt và 13 ca bỏ qua. TypeScript, bản dựng production và khởi động trên loopback đạt. Phép lập kế hoạch trên PDF 222 trang xác nhận năm vai với 90/45/30/75/60 vị trí. Lượt NVIDIA thật và các phép thử có đăng nhập cần bằng chứng riêng theo [Testing](TESTING.md#reader-and-study-recovery).
+
+Đọc [Context](PROJECT_HANDOFF.md), [Atlas](ATLAS.md) và [Quality Checks](QUALITY_CHECKS.md) để đối chiếu phiên, lịch sử và điều kiện dùng. Kết quả từng lượt thực tế liên kết theo operation và Journal trong hồ sơ riêng của Margin.

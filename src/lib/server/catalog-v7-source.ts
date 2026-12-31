@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {extractTextPages,type TextPage} from "../client/extract";
-import {sourceContext,resolveTables,type Evidence} from "./autonomous-study-source";
+import {catalogTables,sourceContext,resolveTables,type Evidence} from "./autonomous-study-source";
 
 export const digest=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export type Identity={owner:string;doc:string;md5:string;revision:string;fingerprint:string;connectedAt?:string};
@@ -105,6 +105,9 @@ function sectionsFor(blocks:Block[],toc:Map<string,string>,duplicates:Set<string
 export function buildCatalog(input:TextPage[],identity:Identity,edits:Edit[]=[],clinical=false):Catalog {
   if(!input.length||input.some((p,i)=>p.page!==i+1))throw Error("page-order");
   const blocks:Block[]=[],regions:Region[]=[],toc=new Map<string,string>(),tocLessons=new Set<string>(),duplicates=new Set<string>(),headers=new Map<string,number>();
+  // Transient provenance only. Never add fields to a persisted layout.
+  const margins=new Set<string>();
+  const edgeKey=(text:string,top:boolean)=>(top?"top:":"bottom:")+text;
   const pages=input.map(x=>x.text);
   let inContents=false,lastChapter="";
   for(const {text,page,marginOnly} of input){
@@ -124,7 +127,10 @@ export function buildCatalog(input:TextPage[],identity:Identity,edits:Edit[]=[],
           toc.set(key,titleKey(s));
         }
       }
-      if(line===0||line===rows.length-1)headers.set(s,(headers.get(s)??0)+1);
+      if(line===0||line===rows.length-1){
+        const key=edgeKey(s,line===0);
+        headers.set(key,(headers.get(key)??0)+1);
+      }
       blocks.push({page,line:display[line],physicalLine:line,text:raw,from,to,kind,headings:[],id:"",owner:""});
       from=to+1;
     }
@@ -146,6 +152,8 @@ export function buildCatalog(input:TextPage[],identity:Identity,edits:Edit[]=[],
     const s=b.text.normalize("NFC").trim(),k=b.page+":"+b.line,edit=overrides.get(k);
     if(edit){if(b.kind!=="body")throw Error("boundary-target");overrides.delete(k)}
     const ch=lesson.exec(s),m=numbered.exec(s);
+    const edge=b.physicalLine===0||blocks[i+1]?.page!==b.page;
+    let margin=false;
     if(b.kind==="body"){
       if(edit==="exclude"||!edit&&first>i)b.kind="excluded";
       else if(!edit&&ch&&s.length<=160&&(!stack.length||ch[1]!==stack[0].number)){
@@ -180,7 +188,11 @@ export function buildCatalog(input:TextPage[],identity:Identity,edits:Edit[]=[],
           }
         }else if(!edit&&index.unresolved.has(i))b.kind="boundary-uncertain";
         else if(!edit&&(objective.test(s)||zone))b.kind=objective.test(s)?"objectives":zone;
-        else if(!edit&&(/^\d+$/.test(s)||((headers.get(s)??0)>=3&&(b.physicalLine===0||blocks[i+1]?.page!==b.page))))b.kind="excluded";
+        else if(!edit&&(/^\d+$/u.test(s)||edge&&!s.includes("│")&&(headers.get(edgeKey(s,b.physicalLine===0))??0)>=3)){
+          b.kind="excluded";
+          // Only an automatic running margin can be transparent to a table.
+          margin=edge&&!ch&&!m&&!/^(?:bảng|table|hình|figure|chú thích|ghi chú|notes?)\s*(?:\d|[.:])/iu.test(s);
+        }
         else if(!edit&&/^(hình|figure)\s*\d/iu.test(s))b.kind="figure";
         else if(!edit&&s.includes("�"))b.kind="uncertain";
       }
@@ -188,14 +200,19 @@ export function buildCatalog(input:TextPage[],identity:Identity,edits:Edit[]=[],
     b.owner=stack.at(-1)?.id??"";
     b.headings=stack.map(r=>r.title);
     b.id=tag(identity,b);
+    if(margin)margins.add(b.id);
   }
   if(overrides.size)throw Error("boundary-target");
   for(const lessonNode of regions.filter(r=>r.level===0)){
     const slice=blocks.slice(lessonNode.start,lessonNode.end);
+    catalogTables(slice,margins);
     const table=sourceContext(slice,lessonNode.title,[]).anchors;
     slice.forEach((b,i)=>{
-      if(table[i].table)b.table=table[i].table;
-      if(table[i].uncertain&&b.kind==="body"){b.kind="table-unresolved";b.uncertain=true}
+      if(b.table||b.kind==="table-header")return;
+      if(b.kind==="body"&&(table[i].uncertain||table[i].table)){
+        b.kind="table-unresolved";
+        b.uncertain=true;
+      }
     });
   }
   const catalog:Catalog={identity,version:"layout-v7/1",pages,blocks,regions,edits,clinical};
@@ -229,6 +246,20 @@ export function validateCatalog(c:Catalog){
     }
   }
   if(i!==blocks.length)throw Error("source-coverage");
+  const byId=new Map(blocks.map(b=>[b.id,b]));
+  for(const b of blocks){
+    const t=b.table;
+    if(!t?.header)continue; // Older catalogs retain their exact physical layout.
+    for(const link of [t.caption,t.header,t.note]){
+      if(!link)continue;
+      const source=byId.get(link.id);
+      if(!source||source.owner!==b.owner||source.page!==link.page||source.from!==link.from||
+        source.to!==link.to||source.text!==link.text)throw Error("table-source");
+    }
+    if(!t.caption||digest(t.header.text.split("│").map(s=>s.trim()))!==digest(t.heads)||
+      digest(b.text.split("│").map(s=>s.trim()))!==digest(t.cells)||t.cells.length!==t.heads.length)
+      throw Error("table-columns");
+  }
 }
 
 export async function extractCatalog(bytes:Uint8Array,identity:Identity,edits:Edit[],clinical:boolean){

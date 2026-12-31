@@ -4,9 +4,10 @@ import {digest,validateCatalog,type Catalog} from "./catalog-v7-source";
 import type {nemotronRequestModel} from "./nemotron-study-profile";
 
 export type Lane=Role|"D03"|"D04"|"Summary";
-export type Task={id:string;lane:Lane;scope:string;ids:string[];deps:string[];size:number;revision:number;
+type Release={authoring:"og1";kind:"quiz"|"summary"};
+export type Task=Partial<Release>&{id:string;lane:Lane;scope:string;ids:string[];deps:string[];size:number;revision:number;
   evidenceContract?:2|3|4|5;compactBook?:true;range?:{parent:string;start:number;end:number}};
-export type Plan={version:"source-first-v1";source:string;target:number;clinical:boolean;independent:number;
+export type Plan=Partial<Release>&{version:"source-first-v1";source:string;target:number;clinical:boolean;independent:number;
   counts:Record<Role,number>;tasks:Task[];warnings:string[];responseModel?:typeof nemotronRequestModel};
 export function body(c:Catalog,scope:string){
   const r=c.regions.find(n=>n.id===scope);
@@ -46,7 +47,13 @@ function mass(c:Catalog,scope:string){
   flush();
   return seen;
 }
-export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContract?:Task["evidenceContract"],compactBook=true):Plan{
+// Legacy reconstruction must preserve the absence and order of every field.
+export function releasePlan(c:Catalog,kind:Release["kind"],limit?:number){
+  if(kind!=="quiz"&&kind!=="summary")throw Error("unknown-product");
+  return planCatalog(c,kind==="quiz",limit,5,true,"og1");
+}
+export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContract?:Task["evidenceContract"],compactBook=true,authoring?:Release["authoring"]):Plan{
+  const release:Release|undefined=authoring?{authoring,kind:quiz?"quiz":"summary"}:undefined;
   validateCatalog(c);
   const lessons=c.regions.filter(n=>!n.level);
   const sections=lessons.flatMap(r=>{
@@ -65,7 +72,7 @@ export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContrac
   const counts=Object.fromEntries(qualityRoles.map((role,i)=>[role,mix[i]])) as Record<Role,number>;
   const tasks:Task[]=[],warnings:string[]=[];
   const add=(id:string,lane:Lane,scope:string,deps:string[]=[],ids:string[]=[])=>{
-    tasks.push({id,lane,scope,deps,ids,revision:0,size:scope?body(c,scope).reduce((n,b)=>n+b.text.length,0):0,
+    tasks.push({...release,id,lane,scope,deps,ids,revision:0,size:scope?body(c,scope).reduce((n,b)=>n+b.text.length,0):0,
       ...(evidenceContract===5 || quiz&&evidenceContract===4&&(lane==="D03"||lane==="D04"||ids.length)?{evidenceContract}:
         quiz&&evidenceContract&&(lane==="D04"||ids.length)?{evidenceContract:lane==="D04"?2:evidenceContract}:{}),
       ...(evidenceContract===5&&compactBook&&id==="Summary-book"?{compactBook:true as const}:{})});
@@ -73,11 +80,11 @@ export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContrac
   const groups=lessons.map((g,i)=>{
     const id="D03-"+(i+1);
     add(id,"D03",g.id);
-    add("Summary-"+(i+1),"Summary",g.id,[id]);
+    if(!release||!quiz)add("Summary-"+(i+1),"Summary",g.id,[id]);
     return id;
   });
   add("D04","D04","",groups);
-  add("Summary-book","Summary","",["D04"]);
+  if(!release||!quiz)add("Summary-book","Summary","",["D04"]);
   for(const role of qualityRoles){
     if(!counts[role])continue;
     const ids=questionIds(role,counts[role]);
@@ -111,5 +118,5 @@ export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContrac
   }
   const assigned=tasks.flatMap(t=>t.ids);
   if(assigned.length!==target||new Set(assigned).size!==target)throw Error("slot-inventory");
-  return {version:"source-first-v1",source:digest(c),target,independent,clinical:c.clinical,counts,tasks,warnings};
+  return {...release,version:"source-first-v1",source:digest(c),target,independent,clinical:c.clinical,counts,tasks,warnings};
 }

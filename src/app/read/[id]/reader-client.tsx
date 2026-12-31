@@ -22,7 +22,7 @@ import { sectionWordTarget, STUDY_RULE_VERSION } from "@/lib/shared/study-rules"
 import { ADAPTIVE_QUIZ_PROFILE, ASSESSMENT_WORK_VERSION, BOUNDED_QUIZ_PROFILE, isNemotronLearningPlan, NEMOTRON_QUIZ_COVERAGE_PLAN, NEMOTRON_QUIZ_REPAIR_PLAN, QUIZ_COVERAGE_CONTINUATION_STEPS, QUIZ_PLAN_REVISION, QUIZ_REPAIR_CONTINUATION_STEPS, SUMMARY_WORK_VERSION } from "@/lib/shared/limits";
 import { displayQuestionExplanation, questionGroups } from "@/lib/shared/learning-navigation";
 import { repairVietnameseWordMixups } from "@/lib/shared/medical-typography";
-import { readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
+import { cursorReceipt, readStudySession, studySessionKey, writeStudySession } from "@/lib/client/study-session";
 import { otherQuizGaps, quizPracticeNavigation } from "@/lib/client/quiz-practice-navigation";
 import { completedPrefix, runDependentWorkPool } from "@/lib/client/work-pool";
 import { extractStudyPages as extractTextPages, sourceWarnings, academicWitnesses, prepareStudySource, summaryBoundaryContext } from "@/lib/client/learning-source";
@@ -91,6 +91,10 @@ export default function ReaderClient({ id }: { id: string }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const [learning,setLearning]=useState<"loading"|"ready"|"incomplete"|"failed">("loading");
+  const [configured,setConfigured]=useState(false);
+  const [configError,setConfigError]=useState(false);
+  const [positionMessage,setPositionMessage]=useState("");
   const recoverableRef = useRef<RecoverableGeneration[]>([]);
   const [active, setActive] = useState<ReaderArtifact | null>(null);
   const [historyOnly,setHistoryOnly]=useState(false);
@@ -198,29 +202,24 @@ export default function ReaderClient({ id }: { id: string }) {
         readOnce.current=false;
         connectionRef.current=JSON.stringify([account.email,account.connectedAt]);
         setAnchor(null); returning.current=false;
-        const config=await api<{journal?:boolean;privateStudy?:boolean;autonomousStudy?:boolean;catalogProtocol?:string;catalogReady?:boolean}>("/api/config").catch(()=>null);
-        if(cancelled)return;
-        setPrivateStudy(config?.privateStudy===true);
-        setAutonomousStudy(config?.autonomousStudy===true||!!config?.catalogProtocol);
-        setCatalogProtocol(config?.catalogProtocol??"");
-        setCatalogReady(config?.catalogReady===true);
-        if(config?.journal){
-          const ok=await enableJournal(JSON.stringify([account.email,account.connectedAt]),id).then(()=>true,()=>false);
-          if(cancelled)return;
-          setJournalReady(ok);
-        } else setJournalReady(false);
-        if (cancelled) return;
-        const [document, saved] = await Promise.all([
-          api<{record:DocumentRecord; file:DriveFile; changed:boolean; quizEnrollment?:ClinicalEnrollment}>(`/api/library/${encodeURIComponent(id)}`),
-          api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`),
-        ]);
+        // Opening a PDF depends only on authenticated metadata and source access.
+        setLearning("loading");setConfigured(false);setConfigError(false);setPositionMessage("");setArtifacts([]);recoverableRef.current=[];
+        const document=await api<{record:DocumentRecord; file:DriveFile; changed:boolean; quizEnrollment?:ClinicalEnrollment}>(`/api/library/${encodeURIComponent(id)}`);
         if (cancelled) return;
         await checkConnection(connectionRef.current);
         if(cancelled)return;
         clinicalEnrollmentRef.current=document.quizEnrollment;
-        setRecord(document.record); setFile(document.file); setArtifacts(saved.artifacts);
-        recoverableRef.current = saved.recoverable || [];
-        if (saved.incomplete) setNotice("Chưa đọc đủ lượt đang dở. Tải lại trước khi tạo lượt mới.");
+        setRecord(document.record); setFile(document.file);
+        void api<{journal?:boolean;privateStudy?:boolean;autonomousStudy?:boolean;catalogProtocol?:string;catalogReady?:boolean}>("/api/config").then(async config=>{
+          if(cancelled||withdrawn.current)return;
+          setPrivateStudy(config.privateStudy===true);
+          setAutonomousStudy(config.autonomousStudy===true||!!config.catalogProtocol);
+          setCatalogProtocol(config.catalogProtocol??"");
+          setCatalogReady(config.catalogReady===true);
+          setConfigured(true);
+          const ok=config.journal&&await enableJournal(connectionRef.current,id).then(()=>true,()=>false);
+          if(!cancelled&&!withdrawn.current)setJournalReady(!!ok);
+        }).catch(()=>{if(!cancelled)setConfigError(true)});
         const prior = document.record.progress;
         const same = (prior.sourceMd5 || document.record.importedMd5) === document.file.md5Checksum &&
           (!prior.revision || prior.revision === document.file.version);
@@ -239,11 +238,7 @@ export default function ReaderClient({ id }: { id: string }) {
         setCurrentPage(positionRef.current.page);
         if (document.changed) setNotice("PDF đã thay đổi trong Drive. Học liệu cũ thuộc phiên bản trước của tài liệu.");
         if (!cancelled) accountRef.current = account.email;
-        if (!cancelled && document.file.md5Checksum) setResumable(new Set((["summary", "quiz"] as const).filter((kind) =>
-          rememberedGeneration(generationKey(account.email, workRevision(kind),
-            id, document.file.md5Checksum!, kind), ...generationStorage()) ||
-          recoverableRef.current.some((item) => item.kind === kind && item.sourceMd5 === document.file.md5Checksum) || saved.artifacts.some((item) =>
-            item.kind === kind && item.sourceMd5 === document.file.md5Checksum && item.resumeOperationId))));
+        void refreshArtifacts(document.file.md5Checksum).catch(()=>{});
       } catch (caught) { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not open this PDF."); }
     }
     void load();
@@ -268,7 +263,7 @@ export default function ReaderClient({ id }: { id: string }) {
   }, [sheetOpen]);
 
   useEffect(() => {
-    if (!file) return;
+    if (!file||file.id!==id) return;
     const source = file;
     let cancelled = false;
     let task: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null = null;
@@ -357,74 +352,116 @@ export default function ReaderClient({ id }: { id: string }) {
   }, [pdf]);
 
   useEffect(() => {
-    if (!pdf || !record) return;
+    if (!pdf || !record || file?.id!==id) return;
     let raf = 0;
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     let version = record.progress.version ?? 0;
-    let writing = false, pending = false, stale = false, disposed=false;
+    const connection=connectionRef.current;
+    let writing=false,dirty=false,disposed=false;
+    let queued:typeof positionRef.current|undefined;
     const path = "/api/library/" + encodeURIComponent(id);
-    const save = async () => {
+    const save = async (position=positionRef.current):Promise<void> => {
       if (new URLSearchParams(window.location.search).has("sourcePage")) return;
-      if (withdrawn.current || stale || !file?.version || returning.current) return;
-      if (writing) { pending = true; return; }
+      if (withdrawn.current || !dirty || !file?.version || returning.current) return;
+      if(!connection||connectionRef.current!==connection)return;
+      if (writing) { queued={...position}; return; }
+      let acknowledged=false;
       const op = crypto.randomUUID();
-      const snapshot = { ...positionRef.current, op, version, sourceMd5: file.md5Checksum, revision: file.version };
-      writing = true;
+      const snapshot = { ...position, op, version, sourceMd5: file.md5Checksum, revision: file.version };
+      writing = true; dirty=false;
       try {
         const { progress } = await api<{ progress: DocumentRecord["progress"] }>(path, {
           method: "PATCH", body: JSON.stringify(snapshot), keepalive: true,
         }).catch(async error => {
-          if(invalidAccess(error))throw error;
-          return { progress:(await api<{record:DocumentRecord}>(path)).record.progress };
+          if(disposed||withdrawn.current||invalidAccess(error)&&(error as ApiError).status!==409)throw error;
+          const result=await api<{record:DocumentRecord;file:DriveFile}>(path);
+          if(result.file.id!==id||result.file.version!==snapshot.revision||result.file.md5Checksum!==snapshot.sourceMd5)
+            throw new ApiError(412,"PDF đã đổi.");
+          await checkConnection(connectionRef.current);
+          return {progress:result.record.progress};
         });
-        if (progress.op !== op || progress.version !== version + 1 || progress.revision!==snapshot.revision || progress.sourceMd5!==snapshot.sourceMd5) throw Error();
-        version = progress.version;
+        const receipt=cursorReceipt(snapshot,progress);
+        version=receipt.version;
+        acknowledged=receipt.own;
+        if(!receipt.own)dirty=false;
+        if(!disposed)setPositionMessage(receipt.own?"":"Vị trí đã đổi ở thẻ khác. Cuộn tiếp để lưu vị trí mới từ thẻ này.");
       } catch (error) {
-        stale = true;
         if(!disposed && invalidAccess(error) && (error as ApiError).status!==409)withdraw("Không còn xác nhận được phiên bản PDF. Hãy mở lại tài liệu.");
-        if(!disposed)setNotice("Chưa lưu được vị trí. Hãy tải lại để kiểm tra phiên bản PDF và vị trí gần nhất.");
+        else if(!disposed)setPositionMessage("Chưa lưu được vị trí. Cuộn tiếp để thử lưu vị trí mới.");
       } finally {
         writing = false;
-        if (pending) { pending = false; void save(); }
+        const next=queued;
+        queued=undefined;
+        // A queued movement may outlive this view. Only advance from our
+        // exact ACK, using the original document and a rechecked connection.
+        if(next&&acknowledged){
+          if(disposed){
+            try{await checkConnection(connection);await save(next)}catch{/* Session changed. */}
+          }else void save();
+        }
       }
     };
-    saveTarget.current=()=>{if(saveTimer)clearTimeout(saveTimer); void save();};
-    const update = () => {
-      const sequence=navigation.current;
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        if (sequence!==navigation.current || returning.current || layoutPositionRef.current) return;
-        const area = contentRef.current?.getBoundingClientRect();
-        const element = document.elementFromPoint(area ? area.left + area.width / 2 : window.innerWidth / 2, Math.min(window.innerHeight * 0.42, window.innerHeight - 50))
-          ?.closest<HTMLElement>("[data-reader-page]");
-        if (!element) return;
-        const page = Number(element.dataset.readerPage);
-        const rect = element.getBoundingClientRect();
-        if (!Number.isInteger(page)) return;
-        const offset = Math.max(0, Math.min(1, (window.innerHeight * 0.42 - rect.top) / Math.max(1, rect.height)));
-        positionRef.current = { page, offset };
-        setCurrentPage(page);
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(save, 1200);
-      });
+    saveTarget.current=()=>{dirty=true;if(saveTimer)clearTimeout(saveTimer); void save();};
+    let sequence=0;
+    const measure = () => {
+      raf=0;
+      if (sequence!==navigation.current || returning.current || layoutPositionRef.current) return;
+      const area = contentRef.current?.getBoundingClientRect();
+      const element = document.elementFromPoint(area ? area.left + area.width / 2 : window.innerWidth / 2, Math.min(window.innerHeight * 0.42, window.innerHeight - 50))
+        ?.closest<HTMLElement>("[data-reader-page]");
+      if (!element) return;
+      const page = Number(element.dataset.readerPage);
+      const rect = element.getBoundingClientRect();
+      if (!Number.isInteger(page)) return;
+      const offset = Math.max(0, Math.min(1, (window.innerHeight * 0.42 - rect.top) / Math.max(1, rect.height)));
+      if(positionRef.current.page===page&&positionRef.current.offset===offset)return;
+      dirty=true;
+      positionRef.current = { page, offset };
+      setCurrentPage(page);
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 1200);
     };
-    const onVisibility = () => { if (document.visibilityState === "hidden") save(); };
-    window.addEventListener("pagehide",save);
+    const update=()=>{
+      sequence=navigation.current;
+      cancelAnimationFrame(raf);
+      raf=requestAnimationFrame(measure);
+    };
+    const flush=()=>{
+      if(raf){cancelAnimationFrame(raf);measure()}
+      if(saveTimer)clearTimeout(saveTimer);
+      void save();
+    };
+    const onVisibility = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide",flush);
     window.addEventListener("scroll", update, { passive: true });
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed=true; saveTarget.current=null;
-      window.removeEventListener("pagehide",save);
+      window.removeEventListener("pagehide",flush);
       window.removeEventListener("scroll", update); document.removeEventListener("visibilitychange", onVisibility);
       cancelAnimationFrame(raf); if (saveTimer) clearTimeout(saveTimer); save();
     };
   }, [pdf, record?.sourceId, id,file?.version,file?.md5Checksum]);
 
-  async function refreshArtifacts() {
-    const result = await api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`);
-    if(withdrawn.current)return;
-    setArtifacts(result.artifacts);
-    recoverableRef.current = result.recoverable || [];
+  async function refreshArtifacts(md5=file?.md5Checksum) {
+    const epoch=readerEpoch.current;
+    const current=()=>!withdrawn.current&&readerEpoch.current===epoch;
+    try{
+      const saved=await api<ReaderLearningResources>(`/api/library/${encodeURIComponent(id)}/artifacts`);
+      if(!current())return;
+      await checkConnection(connectionRef.current);
+      if(!current())return;
+      setArtifacts(saved.artifacts);
+      recoverableRef.current=saved.recoverable??[];
+      setLearning(saved.incomplete?"incomplete":"ready");
+      if(current()&&md5)setResumable(new Set((["summary","quiz"] as const).filter(kind=>
+        rememberedGeneration(generationKey(accountRef.current,workRevision(kind),id,md5,kind),...generationStorage())||
+        recoverableRef.current.some(item=>item.kind===kind&&item.sourceMd5===md5)||
+        saved.artifacts.some(item=>item.kind===kind&&item.sourceMd5===md5&&item.resumeOperationId))));
+    }catch(error){
+      if(current())setLearning("failed");
+      throw error;
+    }
   }
 
   function recoverableOperation(kind: "quiz" | "summary", sourceMd5: string) {
@@ -1031,7 +1068,7 @@ export default function ReaderClient({ id }: { id: string }) {
     } finally { if (current()) { submittingRef.current=false;setIsSubmitting(false); } }
   }
 
-  if (!record || !file) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
+  if (!record || !file || file.id!==id) return <main className="reader-loading"><button className="text-link" onClick={() => router.push("/")}>← Thư viện</button><h1>{error ? vietnameseMessage(error) : "Đang mở PDF…"}</h1></main>;
   const activeResumeOperation = !historyOnly && artifactResumeOperation(active, artifacts, file.md5Checksum);
   const questions = active?.kind==="quiz" ? active.payload.questions : [];
   const pageIndex = review ? reviewPage : quizPage;
@@ -1108,6 +1145,7 @@ export default function ReaderClient({ id }: { id: string }) {
       };
       requestAnimationFrame(restore);
     }}>↩ Trở về trang {anchor.page}</button>}
+    {positionMessage&&<div className="reader-alert notice" role="status">{positionMessage}<button aria-label="Đóng thông báo vị trí" onClick={()=>setPositionMessage("")}>×</button></div>}
     {sourceFocus&&<div className="reader-alert notice">{sourceFocus}<button onClick={()=>setSourceFocus("")}>×</button></div>}
     {notice && <div className="reader-alert notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Đóng thông báo">×</button></div>}
     {error && !sheetOpen && <div className="reader-alert error" role="alert">{vietnameseMessage(error)}<button onClick={() => setError("")} aria-label="Đóng thông báo lỗi">×</button></div>}
@@ -1118,6 +1156,9 @@ export default function ReaderClient({ id }: { id: string }) {
         onPointerDown={resizePanel} onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) setPanelWidth(Math.max(34, Math.min(65, (1 - e.clientX / window.innerWidth) * 100))); }}
         onPointerUp={(e) => e.currentTarget.releasePointerCapture(e.pointerId)} onKeyDown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); setPanelWidth((v) => Math.max(34, Math.min(65, v + (e.key === "ArrowLeft" ? 2 : -2)))); } }} />
       <div className="sheet-header"><div><span className="eyebrow">TÀI LIỆU NÀY</span><h2>{active ? active.kind === "summary" ? "Tóm tắt" : "Trắc nghiệm" : "Học cùng tài liệu"}</h2></div><div className="panel-controls"><button className="panel-expand" aria-label={expanded ? "Thu gọn học liệu" : "Mở rộng học liệu"} onClick={() => setExpanded(!expanded)}>{expanded ? "↙" : "↗"}</button><button className="sheet-close" aria-label="Trở lại PDF" onClick={() => setSheetOpen(false)}>×</button></div></div>
+      {configError&&<p role="alert">Chưa đọc được cấu hình học tập. Bạn vẫn có thể đọc PDF. <button onClick={()=>window.location.reload()}>Tải lại trang</button></p>}
+      {learning==="loading"&&<p role="status">Đang đọc học liệu đã lưu…</p>}
+      {(learning==="failed"||learning==="incomplete")&&<p role="alert">Chưa đọc đủ học liệu đã lưu. PDF vẫn mở được. <button onClick={()=>{setLearning("loading");void refreshArtifacts().catch(()=>{})}}>Thử lại học liệu</button></p>}
       {!!artifacts.length && <nav className="resource-tabs" aria-label="Đổi học liệu">{(["summary", "quiz"] as const).map((kind) => { const saved = artifacts.find((a) => a.kind === kind); return saved && <button key={kind} aria-current={active?.kind === kind ? "page" : undefined} onClick={() => active?.id !== saved.id && void openArtifact(saved.id)}>{kind === "summary" ? "Tóm tắt" : "Câu hỏi theo bài"}</button>; })}</nav>}
       <div className="sheet-body">
       {error && <div className="alert error" role="alert">{vietnameseMessage(error)}<button onClick={() => setError("")} aria-label="Đóng thông báo lỗi">×</button></div>}
@@ -1255,15 +1296,17 @@ export default function ReaderClient({ id }: { id: string }) {
           const saved = artifacts.find((item) => item.kind === kind && item.completion !== "partial") ||
             artifacts.find((item) => item.kind === kind);
           const partial = artifacts.find((item) => item.kind === kind && item.completion === "partial" && item.id !== saved?.id);
+          if(configError)return null;
+          if(!configured)return <span key={kind}>{kind==="quiz"?"Đang chờ cấu hình học tập…":""}</span>;
           if (autonomousStudy) return <div className="resource-action" key={kind}>
             <a className="study-action" href={"/study?id="+encodeURIComponent(id)+"&kind="+kind+(catalogProtocol?"&protocol="+encodeURIComponent(catalogProtocol):"")}>
               <span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span>
-              <span><strong>{kind === "summary" ? "Tóm tắt tài liệu" : "Tạo trắc nghiệm"}</strong>
+              <span><strong>{kind === "summary" ? "Tóm tắt tài liệu" : "Mở trắc nghiệm"}</strong>
                 <small>{catalogProtocol&&!catalogReady?"Worker v7 chưa sẵn sàng":kind === "summary" ? "Đọc tóm tắt và nguồn" : "Tạo, tiếp tục hoặc mở Quiz"}</small></span><b>→</b>
             </a>
             {saved && <button className="text-link regenerate" onClick={()=>void openArtifact(saved.id)}>Mở bản đã lưu trước đây</button>}
           </div>;
-          return <div className="resource-action" key={kind}><button className="study-action" disabled={!pdf || !!running && !saved}
+          return <div className="resource-action" key={kind}><button className="study-action" disabled={!pdf || !saved&&(!!running||learning!=="ready")}
             onClick={() => saved ? void openArtifact(saved.id) : void run(kind, resumable.has(kind) ? "resume" : "fresh")}><span className="action-glyph">{kind === "summary" ? "≡" : "?"}</span><span><strong>{saved?.completion === "partial" ? "Xem phần đã tạo" : kind === "summary" ? saved ? "Xem tóm tắt" : resumable.has(kind) ? "Tiếp tục tóm tắt" : "Tóm tắt tài liệu" : saved ? "Làm trắc nghiệm" : resumable.has(kind) ? "Tiếp tục trắc nghiệm" : "Tạo trắc nghiệm"}</strong><small>{saved ? `${humanDate(saved.createdAt)}${saved.sourceMd5 !== file.md5Checksum ? " · Phiên bản PDF trước" : ""}` : kind === "summary" ? "Giải thích theo từng bài và đề mục" : "Lý thuyết và vận dụng có chứng cứ"}</small></span><b>→</b></button>
             {recoverableRef.current.filter(r => r.kind === kind && r.sourceMd5 === file.md5Checksum &&
               !expiredOperations.current.has(r.id)).map(r => <button className="text-link regenerate" key={r.id}

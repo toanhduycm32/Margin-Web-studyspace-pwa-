@@ -2,6 +2,16 @@
 
 Start with [Context](PROJECT_HANDOFF.md) for authority, [Quality Checks](QUALITY_CHECKS.md) for expected behavior, [Testing](TESTING.md) for fixtures and procedures, and [STATUS](STATUS.md) for current evidence. This map covers the academic policy 2 update from base `11d4768`. See STATUS for the observed verification and release boundary. R01–R09 are the existing responsibility IDs. A01–A19 locate independently observable operations. Test cases T01–T09 match QC-01–QC-09. The [B222 harness](src/lib/server/academic-book.test.ts) covers the consumer chain from A04 through A18. Follow an A ID in the three views. For a failure at the learner, start with its A ID in the Domain Atlas and follow the stored artifact, decision and original evidence upstream.
 
+## Current Reader and Study transport
+
+| Path | State owner | Observable handoff |
+|---|---|---|
+| Device PDF | `src/lib/client/device-pdf.ts` | A file over 5 MiB uses a Drive session. An empty status PUT after an uncertain response returns the file ID or a prefix. Only the confirmed suffix travels next. The session stays in memory. |
+| Open and navigate | `src/app/read/[id]/reader-client.tsx` | Authenticated metadata opens the original. Configuration and saved resources settle separately. A conflicting PATCH reads the same edition again. `cursorReceipt` in `study-session.ts` checks page, offset, operation and version against the submitted snapshot. The hosted transaction in `hosted-position.mjs` preserves the winning version. |
+| Preview and begin | `src/app/api/ai/study/route.ts` | Both paths recheck access. The process retains completed catalog previews for up to two minutes, at most four entries and 24 MiB of serialized catalogs. It keeps no raw PDF or access token. A different plan, product, extractor, edits, owner, connection or edition must pass its own checks. |
+| Study and history | `src/app/study/page.tsx` → `study-session.ts` → `mutateStudy7` → `grade7` | The URL pins the opened operation. Local JSON holds question and option IDs, submission ID and returned score. The server owns the bank, author key and grade history. Keep these records private on shared devices. |
+| Journal | `view7` → Study download | Retain the original timeline and scheduler. The added reader section groups existing events by token and records a local render observation. It does not prove the user saw every card. |
+
 ## Structural Atlas
 
 | Responsibility and operation | Code and state owners | Acceptance |

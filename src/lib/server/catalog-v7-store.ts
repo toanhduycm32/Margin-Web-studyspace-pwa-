@@ -5,7 +5,7 @@ import type {DatabaseSync} from "node:sqlite";
 import {runtimeAvailable,paused} from "./section-quiz-runtime-store";
 import {nemotronRequestModel,nemotronResponseModel,nemotronStudyProfile} from "./nemotron-study-profile";
 import {digest,validateCatalog,type Catalog} from "./catalog-v7-source";
-import {planCatalog,type Plan,type Task} from "./catalog-v7-plan";
+import {planCatalog,releasePlan,type Plan,type Task} from "./catalog-v7-plan";
 import type {Basis} from "./catalog-v7-wire";
 import {AppError} from "./errors";
 
@@ -147,7 +147,48 @@ export function plan7(db:DB,op:string,hash:string){
   const plan=JSON.parse(String(db.prepare("SELECT body FROM study_v7_plan WHERE op=? AND hash=?").get(op,hash)?.body)) as Plan;
   if(digest(plan)!==hash||plan.version!=="source-first-v1"||
     plan.responseModel!==undefined&&plan.responseModel!==nemotronRequestModel)throw paused();
+  if(plan.authoring!==undefined&&plan.authoring!=="og1"||
+    (plan.authoring===undefined?plan.kind!==undefined:plan.kind!==(plan.target?"quiz":"summary"))||
+    plan.tasks.some(t=>t.authoring!==plan.authoring||t.kind!==plan.kind||plan.authoring&&
+      (t.evidenceContract!==5||(plan.kind==="quiz"?t.lane==="Summary":t.ids.length>0||t.lane.startsWith("Q")))))throw paused();
   return plan;
+}
+
+export function select7(db:DB,owner:string,doc:string,md5:string,revision:string,kind:Op["kind"],id?:string|null){
+  const scope=[owner,doc,md5,revision];
+  const versions=db.prepare("SELECT id,created,kind FROM study_v7_op WHERE owner=? AND doc=? AND md5=? AND revision=? ORDER BY created DESC,rowid DESC")
+    .all(...scope);
+  // Receipt selectors are read-only. Match the original connection as well
+  // as the authenticated owner and the current Drive edition.
+  const missing=()=>new AppError(404,"Không tìm thấy lượt học.");
+  if(id?.startsWith("receipt:")){
+    const match=/^receipt:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):([0-9a-f]{64})$/u.exec(id);
+    if(!match)throw missing();
+    const op=db.prepare(`SELECT * FROM study_v7_op WHERE owner=? AND doc=? AND md5=? AND revision=?
+      AND kind=? AND nonce=?`).get(...scope,kind,match[1]) as Op|undefined;
+    if(!op)throw missing();
+    const connectedAt=source7(db,op).identity.connectedAt;
+    if(!connectedAt||digest(connectedAt)!==match[2])throw missing();
+    return {op,versions};
+  }
+  const op=db.prepare(`SELECT * FROM study_v7_op WHERE owner=? AND doc=? AND md5=? AND revision=?
+    AND ${id==null?"kind=?":"id=?"} ORDER BY created DESC,rowid DESC LIMIT 1`).get(...scope,id??kind) as Op|undefined;
+  if(id!=null&&!op)throw missing();
+  return {op,versions};
+}
+
+export function writable7(db:DB,op:Op,kind:Op["kind"]){
+  const plan=plan7(db,op.id,op.plan);
+  if(!plan.authoring||plan.kind!==op.kind||op.kind!==kind||plan.source!==op.source)
+    throw new AppError(409,"Lượt cũ hoặc khác loại chỉ có thể mở để xem.");
+}
+
+// Keep the existing per-edition writer lock, including when reopening a finished operation.
+export function idle7(db:DB,owner:string,doc:string,revision:string,except?:string){
+  const active=db.prepare("SELECT id,kind FROM study_v7_op WHERE owner=? AND doc=? AND revision=? AND stopped=0 AND finished IS NULL")
+    .get(owner,doc,revision);
+  if(active&&active.id!==except)throw new AppError(409,
+    (active.kind==="quiz"?"Quiz":"Summary")+" đang chạy trên phiên bản PDF này. Bạn vẫn có thể học phần đã lưu. Hãy tạo lượt mới sau khi lượt hiện tại kết thúc.");
 }
 export function queue7(db:DB,op:string,plan:string,t:Task,basis?:Basis){
   const ready=t.deps.length===0;
@@ -162,34 +203,46 @@ function install(db:DB,id:string,plan:Plan,parent:string|null){
     queue7(db,id,hash,t);
     for(const slot of t.ids)db.prepare("INSERT INTO study_v7_slot VALUES(?,?,?,?,'assigned',0,NULL,NULL)").run(id,slot,t.lane,t.id);
   }
-  event7(db,id,"plan",{hash,parent,target:plan.target,counts:plan.counts,protocol:v7Protocol});
+  event7(db,id,"plan",{hash,parent,target:plan.target,counts:plan.counts,protocol:v7Protocol,kind:plan.kind,authoring:plan.authoring});
 }
-export function begin7(c:Catalog,kind:Op["kind"],nonce:string,started:number,limit?:number){
+function replay7(db:DB,op:Op,c:Catalog,kind:Op["kind"],limit?:number){
+  const conflict=()=>new AppError(409,"Mã yêu cầu đã dùng cho nguồn, loại hoặc kế hoạch khác.");
+  if(op.md5!==c.identity.md5||digest(c)!==op.source)throw conflict();
+  const saved=source7(db,op),head=plan7(db,op.id,op.plan);
+  if(head.source!==op.source||op.kind!==(head.target?"quiz":"summary"))throw conflict();
+  // Only the initial Summary owned the nonce before the historical in-place Quiz extension.
+  const parent=(hash:string)=>db.prepare("SELECT parent FROM study_v7_plan WHERE op=? AND hash=?").get(op.id,hash)!.parent;
+  const prior=parent(op.plan);
+  const hash=prior===null?op.plan:String(prior);
+  const original=prior===null?head:plan7(db,op.id,hash);
+  if(prior!==null&&(head.authoring||original.authoring||op.kind!=="quiz"||original.target!==0||parent(hash)!==null))
+    throw conflict();
+  if(kind!==(original.target?"quiz":"summary")||original.source!==op.source)throw conflict();
+  const requested=original.authoring?releasePlan(saved,kind,limit):
+    planCatalog(saved,kind==="quiz",limit,planContract(original),original.tasks.some(t=>t.id==="Summary-book"&&t.compactBook));
+  if(original.responseModel)requested.responseModel=original.responseModel;
+  if(digest(requested)!==hash)throw conflict();
+  return op.id;
+}
+
+export function begin7(c:Catalog,kind:Op["kind"],nonce:string,started:number,limit?:number,preview?:string){
   const {owner,doc,md5,revision}=c.identity;
-  const configured=process.env.MARGIN_STUDY_EVIDENCE_CONTRACT;
-  // A new local Quiz pins its contract in the plan. Reopening uses the saved marker below.
-  const contract=configured==="5"?5:configured==="4"?4:configured==="3"?3:configured==="2"?2:undefined;
-  const plan=planCatalog(c,kind==="quiz",limit,contract);
-  const response=process.env.MARGIN_CATALOG_RESPONSE_MODEL;
-  if(response&&response!==nemotronRequestModel&&response!==nemotronResponseModel)throw paused();
-  if(response===nemotronRequestModel)plan.responseModel=response;
-  if(plan.warnings.length&&contract!==5)throw new AppError(409,plan.warnings.join(" "));
   return transaction7(db=>{
     if(c.identity.connectedAt)verify7(db,owner,c.identity.connectedAt);
-    const existing=db.prepare("SELECT * FROM study_v7_op WHERE owner=? AND doc=? AND revision=? AND (nonce=? OR stopped=0 AND finished IS NULL) ORDER BY nonce=? DESC LIMIT 1")
-      .get(owner,doc,revision,nonce,nonce) as Op|undefined;
+    const existing=db.prepare("SELECT * FROM study_v7_op WHERE owner=? AND doc=? AND revision=? AND nonce=?")
+      .get(owner,doc,revision,nonce) as Op|undefined;
     if(existing){
-      if(existing.source!==plan.source)throw paused();
-      const original=plan7(db,existing.id,existing.plan);
-      const originalContract=planContract(original);
-      const matching=planCatalog(c,kind==="quiz",limit,originalContract,
-        original.tasks.some(task=>task.id==="Summary-book"&&task.compactBook));
-      if(original.responseModel)matching.responseModel=original.responseModel;
-      const requested=digest(matching);
-      if(existing.plan!==requested&&!(existing.nonce===nonce&&db.prepare("SELECT 1 FROM study_v7_plan WHERE op=? AND hash=?")
-        .get(existing.id,requested)))throw paused();
-      return existing.id;
+      const id=replay7(db,existing,c,kind,limit);
+      if(preview!==undefined&&preview!==digest(releasePlan(c,kind,limit))&&
+        (preview!==existing.source||plan7(db,id,existing.plan).authoring))throw new AppError(409,"Mã xem trước không khớp.");
+      return id;
     }
+    idle7(db,owner,doc,revision);
+    const plan=releasePlan(c,kind,limit);
+    if(preview!==undefined&&preview!==digest(plan))throw new AppError(409,"Xem lại loại học liệu và phân mục trước khi tạo.");
+    const response=process.env.MARGIN_CATALOG_RESPONSE_MODEL;
+    if(response&&response!==nemotronRequestModel&&response!==nemotronResponseModel)throw paused();
+    if(response===nemotronRequestModel)plan.responseModel=response;
     const id=randomUUID();
     db.prepare("INSERT OR IGNORE INTO study_v7_source VALUES(?,?)").run(plan.source,JSON.stringify(c));
     db.prepare("INSERT INTO study_v7_op(id,owner,doc,md5,revision,nonce,kind,source,plan,created) VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -199,23 +252,17 @@ export function begin7(c:Catalog,kind:Op["kind"],nonce:string,started:number,lim
     return id;
   });
 }
-export function extend7(db:DB,op:Op){
-  if(op.stopped||op.kind!=="summary")throw paused();
-  const original=plan7(db,op.id,op.plan);
-  const contract=planContract(original);
-  const plan=planCatalog(source7(db,op),true,undefined,contract);
-  if(original.responseModel)plan.responseModel=original.responseModel;
-  if(plan.warnings.length&&contract!==5)throw paused();
-  install(db,op.id,plan,op.plan);
-  db.prepare("UPDATE study_v7_op SET plan=?,kind='quiz',finished=NULL WHERE id=?").run(digest(plan),op.id);
+export function extend7(_db:DB,_op:Op):never{
+  throw new AppError(409,"Hãy tạo Quiz bằng một yêu cầu riêng. Summary đã lưu được giữ nguyên.");
 }
 function planContract(plan:Plan) {
   return plan.tasks[0]?.evidenceContract===5?5:plan.tasks.find(task=>task.ids.length)?.evidenceContract;
 }
 export function stop7(db:DB,op:Op){
-  db.prepare("UPDATE study_v7_op SET stopped=1,fence=fence+1 WHERE id=?").run(op.id);
+  const stopped=db.prepare("UPDATE study_v7_op SET stopped=1,fence=fence+1 WHERE id=? AND stopped=0 RETURNING fence").get(op.id);
+  if(!stopped)return;
   db.prepare("UPDATE study_v7_task SET state=CASE state WHEN 'intent' THEN 'unknown' ELSE 'stopped' END WHERE op=? AND state IN ('waiting','ready','claimed','intent','paused','partitioned')").run(op.id);
   db.prepare("UPDATE study_v7_attempt SET status=CASE WHEN intent IS NULL THEN 'cancelled' ELSE 'unknown' END WHERE op=? AND ended IS NULL").run(op.id);
-  db.prepare("UPDATE study_v7_slot SET state='held',issue='stopped' WHERE op=? AND question IS NULL AND state!='held'").run(op.id);
-  event7(db,op.id,"stop",{fence:op.fence+1});
+  db.prepare("UPDATE study_v7_slot SET state='held',issue='stopped' WHERE op=? AND question IS NULL AND state NOT IN ('held','published')").run(op.id);
+  event7(db,op.id,"stop",{fence:stopped.fence});
 }

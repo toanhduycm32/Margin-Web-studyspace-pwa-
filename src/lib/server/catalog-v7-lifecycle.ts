@@ -11,7 +11,7 @@ import {digest} from "./catalog-v7-source";
 import {summaryPrefix} from "./catalog-v7-direct";
 import {body,sectionParts,type Task} from "./catalog-v7-plan";
 import {contextChild,deriveD03,envelope,focusBasis,packet,decode,type Context,type Basis,type Publication} from "./catalog-v7-wire";
-import {verify7,transaction7,event7,jobs,queue7,source7,get7,plan7,readLegacy,v7Protocol,type Op,type Job,type DB} from "./catalog-v7-store";
+import {idle7,writable7,verify7,transaction7,event7,jobs,queue7,source7,get7,plan7,readLegacy,v7Protocol,type Op,type Job,type DB} from "./catalog-v7-store";
 
 const fail=()=>new AppError(409,"Lượt học đã thay đổi hoặc thiếu bằng chứng. Mở lại để đối soát.");
 const active=(j:Job)=>["waiting","ready","claimed","intent","paused","partitioned"].includes(j.state);
@@ -94,10 +94,18 @@ function advance(db:DB,op:Op){
       const basis={facts,links:[],missing,requiredLinks};
       release(db,op,j,basis,completeGroups(source7(db,op),plan7(db,op.id,op.plan),rows,basis)?undefined:"missing-group-basis");
     }else{
+      // Only the first batch of a multi-batch role may work from a
+      // pinned partial set. Reserve the other IDs for the whole-book map.
+      if(t.authoring==="og1"&&(j.lane==="Q03"||j.lane==="Q05")&&whole&&active(whole)&&
+        start===0&&counts[j.lane]>t.ids.length&&unique(facts.map(f=>f.group)).length>=2){
+        release(db,op,j,{facts,links:[],early:true,missing:[...missing,"D04-pending"]});
+        continue;
+      }
       if(!whole||active(whole))continue;
       if(t.evidenceContract===5){
-        const basis=j.lane==="Summary"?{...empty(),facts,links,missing}:crossContext5(facts,links,missing,position);
-        const enough=j.lane==="Summary"?whole.state==="done"&&basis.facts.length>0:
+        const basis=t.authoring==="og1"?{facts,links,missing:unique([...missing,...(map?.missing??["D04-unavailable"])])}:
+          j.lane==="Summary"?{...empty(),facts,links,missing}:crossContext5(facts,links,missing,position);
+        const enough=j.lane==="Summary"?(whole.state==="done"||!!t.authoring&&!!map)&&basis.facts.length>0:
           unique(basis.facts.map(fact=>fact.group)).length>=2;
         release(db,op,j,basis,enough?undefined:"missing-group-basis");
         continue;
@@ -131,7 +139,7 @@ export function recover7(db:DB,now:number){
     const state=j.state==="intent"?"unknown":"ready";
     db.prepare("UPDATE study_v7_task SET state=?,issue='lease-expired' WHERE token=?").run(state,j.token);
     db.prepare("UPDATE study_v7_attempt SET status=?,ended=? WHERE token=?").run(state==="unknown"?state:"unsent",state==="unknown"?null:now,j.token);
-    if(state==="unknown")db.prepare("UPDATE study_v7_slot SET state='held',issue='unknown' WHERE op=? AND batch=? AND question IS NULL").run(j.op,j.id);
+    if(state==="unknown")db.prepare("UPDATE study_v7_slot SET state='held',issue='unknown' WHERE op=? AND batch=? AND question IS NULL AND state!='published'").run(j.op,j.id);
     event7(db,j.op,"lease",{task:j.id,state,token:j.token});
     advance(db,get7(db,j.op));
   }
@@ -179,13 +187,24 @@ function unsentBook(db:DB,op:Op) {
 function bound(db:DB,op:Op,j:Job){
   const plan=plan7(db,op.id,j.plan),t=spec(j),source=source7(db,op);
   if(source.identity.connectedAt)verify7(db,op.owner,source.identity.connectedAt);
-  if(plan.source!==op.source||t.id!==j.id||t.lane!==j.lane)throw fail();
+  if(plan.source!==op.source||t.id!==j.id||t.lane!==j.lane||t.authoring!==plan.authoring||t.kind!==plan.kind||
+    plan.authoring&&(plan.kind!==op.kind||j.plan!==op.plan||t.evidenceContract!==5))throw fail();
   const basis:Basis=j.basis?JSON.parse(j.basis):empty();
   if(t.id===contextChild)return sealedChild(db,op,j);
   if(t.lane==="D04"&&t.evidenceContract!==5&&!completeGroups(source,plan,jobs(db,op.id),basis))throw fail();
   if(t.lane==="D04"&&t.evidenceContract===5){
     const rows=jobs(db,op.id).filter(row=>row.lane==="D03"&&!spec(row).range);
     if(rows.some(active)||digest(basis.facts)!==digest(rows.flatMap(row=>context(row)?.facts??[])))throw fail();
+  }
+  if(t.authoring==="og1"&&(t.lane==="Q03"||t.lane==="Q05")){
+    const rows=jobs(db,op.id);
+    const known=new Map(rows.filter(row=>row.lane==="D03"&&!spec(row).range)
+      .flatMap(row=>context(row)?.facts??[]).map(f=>[f.id,digest(f)]));
+    const book=rows.find(row=>row.lane==="D04");
+    if(basis.facts.some(f=>known.get(f.id)!==digest(f))||
+      unique(basis.facts.map(f=>f.group)).length<2||
+      (basis.early?basis.links.length:
+        digest(basis.links)!==digest(book&&context(book)?.links||[])))throw fail();
   }
   if(t.evidenceContract===4&&(t.lane==="Q03"||t.lane==="Q05")){
     // Reconstruct the original K positions at claim, intent and publication, even with holes.
@@ -240,15 +259,30 @@ export function claim7(db:DB,now=Date.now()):Claim|undefined{
   const ops=db.prepare("SELECT * FROM study_v7_op WHERE stopped=0 AND finished IS NULL ORDER BY last,created").all() as Op[];
   for(const op of ops){
     if(singleEvent(db,op.id,providerIdentityHold))continue;
+    // Unmarked plans are historical. Recovery can still project their original wire.
+    try{
+      const plan=plan7(db,op.id,op.plan);
+      if(!plan.authoring)continue;
+      if(plan.source!==op.source||plan.kind!==op.kind)throw fail();
+    }catch(error){
+      if((error as NodeJS.ErrnoException)?.code==="ERR_SQLITE_ERROR")throw error;
+      if(!singleEvent(db,op.id,"plan-unverified"))event7(db,op.id,"plan-unverified",{hash:op.plan});
+      continue;
+    }
     advance(db,op);
     const job=select(db,op,now);
     if(!job)continue;
     const token=randomUUID();
     let wire;
-    try{wire=bound(db,op,job)}catch(err){
-      if(!(err instanceof Error)||err.message!=="wire-empty")throw err;
-      db.prepare("UPDATE study_v7_task SET state='held',issue='wire-empty' WHERE op=? AND id=?").run(op.id,job.id);
-      event7(db,op.id,"held",{task:job.id,reason:"wire-empty"});
+    try{
+      if(job.plan!==op.plan)throw fail();
+      wire=bound(db,op,job);
+    }catch(err){
+      if((err as NodeJS.ErrnoException)?.code==="ERR_SQLITE_ERROR")throw err;
+      const reason=err instanceof Error&&["wire-empty","wire-incomplete-scope"].includes(err.message)?err.message:"binding-unverified";
+      db.prepare("UPDATE study_v7_task SET state='held',issue=? WHERE op=? AND id=?").run(reason,op.id,job.id);
+      db.prepare("UPDATE study_v7_slot SET state='held',issue=? WHERE op=? AND batch=? AND state='assigned'").run(reason,op.id,job.id);
+      event7(db,op.id,"held",{task:job.id,reason});
       advance(db,op);
       continue;
     }
@@ -319,6 +353,7 @@ function collectParts(db:DB,op:Op,rows:Job[],parent:Job){
   const children=parts.flatMap(j=>context(j)??[]);
   const combined:Context={facts:children.flatMap(c=>c.facts),links:[],read:children.flatMap(c=>c.read),
     used:children.flatMap(c=>c.used),gaps:children.flatMap(c=>c.gaps),
+    ...(spec(parent).authoring?{disputed:children.flatMap(c=>c.disputed??[])}:{}),
     missing:parts.flatMap(j=>context(j)?.missing??[j.id])};
   parent.state=combined.facts.length?"done":"held";
   parent.issue=combined.missing.length?"incomplete-sections":null;
@@ -403,24 +438,61 @@ function reconcileTransport(db:DB,now:number) {
     }
   }
 }
+// A closure bounds the latest possible start. It says nothing about the
+// provider outcome. An intent alone has no safe expiry, even after a restart.
+function admission(db:DB,now:number,old:ReturnType<typeof previous>){
+  const row=db.prepare(`WITH starts AS (
+    SELECT a.ended,
+      CASE WHEN typeof(a.ack)='integer' AND a.ack BETWEEN a.intent AND ? THEN a.ack END AS ackAt,
+      CASE WHEN typeof(c.at)='integer' AND c.at BETWEEN a.intent AND ? AND json_valid(c.evidence)
+        THEN CASE WHEN json_extract(c.evidence,'$.token')=a.token AND (
+          (json_extract(c.evidence,'$.at')=c.at AND (
+            json_extract(c.evidence,'$.kind')='dedicated-dispatcher-closed' OR
+            (json_extract(c.evidence,'$.kind')='local-worker-exited' AND EXISTS (
+              SELECT 1 FROM study_v7_transport_owner w WHERE w.token=a.token AND w.pid=json_extract(c.evidence,'$.pid')))))
+          OR (json_extract(c.evidence,'$.kind')='fenced-return' AND EXISTS (
+            SELECT 1 FROM study_v7_receipt r WHERE r.token=a.token AND r.late=1 AND r.at BETWEEN a.intent AND c.at
+              AND r.at=json_extract(c.evidence,'$.at') AND r.hash=json_extract(c.evidence,'$.receipt')))
+        ) THEN c.at END END AS closedAt
+    FROM study_v7_attempt a LEFT JOIN study_v7_transport_close c ON c.token=a.token
+    WHERE a.intent IS NOT NULL)
+    SELECT count(*) FILTER (WHERE ended IS NULL AND closedAt IS NULL) AS occupied,
+      count(*) FILTER (WHERE coalesce(ackAt,closedAt) IS NULL OR coalesce(ackAt,closedAt)>?) AS rolling,
+      count(*) FILTER (WHERE ackAt IS NULL AND closedAt IS NULL) AS unconfirmed
+    FROM starts`).get(now,now,now-60000)!;
+  const state=db.prepare("SELECT cooldown,rpm,last FROM study_v7_control").get()!;
+  const active=Number(row.occupied),legacyRetained=old?.retained??0;
+  const rolling=Number(row.rolling)+(old?.rolling??0),unconfirmed=Number(row.unconfirmed);
+  const rpm=Math.min(maximum("MARGIN_STUDY_RPM",40),Number(state.rpm),old?.rpm??40);
+  const ceiling=maximum("MARGIN_STUDY_CONCURRENCY",18,9),cooldown=Math.max(Number(state.cooldown),old?.cooldown??0);
+  const reason=old?.unknown||Number(state.last)>now?"handover-unresolved":now<cooldown?"cooldown":
+    active+legacyRetained>=ceiling?"concurrency":rolling>=rpm?(unconfirmed>=rpm?"unconfirmed-starts":"rolling"):null;
+  const message=reason&&({
+    "handover-unresolved":"Đang đối soát hạn mức trước khi chuyển lượt.",
+    cooldown:"Nhà cung cấp yêu cầu chờ trước lần gửi tiếp theo.",
+    concurrency:"Đang chờ kết nối cũ đóng để có suất trống.",
+    "unconfirmed-starts":"Thiếu xác nhận gửi và bằng chứng đóng kết nối. Cần đối soát.",
+    rolling:"Đang chờ đủ hạn mức trong cửa sổ 60 giây."
+  })[reason];
+  return {active,legacyRetained,rolling,unconfirmed,rpm,ceiling,cooldown,reason,message};
+}
 export function intent7(db:DB,c:Claim,now=Date.now()){
   const {op,j}=pinned(db,c,"claimed",now);
+  writable7(db,op,op.kind);
+  if(j.plan!==op.plan)throw fail();
   if(singleEvent(db,op.id,providerIdentityHold))return providerIdentityHold;
   if(bound(db,op,j).hash!==c.packet.hash)throw fail();
   if(j.id===contextChild&&db.prepare("SELECT 1 FROM study_v7_attempt WHERE op=? AND task=? AND intent IS NOT NULL").get(op.id,j.id))throw fail();
   const limit=inputBudget(c.packet.serialized).reason;
   if(limit)return limit;
-  const state=db.prepare("SELECT * FROM study_v7_control").get()!;
   const floor=Date.parse(new Date(now).toISOString().slice(0,10)+"T00:00:00Z");
   const old=previous(op.owner,now,floor);
-  const rpm=Math.min(maximum("MARGIN_STUDY_RPM",40),Number(state.rpm),old?.rpm??40);
+  const {active,legacyRetained,rolling,rpm,reason,unconfirmed}=admission(db,now,old);
   const count=(clause:string,...args:(string|number)[])=>Number(db.prepare("SELECT count(*) n FROM study_v7_attempt a JOIN study_v7_op o ON a.op=o.id WHERE intent IS NOT NULL AND "+clause).get(...args)!.n);
-  const active=count(localInUse),rolling=count("(ack IS NULL OR ack>?)",now-60000)+(old?.rolling??0);
-  if(old?.unknown||Number(state.last)>now)return "handover-unresolved";
-  const legacyRetained=old?.retained??0;
-  const seats={legacyRetained,legacyRolling:old?.rolling??0,legacyDay:old?.day??0};
-  if(now<Math.max(Number(state.cooldown),old?.cooldown??0)||active+legacyRetained>=maximum("MARGIN_STUDY_CONCURRENCY",18,9)||rolling>=rpm){
-    if(legacyRetained)event7(db,op.id,"capacity",{token:c.token,currentActive:active,active:active+legacyRetained,...seats,rolling,rpm});
+  if(reason==="handover-unresolved")return reason;
+  const seats={legacyRetained,legacyRolling:old?.rolling??0,legacyDay:old?.day??0,unconfirmed};
+  if(reason){
+    event7(db,op.id,"capacity",{token:c.token,currentActive:active,active:active+legacyRetained,...seats,rolling,rpm,reason});
     return "capacity";
   }
   const daily=maximum("AI_DAILY_CALL_LIMIT",1000,200);
@@ -431,7 +503,10 @@ export function intent7(db:DB,c:Claim,now=Date.now()){
   db.prepare("UPDATE study_v7_task SET state='intent',tries=tries+1,lease=? WHERE token=?").run(now+lease,c.token);
   db.prepare("UPDATE study_v7_attempt SET intent=?,status='intent' WHERE token=?").run(now,c.token);
   if(spec(j).evidenceContract===5)db.prepare("INSERT INTO study_v7_transport_owner VALUES(?,?,?)").run(c.token,localHost,process.pid);
-  event7(db,op.id,"intent",{token:c.token,currentActive:active+1,active:active+1+legacyRetained,...seats,rolling:rolling+1,rpm});
+  event7(db,op.id,"intent",{token:c.token,kind:op.kind,authoring:spec(j).authoring,task:j.id,lane:j.lane,ids:spec(j).ids,
+    wire:c.packet.hash,source:op.source,plan:j.plan,outputGate:spec(j).ids.length?spec(j).authoring:undefined,
+    coverage:c.packet.map.coverage,passages:c.packet.map.addresses.length,facts:c.packet.map.facts.length,
+    missing:c.packet.map.basis.missing,model:nemotronRequestModel,promptHash:sha(c.packet.prompt),bytes:Buffer.byteLength(c.packet.serialized),currentActive:active+1,active:active+1+legacyRetained,...seats,rolling:rolling+1,rpm});
 }
 
 export function defer7(db:DB,c:Claim,reason:string){
@@ -452,6 +527,8 @@ export function defer7(db:DB,c:Claim,reason:string){
   event7(db,op.id,"before-send",{token:c.token,reason});
 }
 export function resume7(db:DB,op:Op){
+  idle7(db,op.owner,op.doc,op.revision,op.id);
+  writable7(db,op,op.kind);
   if(op.stopped||singleEvent(db,op.id,admittedKind)&&!singleEvent(db,op.id,releasedKind))throw fail();
   if(op.finished&&!jobs(db,op.id).some(task=>task.id===compactSummaryChild)){
     const book=unsentBook(db,op);
@@ -502,16 +579,48 @@ function captureDirect(db:DB,c:Claim,raw:string|undefined,observation:DirectObse
   let current=true;
   try{pinned(db,c,"intent",received);}catch{current=false;}
   db.prepare("INSERT INTO study_v7_receipt VALUES(?,?,?,?,?)").run(c.token,raw??null,hash,received,Number(!current));
-  if(!current){event7(db,c.job.op,"late",{token:c.token});return;}
+  if(!current){
+    if(spec(c.job).authoring==="og1")db.prepare("INSERT INTO study_v7_delivery VALUES(?,?,?,?,-1)")
+      .run(c.token,c.job.op,JSON.stringify(observation),received);
+    event7(db,c.job.op,"late",{token:c.token,hash,bytes:raw===undefined?null:Buffer.byteLength(raw)});
+    return;
+  }
   db.prepare("INSERT INTO study_v7_delivery(token,op,observed,at) VALUES(?,?,?,?)")
     .run(c.token,c.job.op,JSON.stringify(observation),received);
   event7(db,c.job.op,"received",{token:c.token,hash,bytes:raw===undefined?null:Buffer.byteLength(raw),
-    status:observation.meta?.status??null,modelIdentity:observation.meta?.modelIdentity??null});
+    characters:raw===undefined?null:Array.from(raw).length,firstContentMs:observation.meta?.firstContentMs??null,
+    firstProgressMs:observation.meta?.firstProgressMs??null,inputTokens:observation.meta?.input??null,
+    completionTokens:observation.meta?.output??null,status:observation.meta?.status??null,modelIdentity:observation.meta?.modelIdentity??null});
 }
 
 function directCards(db:DB,op:string){
   return db.prepare("SELECT id,slot,question FROM study_v7_direct_card WHERE op=? ORDER BY ordinal,rowid")
     .all(op).map(row=>({id:String(row.id),slot:row.slot as string|null,question:JSON.parse(String(row.question)) as Question}));
+}
+
+// A fenced response is readable evidence, never a new slot or a gradable bank entry.
+function fencedCards(db:DB,op:Op,source:ReturnType<typeof source7>,plan:ReturnType<typeof plan7>){
+  const rows=db.prepare(`SELECT a.token,a.input,a.task,w.binding,w.payload,r.raw,r.hash,d.observed
+    FROM study_v7_delivery d JOIN study_v7_receipt r USING(token)
+    JOIN study_v7_attempt a USING(token) JOIN study_v7_wire w USING(token)
+    WHERE d.op=? AND a.op=d.op AND a.plan=? AND d.projected=-1 AND a.intent IS NOT NULL AND r.raw IS NOT NULL`)
+    .all(op.id,op.plan);
+  return rows.flatMap(row=>{
+    try{
+      const task=plan.tasks.find(t=>t.id===row.task);
+      if(!task?.ids.length||typeof row.raw!=="string")return [];
+      const {meta,kind}=JSON.parse(String(row.observed)) as DirectObservation;
+      if(row.hash!==digest([row.raw,meta]))return [];
+      const saved=JSON.parse(String(row.binding));
+      const wire=packet(source,task,saved.basis,op.source);
+      if(wire.hash!==row.input||wire.serialized!==row.payload||JSON.stringify(wire.map)!==row.binding)return [];
+      const output=decode(source,wire.map,row.raw,kind==="unknown"||kind==="truncated");
+      return (output.directRows??[]).map(({question,assignedId,ordinal},i)=>{
+        const id=task.id+"~archive-"+row.token+"-"+(ordinal??i+1);
+        return {id,slot:assignedId,question:{...question,id,gradable:false,occurrence:{token:row.token,ordinal:ordinal??i+1}}};
+      });
+    }catch{return []}
+  });
 }
 
 function publishDirect(db:DB,c:Claim,output:Publication) {
@@ -521,20 +630,26 @@ function publishDirect(db:DB,c:Claim,output:Publication) {
   const update=db.prepare("UPDATE study_v7_slot SET question=?,state=?,issue=? WHERE op=? AND id=? AND batch=? AND state='assigned'");
   for(const id of task.ids){
     const received=bySlot.get(id)??[];
-    const variants=[...new Map(received.map(row=>[digest(row.question),row.question])).values()];
+    const variants=task.authoring==="og1"?received.map(row=>row.question):
+      [...new Map(received.map(row=>[digest(row.question),row.question])).values()];
     const conflict=variants.length>1;
+    const issue=task.authoring&&conflict&&new Set(variants.map(q=>digest(q))).size===1?
+      "repeated-author-id":"conflicting-author-versions";
     if(update.run(variants.length===1?JSON.stringify(variants[0]):null,variants.length?"published":"held",
-      conflict?"conflicting-author-versions":variants.length?null:"no-author-item",op,id,c.job.id).changes!==1)throw fail();
+      conflict?issue:variants.length?null:"no-author-item",op,id,c.job.id).changes!==1)throw fail();
     for(const [i,question] of variants.entries()){
-      const displayId=conflict?id+"~"+(i+1):id;
-      const view={...question,id:displayId,gradable:!conflict&&!!question.gradable};
+      const ordinal=received[i]?.ordinal??i+1;
+      const displayId=conflict?id+"~"+(task.authoring?c.token+"-"+ordinal:i+1):id;
+      const view={...question,id:displayId,gradable:(!!task.authoring||!conflict)&&!!question.gradable,
+        ...(task.authoring?{occurrence:{token:c.token,ordinal}}:{})};
       save.run(op,displayId,id,Number(id.split("-").at(-1)),JSON.stringify(view));
     }
   }
   for(const [i,row] of rows.entries()){
     if(row.assignedId&&allowed.has(row.assignedId))continue;
-    const displayId=c.job.id+"~extra-"+(i+1);
-    save.run(op,displayId,null,Number.MAX_SAFE_INTEGER,JSON.stringify({...row.question,id:displayId}));
+    const displayId=c.job.id+"~extra-"+(task.authoring?c.token+"-":"")+(row.ordinal??i+1);
+    save.run(op,displayId,null,Number.MAX_SAFE_INTEGER,JSON.stringify({...row.question,id:displayId,
+      ...(task.authoring?{occurrence:{token:c.token,ordinal:row.ordinal??i+1}}:{})}));
   }
 }
 
@@ -558,7 +673,7 @@ function projectDirect(db:DB,c:Claim) {
   const before=total();
   const unknown=!meta?.status||kind==="unknown";
   const throttle=meta?.status===429&&kind==="throttled";
-  const again=throttle&&j.tries===1;
+  const again=throttle&&j.tries===1&&raw===undefined;
   const cooldown=throttle?at+Math.max(20000,retry??0):0;
   const tooLarge=kind==="rejected"&&meta?.contextRejected===true;
   let output:Publication|undefined;
@@ -568,6 +683,7 @@ function projectDirect(db:DB,c:Claim) {
       output=decode(source7(db,op),c.packet.map,raw,unknown||kind==="truncated");
     }catch{issue="unreadable-author-output";}
   }
+  if(output?.partial)issue=issue??"partial-output";
   if(output&&spec(j).ids.length)publishDirect(db,c,output);
   const state=unknown?"unknown":again?"ready":output?"done":"held";
   if(state==="held"||state==="unknown")db.prepare("UPDATE study_v7_slot SET state='held',issue=? WHERE op=? AND batch=? AND state='assigned'")
@@ -582,6 +698,8 @@ function projectDirect(db:DB,c:Claim) {
   for(const count of [1,100,200,300,400])if(before<count&&after>=count)
     event7(db,op.id,"milestone",{count,total:after,elapsed:Date.now()-op.created});
   event7(db,op.id,"persist",{token:c.token,state,issue,total:after,published:after-before,
+    ...(spec(j).authoring?{partial:!!output?.partial,readable:output?.directRows?.map((row,i)=>({
+      ordinal:row.ordinal??i+1,slot:row.assignedId,gradable:!!row.question.gradable}))}:{}),
     received:output?.directRows?.length??null,elapsed:Date.now()-op.created,status:meta?.status??null});
   db.prepare("UPDATE study_v7_delivery SET projected=1 WHERE token=?").run(c.token);
   advance(db,op);
@@ -590,15 +708,30 @@ function projectDirect(db:DB,c:Claim) {
 function recoverDirectDelivery(db:DB) {
   const pending=db.prepare("SELECT token,op FROM study_v7_delivery WHERE projected=0").all();
   for(const row of pending){
-    const token=String(row.token),op=get7(db,String(row.op));
-    const job=db.prepare("SELECT * FROM study_v7_task WHERE op=? AND token=?").get(op.id,token) as Job|undefined;
-    if(!job||op.stopped||job.state!=="intent"){
+    const token=String(row.token),id=String(row.op);
+    db.exec("SAVEPOINT recover_delivery");
+    try{
+      const op=get7(db,id);
+      const job=db.prepare("SELECT * FROM study_v7_task WHERE op=? AND token=?").get(id,token) as Job|undefined;
+      if(!job||op.stopped||job.state!=="intent"){
+        db.prepare("UPDATE study_v7_delivery SET projected=-1 WHERE token=?").run(token);
+        event7(db,id,"projection-fenced",{token});
+      }else{
+        const responseModel=plan7(db,id,job.plan).responseModel??nemotronResponseModel;
+        projectDirect(db,{job,token,fence:op.fence,packet:bound(db,op,job),responseModel});
+      }
+      db.exec("RELEASE recover_delivery");
+    }catch(error){
+      db.exec("ROLLBACK TO recover_delivery; RELEASE recover_delivery");
+      if((error as NodeJS.ErrnoException)?.code==="ERR_SQLITE_ERROR")throw error;
+      // Retain the immutable receipt. Never schedule a second send for this token.
       db.prepare("UPDATE study_v7_delivery SET projected=-1 WHERE token=?").run(token);
-      event7(db,op.id,"projection-fenced",{token});
-      continue;
+      db.prepare("UPDATE study_v7_task SET state='unknown',issue='projection-unverified' WHERE token=? AND state='intent'").run(token);
+      db.prepare("UPDATE study_v7_attempt SET status='unknown' WHERE token=? AND status='intent'").run(token);
+      db.prepare(`UPDATE study_v7_slot SET state='held',issue='projection-unverified'
+        WHERE op=? AND state='assigned' AND batch=(SELECT task FROM study_v7_attempt WHERE token=?)`).run(id,token);
+      event7(db,id,"projection-unverified",{token});
     }
-    const responseModel=plan7(db,op.id,job.plan).responseModel??nemotronResponseModel;
-    projectDirect(db,{job,token,fence:op.fence,packet:bound(db,op,job),responseModel});
   }
 }
 // Unknown outcomes retain their permit. A stale worker can retain evidence but cannot publish.
@@ -1144,10 +1277,15 @@ async function execute(c:Claim,infer:typeof studyInference){
       sent=true;
       const start=Date.now();
       const response=fetch(input,init);
-      transaction7(db=>{
-        db.prepare("UPDATE study_v7_attempt SET ack=? WHERE token=?").run(Date.now(),c.token);
-        event7(db,c.job.op,"fetch",{token:c.token,start});
-      });
+      try{
+        transaction7(db=>{
+          db.prepare("UPDATE study_v7_attempt SET ack=? WHERE token=?").run(Date.now(),c.token);
+          event7(db,c.job.op,"fetch",{token:c.token,start});
+        });
+      }catch{
+        // Fetch already started. Drain this very promise and persist its receipt.
+        console.warn("Catalog v7 start acknowledgement pending reconciliation");
+      }
       return response;
     };
     let raw:string|undefined,meta:ProviderObservation|undefined,error:StudyProviderError|undefined;
@@ -1183,17 +1321,10 @@ export async function tick7(){
     recoverDirectDelivery(db);
     recover7(db,Date.now());
     const now=Date.now();
-    if(process.env.MARGIN_STUDY_EVIDENCE_CONTRACT==="5")reconcileTransport(db,now);
-    const pressure=db.prepare(`SELECT count(*) FILTER (WHERE ${localInUse}) AS occupied,
-      count(*) FILTER (WHERE ack IS NULL OR ack>?) AS rolling FROM study_v7_attempt a WHERE intent IS NOT NULL`).get(now-60000)!;
-    const limits=db.prepare("SELECT cooldown,rpm FROM study_v7_control").get()!;
-    if(Number(limits.cooldown)>now||Number(pressure.occupied)>=maximum("MARGIN_STUDY_CONCURRENCY",18,9)||
-       Number(pressure.rolling)>=Math.min(maximum("MARGIN_STUDY_RPM",40),Number(limits.rpm)))return;
-    // Avoid repeatedly claiming an unsendable task while a retained seat
-    // occupies the last position. intent7 rechecks under the writer lock.
+    reconcileTransport(db,now);
     if(!db.prepare("SELECT 1 FROM study_v7_op WHERE stopped=0 AND finished IS NULL LIMIT 1").get())return;
     const prior=previous("",now,now-now%86400000);
-    if(Number(pressure.occupied)+(prior?.retained??0)>=maximum("MARGIN_STUDY_CONCURRENCY",18,9))return;
+    if(admission(db,now,prior).reason)return;
     const c=claim7(db);
     if(!c)return;
     const why=inputBudget(c.packet.serialized).reason;
@@ -1268,28 +1399,40 @@ export function view7(db:DB,op:Op,journal=false){
   const lessons=derived?singleEvent(db,op.id,lessonKind):undefined;
   const continuation=derived?{...(lessons?{lessonsReleased:true,lessonHolds:lessons.held}:{}),originalFinished:derived.pins.finished,originalSequence:derived.pins.seq,
     originalState:"partial",child:rows.find(j=>j.id===contextChild)?.state,released:!!release,held:release?.held}:undefined;
-  const common={...(continuation?{continuation}:{}),id:op.id,sequence:op.seq,started:op.created,finished:op.finished,layers,heldIds:held,bankRevision:op.plan,
+  if(plan.source!==op.source||plan.kind!==undefined&&plan.kind!==op.kind)throw fail();
+  const now=Date.now();
+  let scheduler;
+  if(plan.authoring&&!op.stopped&&!op.finished&&rows.some(j=>j.state==="ready")){
+    try{scheduler=admission(db,now,previous(op.owner,now,now-now%86400000))}
+    catch{scheduler={reason:"handover-unresolved",message:"Chưa đọc được hạn mức. Bạn vẫn có thể học phần đã lưu."}}
+  }
+  const readOnly=!plan.authoring;
+  const common={kind:op.kind,authoring:plan.authoring,readOnly,scheduler,...(continuation?{continuation}:{}),id:op.id,sequence:op.seq,started:op.created,finished:op.finished,layers,heldIds:held,bankRevision:op.plan,
     sourceRevision:op.md5,driveRevision:op.revision,protocol:v7Protocol};
   const direct=plan.tasks[0]?.evidenceContract===5;
-  const delivered=direct?directCards(db,op.id):[];
+  const stored=direct?directCards(db,op.id):[];
+  const fenced=plan.authoring?fencedCards(db,op,c,plan):[];
+  const delivered=[...stored,...fenced];
   const displayCount=direct?all.filter(s=>s.state==="published").length:0;
   const delivery=direct?{
     assigned:plan.target,received:Number(db.prepare(`SELECT coalesce(sum(json_extract(detail,'$.received')),0) n
       FROM study_v7_event WHERE op=? AND kind='persist'`).get(op.id)!.n),
-    saved:delivered.length,visible:delivered.length,visibleAssigned:displayCount,
+    saved:stored.length,visible:delivered.length,visibleAssigned:displayCount,
+    ...(plan.authoring?{fenced:fenced.length,readable:delivered.length}:{}),
     gradable:delivered.filter(row=>row.question.gradable).length,
     extra:delivered.filter(row=>!row.slot).length,
     modelNotConfirmed:Number(db.prepare(`SELECT count(*) n FROM study_v7_delivery WHERE op=?
       AND json_extract(observed,'$.meta.modelIdentity')='unrecognized'`).get(op.id)!.n),
   }:undefined;
   if(journal)return {...common,plan,attempts:attempts(),
-    ...(delivery?{delivery,cards:delivered.map(({id,slot,question})=>({id,slot,gradable:!!question.gradable}))}:{}),
+    ...(delivery?{delivery,cards:delivered.map(({id,slot,question},index)=>({id,slot,gradable:!!question.gradable,
+      ...(plan.authoring?{fenced:index>=stored.length,occurrence:(question as Question&{occurrence?:unknown}).occurrence}:{})}))}:{}),
     transportClosure:db.prepare("SELECT c.token,c.at,c.evidence FROM study_v7_transport_close c JOIN study_v7_attempt a USING(token) WHERE a.op=?").all(op.id),
     slots:db.prepare("SELECT id,role,batch,state,revision,issue FROM study_v7_slot WHERE op=? ORDER BY id").all(op.id),
     receipts:db.prepare("SELECT r.token,r.at,r.hash,r.late FROM study_v7_receipt r JOIN study_v7_attempt a USING(token) WHERE a.op=?").all(op.id),
     timeline:db.prepare("SELECT * FROM study_v7_event WHERE op=? ORDER BY seq").all(op.id),
     scopes:c.regions,coverage:rows.filter(j=>j.lane==="D03").map(j=>{const extra=derived?.contexts[j.id];
-      const ctx=extra??context(j);return {id:j.id,...(extra?{derived:true}:{}),read:ctx?.read,used:ctx?.used,gaps:ctx?.gaps,missing:ctx?.missing}})};
+      const ctx=extra??context(j);return {id:j.id,...(extra?{derived:true}:{}),read:ctx?.read,used:ctx?.used,gaps:ctx?.gaps,disputed:ctx?.disputed,missing:ctx?.missing}})};
   const bank=direct?delivered.map(row=>row.question):all.flatMap(s=>s.question?[JSON.parse(s.question) as Question]:[]);
   const pages=new Map(c.blocks.map(b=>[b.id,b.page]));
   const compactSummary=rows.find(j=>j.id===compactSummaryChild);
@@ -1303,13 +1446,16 @@ export function view7(db:DB,op:Op,journal=false){
   const repairs=all.filter(s=>s.state==="repair").length;
   const modelHold=singleEvent(db,op.id,providerIdentityHold);
   const running=rows.some(j=>j.state==="claimed"||j.state==="intent"||!modelHold&&j.state==="ready");
-  const partial=held.length||gaps||rows.some(j=>j.state!=="done");
+  const partial=held.length||gaps||rows.some(j=>j.state!=="done"||plan.authoring&&!!j.issue);
   const available=bank.length||summary.length;
   const cards=cards7(bank);
   const questions=direct?cards.map((card,index)=>{
     const {question,slot}=delivered[index];
     return {...card,gradable:!!question.gradable,extra:!slot,authorId:question.authorId,
-      hasSource:question.options.length>0&&question.options.every(option=>option.sources.length>0),
+      ...(plan.authoring?{slot,fenced:index>=stored.length,
+        gradeReason:index>=stored.length?"Phản hồi sau khi khóa lượt, chỉ xem.":question.gradable?undefined:"Thiếu lựa chọn hoặc khóa rõ ràng."}:{}),
+      hasSource:question.options.length>0&&question.options.every(option=>option.sources.length>0&&
+        !(option as {unmappedSources?:boolean}).unmappedSources),
       ...(question.gradable?{}:{explanation:question.explanation,
         rationales:question.options.filter(option=>option.rationale).map(({id,rationale})=>({id,rationale})),
         pages:unique(question.evidence.flatMap(id=>pages.get(id)??[]))})};
@@ -1318,13 +1464,13 @@ export function view7(db:DB,op:Op,journal=false){
     rows.some(j=>j.id==="Summary-book"&&j.issue==="input-overflow")&&!!unsentBook(db,op);
   return {...common,state:op.stopped?"stopped":running?"running":partial?available?"partial":"held":"ready",
     providerIdentityHold:!!modelHold,
-    canContinue:!op.stopped&&!modelHold&&rows.some(j=>j.state==="paused"),
-    canCompactSummary,
-    canStop:!op.stopped&&(running||!!modelHold||rows.some(j=>j.state==="paused")),
-    canAddQuiz:!op.stopped&&op.kind==="summary",mechanical:true,questions,summary,...(delivery?{delivery}:{}),
+    canContinue:!readOnly&&!op.stopped&&!modelHold&&rows.some(j=>j.state==="paused"),
+    canCompactSummary:!readOnly&&canCompactSummary,
+    canStop:!readOnly&&!op.stopped&&(running||!!modelHold||rows.some(j=>j.state==="paused")),
+    canAddQuiz:false,mechanical:true,questions,summary,...(delivery?{delivery}:{}),
     ...(recovered.length?{recoveredBook:recovered}:{}),
     studyProducts:{quiz:!plan.target?"not-requested":(direct?displayCount:bank.length)===plan.target?"available":bank.length?"partial":running?"pending":"held",
-      summary:summary.length?parts.every(j=>j.state==="done")&&!gaps?"available":"partial":running?"pending":"held"},
+      summary:!parts.length?"not-requested":summary.length?parts.every(j=>j.state==="done")&&!gaps?"available":"partial":running?"pending":"held"},
     quality:{allocation:{target:plan.target},published:direct?displayCount:bank.length,approved:0,repair:repairs,review:0,held:held.length,
       pending:plan.target-(direct?displayCount:bank.length)-held.length-repairs,roles:Object.entries(plan.counts).map(([role,target])=>({role,target,
         published:direct?all.filter(row=>row.role===role&&row.state==="published").length:bank.filter(q=>q.role===role).length,approved:0}))},
