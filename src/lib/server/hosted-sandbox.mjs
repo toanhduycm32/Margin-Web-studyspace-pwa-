@@ -1,3 +1,4 @@
+import {cursorProgram} from "./hosted-position.mjs";
 import {join} from "node:path";
 import {readFileSync} from "node:fs";
 import {randomUUID,createHash} from "node:crypto";
@@ -13,10 +14,14 @@ const clean='for(const p of process.argv.slice(1))require("node:fs").rmSync(p,{f
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const builds=new Map();
 
-export async function openWorker(name, withProvider=true){
+async function openStorage(name){
   const drive=await Drive.getOrCreate({name,region:"iad1"});
-  const vm=await Sandbox.getOrCreate({name,region:drive.region,mounts:{"/study":drive},
+  return Sandbox.getOrCreate({name,region:drive.region,mounts:{"/study":drive},
     timeout:45*60*1000,resources:{vcpus:1},resume:true});
+}
+
+export async function openWorker(name, withProvider=true){
+  const vm=await openStorage(name);
   const check=async()=> (await vm.runCommand("node",["-e",probe])).exitCode===0;
   if(!await check()){
     const code=readFileSync(join(process.cwd(),".margin-build","worker.gz"));
@@ -62,5 +67,22 @@ export async function callWorker(input){
     // Never repeat a command whose result might already have been committed.
     console.error("Margin worker unavailable",e?.name,e?.status??e?.statusCode??"",e?.code??"");
     throw Error("Worker unavailable");
+  }
+}
+
+// No browser or Google credentials are transferred. The VM never needs to
+// contact Google to persist a page. A lost response is reconciled by GET.
+export async function hostedCursor(owner,doc,version,checksum,base,write){
+  const name=process.env.VERCEL_ENV==="production"?"margin-catalog-v7":"margin-catalog-preview";
+  const vm=await openStorage(name);
+  const path="/tmp/cursor-"+randomUUID();
+  const key=createHash("sha256").update(JSON.stringify([owner,doc,version,checksum])).digest("hex");
+  try{
+    await vm.writeFiles([{path,content:Buffer.from(JSON.stringify({key,base,write}))}]);
+    const command=await vm.runCommand({cmd:"node",args:["--no-warnings","-e",cursorProgram,path,"/study/positions.sqlite"]});
+    if(command.exitCode!==0)throw Error("Reading position unavailable");
+    return JSON.parse(await command.stdout());
+  }finally{
+    await vm.runCommand("node",["-e",clean,path]).catch(()=>{});
   }
 }

@@ -35,3 +35,31 @@ it.each([true,false])("restricts large uploads to Google Drive and never forward
     expect(new Headers(mock.mock.calls[1][1].headers).has("authorization")).toBe(false);}
   else{await expect(op).rejects.toThrow();expect(mock).toHaveBeenCalledTimes(1)}
 });
+import {execFileSync} from "node:child_process";
+import {writeFileSync,mkdtempSync,rmdirSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {cursorProgram} from "./hosted-position.mjs";
+
+it("reopens each reading position, rejects stale or altered changes, isolates owners and revisions",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"margin-reader-"));
+  try{
+    const input=join(dir,"input.json"),file=join(dir,"position.sqlite");
+    const run=(key:string,write:unknown=null)=>{
+      writeFileSync(input,JSON.stringify({key,base:4,write}));
+      return JSON.parse(execFileSync(process.execPath,["--no-warnings","-e",cursorProgram,input,file],{encoding:"utf8"}));
+    };
+    const intent={op:crypto.randomUUID(),page:5,offset:0.2,version:4};
+    const a=run("owner1rev1",intent);
+    expect(a.progress).toMatchObject({page:5,version:5});
+    expect(run("owner1rev1",intent)).toEqual(a);
+    expect(run("owner1rev1",{...intent,page:6})).toEqual({conflict:true});
+    expect(run("owner1rev1",{...intent,op:crypto.randomUUID(),page:7})).toEqual({conflict:true});
+    expect(run("owner1rev1")).toEqual(a);
+    expect(run("owner2rev1").progress).toBeNull();
+    expect(run("owner1rev2").progress).toBeNull();
+  }finally{
+    for(const name of ["position.sqlite","input.json","position.sqlite-journal"])rmSync(join(dir,name),{force:true});
+    rmdirSync(dir);
+  }
+});

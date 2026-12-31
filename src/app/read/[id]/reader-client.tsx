@@ -382,7 +382,7 @@ export default function ReaderClient({ id }: { id: string }) {
       } catch (error) {
         stale = true;
         if(!disposed && invalidAccess(error) && (error as ApiError).status!==409)withdraw("Không còn xác nhận được phiên bản PDF. Hãy mở lại tài liệu.");
-        if(!disposed)setNotice("Chưa lưu được vị trí. Hãy tải lại để kiểm tra phiên bản PDF và vị trí trên Drive.");
+        if(!disposed)setNotice("Chưa lưu được vị trí. Hãy tải lại để kiểm tra phiên bản PDF và vị trí gần nhất.");
       } finally {
         writing = false;
         if (pending) { pending = false; void save(); }
