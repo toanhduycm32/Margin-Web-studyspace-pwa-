@@ -142,7 +142,7 @@ async function searchPublicEvidence(topic: string): Promise<EvidenceSource[]> {
   url.searchParams.set("resultType", "core");
   url.searchParams.set("pageSize", "3");
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(12_000), cache: "no-store" });
+    const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) { console.info("ai_research", { kind: "guidance", topic, status: response.status, elapsedMs: Date.now() - started, count: 0 }); return []; }
     const data = await response.json() as { resultList?: { result?: Array<Record<string, unknown>> } };
     const research: EvidenceSource[] = (data.resultList?.result || []).filter((item) => item.source === "MED" &&
@@ -180,7 +180,7 @@ async function searchPublicCases(topic: string, matchTopic = topic): Promise<Evi
   url.searchParams.set("resultType", "core");
   url.searchParams.set("pageSize", "15");
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(12_000), cache: "no-store" });
+    const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) { console.info("ai_research", { kind: "case", topic, status: response.status, elapsedMs: Date.now() - started, count: 0 }); return []; }
     const data = await response.json() as { resultList?: { result?: Array<Record<string, unknown>> } };
     const cases = (data.resultList?.result || []).filter((item) => item.source === "MED" &&

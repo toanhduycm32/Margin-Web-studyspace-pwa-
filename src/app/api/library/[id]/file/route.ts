@@ -6,17 +6,17 @@ import { AppError } from "@/lib/server/errors";
 import { pdfRevisionTag, planPdfRange } from "@/lib/shared/range";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 type Context = { params: Promise<{ id: string }> };
 
 type VerifiedPdf = { size: number; tag: string | undefined };
 const verifiedFiles = new Map<string, { expiresAt: number; file: Promise<VerifiedPdf> }>();
 const VERIFICATION_TTL_MS = 60_000;
 
-function verifiedPdf(accessToken: string, id: string, key: string): Promise<VerifiedPdf> {
+function verifiedPdf(accessToken: string, owner: string, id: string, key: string): Promise<VerifiedPdf> {
   const cached = verifiedFiles.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.file;
-  const file = Promise.all([getDocumentRecord(accessToken, id), checkedPdf(accessToken, id)])
+  const file = Promise.all([getDocumentRecord(accessToken, id, owner), checkedPdf(accessToken, id)])
     .then(([, source]) => ({ size: Number(source.size), tag: pdfRevisionTag(source.version, source.md5Checksum) }))
     .catch((error) => { verifiedFiles.delete(key); throw error; });
   verifiedFiles.set(key, { expiresAt: Date.now() + VERIFICATION_TTL_MS, file });
@@ -32,7 +32,7 @@ async function serve(request: Request, context: Context): Promise<Response> {
       throw new AppError(428, "Hãy tải lại Margin để mở đúng phiên bản PDF.");
     const key = createHash("sha256").update(session.accessToken).update("\0").update(id).update("\0")
       .update(expected ?? "").digest("hex");
-    const { size, tag } = await verifiedPdf(session.accessToken, id, key);
+    const { size, tag } = await verifiedPdf(session.accessToken, session.sub, id, key);
     const changed = () => {
       verifiedFiles.delete(key);
       return new AppError(412, "PDF trên Drive đã thay đổi. Hãy mở lại tài liệu trước khi tiếp tục.");
@@ -53,7 +53,7 @@ async function serve(request: Request, context: Context): Promise<Response> {
     const expectedRange = `bytes ${begin}-${end}/${size}`;
     const upstream = await driveFetch(session.accessToken,
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`, {
-        headers: { Range: plan.range }, signal: AbortSignal.timeout(55_000),
+        headers: { Range: plan.range }, signal: request.signal,
       });
     const completeFile = begin === 0 && end === size - 1;
     if (upstream.status !== 206 && !(upstream.status === 200 && completeFile)) {

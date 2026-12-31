@@ -3,8 +3,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
-function PageSurface({ pdf, number, width, active }: {
-  pdf: PDFDocumentProxy; number: number; width: number; active: boolean;
+function PageSurface({ pdf, number, width, active, onPaint }: {
+  pdf: PDFDocumentProxy; number: number; width: number; active: boolean; onPaint?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [aspect, setAspect] = useState(1.41);
@@ -13,6 +13,7 @@ function PageSurface({ pdf, number, width, active }: {
   useEffect(() => {
     if (!active || !canvasRef.current) return;
     let cancelled = false;
+    let visible: IntersectionObserver | undefined;
     let task: { cancel: () => void; promise: Promise<unknown> } | null = null;
     async function render() {
       try {
@@ -32,14 +33,25 @@ function PageSurface({ pdf, number, width, active }: {
         if (!context) throw new Error("Canvas is unavailable.");
         task = page.render({ canvas, canvasContext: context, viewport: pixelViewport });
         await task.promise;
-        if (!cancelled) setError(false);
+        if (!cancelled && canvas.isConnected) {
+          setError(false);
+          if (!onPaint) return;
+          visible = new IntersectionObserver(entries => {
+            if (!cancelled && canvas.isConnected && canvasRef.current === canvas &&
+              document.visibilityState === "visible" && entries.some(entry => entry.intersectionRatio > 0)) {
+              visible?.disconnect();
+              onPaint();
+            }
+          });
+          visible.observe(canvas);
+        }
       } catch (caught) {
         if (!cancelled && !(caught instanceof Error && caught.name === "RenderingCancelledException")) setError(true);
       }
     }
     void render();
-    return () => { cancelled = true; task?.cancel(); if (canvasRef.current) { canvasRef.current.width = 0; canvasRef.current.height = 0; } };
-  }, [active, number, pdf, width]);
+    return () => { cancelled = true; visible?.disconnect(); task?.cancel(); if (canvasRef.current) { canvasRef.current.width = 0; canvasRef.current.height = 0; } };
+  }, [active, number, pdf, width, onPaint]);
 
   const height = Math.round(width * aspect);
   return <section id={`pdf-page-${number}`} data-reader-page={number} className="pdf-page" style={{ height }} aria-label={`Trang PDF ${number}`}>

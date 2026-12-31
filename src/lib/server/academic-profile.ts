@@ -2,6 +2,13 @@ import { BOUNDED_QUIZ_PROFILE, NEMOTRON_COMPACT_PLAN, NEMOTRON_QUIZ_COVERAGE_PLA
 import type { AcademicProfile, GenerationOperation } from "../shared/types";
 import { AppError } from "./errors";
 
+export function sectionEnabled(resume = false) {
+  const p = academicProfile("quiz");
+  return (resume || process.env.MARGIN_SECTION_QUIZ === "1") && !process.env.VERCEL &&
+    /^http:\/\/localhost(?::\d+)?\/?$/.test(process.env.APP_ORIGIN || "") &&
+    p?.policy === 2 && !p.specialist;
+}
+
 export function academicProfile(kind: GenerationOperation["kind"]): AcademicProfile | undefined {
   if (process.env.MARGIN_ACADEMIC_PROFILE !== "1" || process.env.MARGIN_KNOWLEDGE !== "1") return;
   if (kind === "quiz" ? process.env.MARGIN_BOUNDED_QUIZ !== "1" : process.env.MARGIN_VERIFY_SUMMARY !== "1") return;

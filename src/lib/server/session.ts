@@ -63,7 +63,7 @@ export function readPickerGrant(request: Request, session: Session): string {
   throw new AppError(403, "Phiên chọn tệp đã hết hạn hoặc đã đổi tài khoản. Hãy chọn lại PDF.");
 }
 
-export async function readSession(request: Request): Promise<{ session: Session; renewed: boolean }> {
+function validatedSession(request: Request): Session {
   const value = cookieValue(request, SESSION_COOKIE);
   if (!value) throw new AppError(401, "Connect your Google account first.");
   const session = unseal<Session>(value);
@@ -74,9 +74,22 @@ export async function readSession(request: Request): Promise<{ session: Session;
       !isAuthorizedEmail(session.email)) {
     throw new AppError(401, "Session is invalid. Connect again.");
   }
+  return session;
+}
+
+async function refreshSession(session: Session): Promise<{ session: Session; renewed: boolean }> {
   if (session.expiresAt > Date.now() + 90_000) return { session, renewed: false };
   const refreshed = await refreshAccessToken(session.refreshToken);
   return { session: { ...session, ...refreshed }, renewed: true };
+}
+
+const sessionChanged = () =>
+  new AppError(409, "Phiên Google đã thay đổi. Tải lại trang để kiểm tra tài khoản trước khi tiếp tục.", "SESSION_CHANGED");
+
+export async function readSession(request: Request, expected?: Pick<Session, "sub" | "connectedAt">): Promise<{ session: Session; renewed: boolean }> {
+  const session = validatedSession(request);
+  if (expected && (session.sub !== expected.sub || session.connectedAt !== expected.connectedAt)) throw sessionChanged();
+  return refreshSession(session);
 }
 
 export function checkOrigin(request: Request): void {
@@ -88,14 +101,17 @@ export async function withSession(request: Request,
   handler: (session: Session) => Promise<Response>): Promise<Response> {
   try {
     checkOrigin(request);
-    const { session, renewed } = await readSession(request);
-    // An open Reader or Picker can outlive a cookie switch in another tab.
-    const marker = signMap(["tab-v1", session.sub, session.connectedAt]);
+    const validated = validatedSession(request);
+    // Reject a stale tab before token refresh or an authenticated handler.
+    const marker = signMap(["tab-v1", validated.sub, validated.connectedAt]);
     const pinned = request.headers.get("X-Margin-Session");
     const path = new URL(request.url).pathname;
-    const requiresMarker = request.method === "POST" && (path === "/api/library" || path.endsWith("/knowledge"));
+    const requiresMarker = request.method === "POST" && (path === "/api/library" || path.endsWith("/knowledge") ||
+      path.endsWith("/attempts") || path.endsWith("/handoff")) ||
+      request.method === "PATCH" && path.startsWith("/api/library/") || path === "/api/runtime-journal";
     if ((pinned !== null || requiresMarker) && pinned !== marker)
-      throw new AppError(409, "Phiên Google đã thay đổi. Tải lại trang để kiểm tra tài khoản trước khi tiếp tục.", "SESSION_CHANGED");
+      throw sessionChanged();
+    const { session, renewed } = await refreshSession(validated);
     const initialToken = session.accessToken;
     const response = await withGoogleTokenRefresh(session, () => handler(session));
     response.headers.set("Cache-Control", "no-store");

@@ -23,7 +23,7 @@ export type QuizBudget = QuizBudgetInput & { version: 1; minimum: number; total:
   academic?: { clinicalTargets: number[]; uncoveredRanges: number[] } };
 
 const MAX_SLOTS_PER_RANGE = 6;
-const MAX_BOOK_SLOTS = 300;
+export const MAX_BOOK_SLOTS = 300;
 const MIN_BOOK_SLOTS = 50;
 const MAX_SOURCE_PAGES = 5_000;
 export const MAX_QUIZ_EDUCATIONAL_SIGNALS = 12;

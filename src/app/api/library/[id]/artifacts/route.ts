@@ -6,7 +6,7 @@ export const runtime = "nodejs";
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   return withSession(request, async (session) => {
     const { id } = await context.params;
-    await getDocumentRecord(session.accessToken, id);
+    await getDocumentRecord(session.accessToken, id, session.sub);
     return Response.json(await readerLearningResources(session, id));
   });
 }

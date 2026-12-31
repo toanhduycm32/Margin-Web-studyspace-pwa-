@@ -27,7 +27,7 @@ export class DrivePdfRangeTransport extends PDFDataRangeTransport {
           const partEnd = Math.min(end, offset + CHUNK_SIZE);
           const response = await fetch(this.url, {
             headers: { ...tabHeaders(), Range: `bytes=${offset}-${partEnd - 1}`, "If-Match": this.tag },
-            credentials: "same-origin", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]), cache: "no-store",
+            credentials: "same-origin", signal: controller.signal, cache: "no-store",
           });
           if (!response.ok) {
             const detail = await response.json().catch(() => null) as { error?: string } | null;

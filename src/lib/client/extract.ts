@@ -151,7 +151,7 @@ export function orderTwoColumnText(items: PdfTextItems, view: number[], preserve
     .flatMap((line) => line.items) as PdfTextItems;
 }
 
-export function extractPageText(items: PdfTextItems, view?: number[]): string {
+export function extractPageText(items: PdfTextItems, view?: number[], physical = false): string {
   if (view) items = orderTwoColumnText(items, view);
   const lines: string[] = [];
   let line = "";
@@ -223,9 +223,10 @@ export function extractPageText(items: PdfTextItems, view?: number[]): string {
       previous = { left: item.transform[4], right: item.transform[4] + (zeroAccent ? size * glyphAdvance : item.width),
         y: item.transform[5], size, zeroAccent };
     }
-    if (item.hasEOL) { if (line.trim()) lines.push(line.trim().normalize("NFC")); line = ""; previous = null; }
+    if (item.hasEOL) { if (physical || line.trim()) lines.push(physical ? line : line.trim().normalize("NFC")); line = ""; previous = null; }
   }
-  if (line.trim()) lines.push(line.trim().normalize("NFC"));
+  if (line.trim() || physical && line) lines.push(physical ? line : line.trim().normalize("NFC"));
+  if (physical) return lines.join("\n");
   // A PDF may draw the centered "MỤC TIÊU" heading last even though it sits
   // above the learning objectives. Restore its reading order before a passage
   // can accidentally join it to the body sentence at the page boundary.
@@ -321,7 +322,7 @@ export function partitionSectionPages(pages: TextPage[], sections: DocumentSecti
 }
 
 export async function extractTextPages(pdf: PDFDocumentProxy, onProgress: (page: number, total: number) => void,
-  signal?: AbortSignal): Promise<TextPage[]> {
+  signal?: AbortSignal, physical = false): Promise<TextPage[]> {
   if (pdf.numPages < 1 || pdf.numPages > 5000) throw new Error("This PDF's page count is unsupported.");
   const pages: TextPage[] = [];
   for (let number = 1; number <= pdf.numPages; number++) {
@@ -330,9 +331,9 @@ export async function extractTextPages(pdf: PDFDocumentProxy, onProgress: (page:
       const pdfPage = await pdf.getPage(number);
       const view = pdfPage.view;
       const items = withoutMarginPageNumbers((await pdfPage.getTextContent()).items, view);
-      const text = extractPageText(items, view);
+      const text = extractPageText(items, view, physical);
       const page: TextPage = { page: number, text };
-      if (text.includes(" │ ")) {
+      if (!physical && text.includes(" │ ")) {
         const legacy = extractPageText(orderTwoColumnText(items, view, false));
         if (legacy !== text) page.legacyText = legacy;
       }

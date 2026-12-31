@@ -54,7 +54,7 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenResult
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }),
-    signal: AbortSignal.timeout(20_000), cache: "no-store",
+    cache: "no-store",
   });
   const data = await response.json() as TokenResult;
   if (!response.ok || !data.access_token) {
@@ -87,7 +87,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<GoogleTo
 
 async function userInfo(accessToken: string): Promise<Partial<GoogleIdentity>> {
   const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-    headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: AbortSignal.timeout(15_000),
+    headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store",
   });
   if (!response.ok) throw new AppError(502, "Could not verify Google account.");
   return response.json();
@@ -116,7 +116,7 @@ export async function googleIdentity(accessToken: string): Promise<GoogleIdentit
 export async function revokeGoogle(refreshToken: string): Promise<void> {
   const response = await fetch("https://oauth2.googleapis.com/revoke", {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: refreshToken }), signal: AbortSignal.timeout(15_000), cache: "no-store",
+    body: new URLSearchParams({ token: refreshToken }), cache: "no-store",
   });
   if (!response.ok && response.status !== 400) throw new AppError(502, "Google did not confirm disconnection. Try again.");
 }
@@ -124,7 +124,7 @@ export async function revokeGoogle(refreshToken: string): Promise<void> {
 export async function driveFetch(accessToken: string, url: string | URL, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.set("Authorization", `Bearer ${await currentDriveToken(accessToken)}`);
-  const response = await fetch(url, { ...options, headers, cache: "no-store", signal: options.signal || AbortSignal.timeout(30_000) });
+  const response = await fetch(url, { ...options, headers, cache: "no-store" });
   if (response.status === 401) throw new AppError(401, "Google permission expired. Connect again.");
   if (response.status === 429) throw new AppError(429, "Google Drive đang giới hạn số yêu cầu. Hãy thử lại sau.", "DRIVE_RATE_LIMIT");
   if (response.status === 403) {
@@ -139,6 +139,7 @@ export async function driveFetch(accessToken: string, url: string | URL, options
     throw new AppError(403, "Google Drive access was denied for this file.");
   }
   if (response.status === 404) throw new AppError(404, "Google Drive file was not found.");
+  if (response.status === 412) throw new AppError(412, "Dữ liệu đã thay đổi. Hãy tải lại.", "PRECONDITION");
   if (response.status === 409) throw new AppError(409, "Google Drive đã nhận mã tệp này.", "DRIVE_ID_CONFLICT");
   if (!response.ok) throw new AppError(502, `Google Drive request failed (${response.status}).`);
   return response;
@@ -222,9 +223,10 @@ export async function findAppData(accessToken: string, name: string, options: { 
   throw new AppError(503, "Drive chưa xác nhận bản ghi. Vui lòng thử lại.");
 }
 
-export async function readAppData<T>(accessToken: string, id: string): Promise<T> {
+export async function readAppData<T>(accessToken: string, id: string, headers?: { etag?: string }): Promise<T> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
   const response = await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`);
+  if (headers) headers.etag = response.headers.get("etag") || undefined;
   try { return await readJsonBody<T>(response, MAX_LEARNING_RECORD_BYTES); }
   catch (error) {
     if (error instanceof AppError && error.status === 413) throw new AppError(413, "Stored learning record is too large.");
@@ -246,7 +248,7 @@ export async function createAppData(accessToken: string, name: string, value: un
   url.searchParams.set("uploadType", "multipart");
   url.searchParams.set("fields", "id,name,description,createdTime,modifiedTime,appProperties");
   const response = await driveFetch(accessToken, url, { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
-    body, signal: AbortSignal.timeout(30_000) });
+    body });
   return response.json() as Promise<AppDataMeta>;
 }
 
@@ -276,15 +278,15 @@ export async function markAiUsageUnsent(accessToken: string, meta: AppDataMeta, 
       props.kind !== "ai-usage" || props.quotaDay !== day) throw new AppError(502, "Bản giữ hạn mức AI không khớp.");
   await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}`, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ appProperties: { ...props, kind: "ai-usage-unsent" } }), signal: AbortSignal.timeout(12_000),
+    body: JSON.stringify({ appProperties: { ...props, kind: "ai-usage-unsent" } }),
   });
 }
 
-export async function updateAppData(accessToken: string, id: string, value: unknown): Promise<void> {
+export async function updateAppData(accessToken: string, id: string, value: unknown, etag?: string): Promise<void> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
   const body = JSON.stringify(value);
   if (Buffer.byteLength(body) > MAX_LEARNING_RECORD_BYTES) throw new AppError(413, "Learning record is too large.");
   await driveFetch(accessToken, `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(id)}?uploadType=media`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(30_000),
+    method: "PATCH", headers: { "Content-Type": "application/json", ...(etag ? { "If-Match": etag } : {}) }, body,
   });
 }

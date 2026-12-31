@@ -92,7 +92,7 @@ async function discover(topic: string, terms: string[]): Promise<Reading[]> {
     ') AND OPEN_ACCESS:Y AND HAS_ABSTRACT:Y AND (PUB_TYPE:"Guideline" OR PUB_TYPE:"Systematic Review")';
   url.search = new URLSearchParams({ query, resultType: "core", format: "json", pageSize: "5" }).toString();
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(8_000), redirect: "error", credentials: "omit", cache: "no-store",
+    redirect: "error", credentials: "omit", cache: "no-store",
   });
   if (!response.ok || response.redirected || !/^application\/json\b/iu.test(response.headers.get("content-type") || "")) {
     await response.body?.cancel();

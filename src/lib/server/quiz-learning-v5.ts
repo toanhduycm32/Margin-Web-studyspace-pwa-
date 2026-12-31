@@ -19,6 +19,7 @@ import { semanticTargetId } from "./semantic-understanding";
 import { withInferencePhase } from "./provider-dispatch";
 import { PULP_FINDINGS_QUESTION, quizAssessmentSkills, sourcePulpCase } from "./quiz-assessment-skills";
 import { reviewQuizEvidence, savedQuizEvidenceIds, type IndependentSolve } from "./quiz-evidence-review";
+import { refersToOptionLetter } from "./quiz-source-proof";
 import { asksDocumentNavigation, blueprintGaps, planQuizBlueprint, PULP_FUNCTION_PAIRS, quizPlanningOutline, quizProfessionalContext } from "./quiz-blueprint";
 import { clinicalRestatementHint, divergentApicalRationaleFields, hasPulpTestMethodError, PULP_APICAL_LIMIT, pulpRationaleFields, quizOptionReviewFindings, quizOptionReviewPrompt, quizOptionReviewSchema, quizOptionReviewTasks, quizTextIssue } from "./quiz-option-review";
 import { academicConflict, countercheckQuizSource, explainsPulpCertainty, hasQuizSourceConflict, parallelPulpChoices, quizClaimIssue, quizRationaleFields, sourceClaimReviewSchema } from "./source-grounding-review";
@@ -28,7 +29,7 @@ type Candidate = { question: QuizQuestionV2; draft: Row };
 type Options = { evidence: EvidenceSource[]; existing: QuizQuestion[]; revision: number;
   coverage?: { prior?: QuizAssessmentOpportunity[]; guide?: QuizStudyGuide; focus?: string; adaptive?: boolean;
     budget?: { limit: number; range: number }; repairItems?: readonly QuizQuestionV2[]; composedContext?: string;
-    academic?: AcademicBrief; academicRepair?: Record<string, string> } };
+    academic?: AcademicBrief; academicRepair?: Record<string, string>; optionQuotes?: boolean } };
 type AuthorTask = Pick<QuizAssessmentOpportunity, "ref" | "category" | "format"> & {
   sourceCase?: ReturnType<typeof sourcePulpCase>;
   sourcePulpCondition?: string;
@@ -602,6 +603,7 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
   const solve = (items: QuizQuestionV2[], phase: string) => withInferencePhase(phase, () =>
     reviewQuizEvidence(items, catalog, window, reserve, signal, onModelUsed, { guidance: academic ? "" : skills.review, objectiveAnchors,
       academicEvidence: academic ? academic.blindEvidence ?? "" : undefined, recheck: phase.endsWith("_repair_blind"),
+      optionQuotes: coverage?.optionQuotes,
       ...(coverage ? { spanProof: true, sourceGroups: academic ? undefined : sourceGroupContext,
         reviewFunctionPairs: !academic && items.length === 1 && items[0].question === PULP_FUNCTION_PAIRS,
         compareChoices: directExam,
@@ -616,6 +618,8 @@ export async function generateQuizV5(input: LearningWindow, { evidence, existing
         ? [index ? `choices[${index - 1}].why` : "explanation"] : []) : [];
   const textIssue = (item: QuizQuestionV2) => {
     if (!coverage) return;
+    if (coverage.optionQuotes && [item.explanation,...item.optionExplanations].some(refersToOptionLetter))
+      return "Viết lời giải theo nội dung lựa chọn. Thứ tự hiển thị có thể đổi, không nhắc chữ cái của phương án.";
     const fields = unsupportedInfectionRationales(item);
     return fields.length ? `Sửa ${fields.join(", ")}: bài liệt kê ví dụ dưới nhãn vô căn, chưa xác lập quan hệ nhân quả.` :
       quizTextIssue(item, window.text, skills.clinical, caseByTarget.has(String(candidates.get(item.id)?.draft.target ?? "").trim()));

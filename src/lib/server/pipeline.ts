@@ -1,3 +1,11 @@
+import { reopenSegments, segmentRef } from "./quiz-view";
+const names = new WeakMap<SignedMap,string>();
+export function chunkResponse(result:ChunkResult, kind:string) {
+  if (kind !== "quiz" || "pending" in result) return result;
+  const name=names.get(result);
+  if (!name) throw new AppError(409,"Chưa xác nhận phần đã lưu.");
+  return segmentRef(name,result);
+}
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ChunkResult, DocumentSection, EvidenceMode, GenerationOperation, LearningObjective, MapRecord, QuizAssessmentOpportunity, QuizEducationalCoverage, QuizQuestion, QuizQuestionV2, QuizStudyGuide, ResponseType, SignedMap } from "@/lib/shared/types";
@@ -302,6 +310,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
       throw new AppError(502, "Saved processing segment failed integrity validation.");
     }
     if (budget) checkBoundedMap(budget, map);
+    names.set(previous,revisionName(map.segmentRetry?.revision || 0));
     return previous;
   };
   const revisionName = (revision: number) => revision ? baseName.replace(/\.json$/, `-resume-${revision}.json`) : baseName;
@@ -491,6 +500,7 @@ export async function processChunk(principal: AiPrincipal, input: ChunkInput, si
         }, reserve, signal, onModel);
         const quizCoverage = { prior: prior?.quizBlueprint, guide: input.quizStudyGuide,
           composedContext, academic: academic?.brief,
+          optionQuotes: operation.quizEvidence === "option-quotes-v1",
           adaptive: operation.quizProfile === ADAPTIVE_QUIZ_PROFILE,
           ...(slotLimit ? { budget: { limit: slotLimit, range: input.chunkIndex } } : {}) };
         const savedRepair = savedRepairItems.length ? await generateQuizV5(learning, { evidence, existing: retainedQuestions,
@@ -827,7 +837,7 @@ export type FinalizeInput = {
   maps: SignedMap[];
 };
 
-export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
+export async function finalize(principal: AiPrincipal, input: FinalizeInput, wire=false) {
   const { accessToken, sub } = principal;
   if (!input || !["summary", "quiz"].includes(input.kind) || !operationPattern.test(input.operationId || "") ||
       typeof input.documentId !== "string" || typeof input.sourceMd5 !== "string" ||
@@ -857,7 +867,8 @@ export async function finalize(principal: AiPrincipal, input: FinalizeInput) {
   if (operation.quizProfile === BOUNDED_QUIZ_PROFILE && !budget)
     throw new AppError(409, "Không tìm thấy ngân sách đã lưu cho phiên này.");
   if (!budget && input.maps.length > 160) throw new AppError(400, "Tài liệu vượt phạm vi xử lý hiện tại.");
-  const submittedMaps = input.maps.map((item) => {
+  const internal = wire && input.kind==="quiz" ? await reopenSegments(principal,input.maps,input,budget?.limits) : input.maps;
+  const submittedMaps = internal.map((item) => {
     if (!item || !item.map || typeof item.signature !== "string" || !verifyMap(item.map, item.signature)) {
       throw new AppError(400, "Processing result failed integrity validation.");
     }

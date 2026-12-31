@@ -16,6 +16,6 @@ export async function POST(request: Request) {
   return withSession(request, async (session) => {
     const body = await request.json().catch(() => null) as { fileId?: unknown } | null;
     if (typeof body?.fileId !== "string") throw new AppError(400, "Choose a PDF in Google Picker.");
-    return Response.json(await importPdf(session.accessToken, body.fileId));
+    return Response.json(await importPdf(session.accessToken, body.fileId, session.sub));
   });
 }

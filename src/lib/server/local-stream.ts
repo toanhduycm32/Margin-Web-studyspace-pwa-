@@ -1,16 +1,19 @@
 import { Agent } from "undici";
-import type { AiExecutionPolicy } from "./execution-policy";
-
-// Native fetch can stop while waiting for headers before Margin's local idle
-// clock expires. Leave connection establishment alone. For loopback development
-// only, let the same abort signal govern silence before and after the first byte.
-let localAgent: Agent | undefined;
-export function streamTransport(policy: AiExecutionPolicy): { dispatcher?: ReturnType<Agent["compose"]> } {
-  if (!policy.localLongRunning || !policy.stream) return {};
-  const timeout = policy.idleTimeoutMs + 5_000;
-  const agent = localAgent ??= new Agent();
-  return { dispatcher: agent.compose(next => (opts, handler) =>
-    next({ ...opts, headersTimeout: timeout, bodyTimeout: timeout }, handler)) };
+let studyAgent: ReturnType<Agent["compose"]> | undefined;
+function quietAgent() {
+  const agent = new Agent({ connections: 1 });
+  const dispatcher = agent.compose(next => (options, handler) =>
+    next({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler));
+  return { dispatcher, close: () => agent.destroy() };
+}
+// Only the new request owns this dispatcher. Its verified destruction cannot
+// cancel another operation and does not establish an upstream result.
+export const isolatedInferenceTransport = quietAgent;
+// Quiet reasoning is not a transport failure. Keep cancellation through the
+// caller's signal and retain the socket's real connection and failure events.
+export function inferenceTransport() {
+  return {dispatcher: studyAgent ??= new Agent().compose(next=>(options,handler)=>
+    next({...options,headersTimeout:0,bodyTimeout:0},handler))};
 }
 
 export function networkFailureCode(error: unknown) {

@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createAppData, listAppData, markAiUsageUnsent } from "./google";
+import { signMap } from "./crypto";
+import { transaction, paused, subject } from "./section-quiz-runtime-store";
+import { generateAppDataIds, createAppData, listAppData, markAiUsageUnsent } from "./google";
 import { AppError } from "./errors";
-import { withInferenceContext, type InferenceContext } from "./provider-dispatch";
+import { dispatchId, inferenceTrace, sharedAdmission, providerEvent, withInferenceContext, type InferenceContext } from "./provider-dispatch";
 
 type Principal = { sub: string; accessToken: string };
 export type ReserveInferenceQuota = (signal?: AbortSignal) => Promise<void | (() => Promise<void>)>;
@@ -19,6 +21,13 @@ function positiveLimit(name: string, fallback: number, maximum: number): number 
     throw new AppError(503, `${name} must be an integer from 1 to ${maximum}.`);
   }
   return value;
+}
+
+export class DailyQuotaError extends AppError {
+  constructor(limit: number, readonly resetAt: number) {
+    super(429, "Your daily AI limit of " + limit + " calls is reached. Try again tomorrow (UTC).",
+      "DAILY_AI_LIMIT", Math.max(1, resetAt - Date.now()));
+  }
 }
 
 export function aiDailyCallLimit(): number { return positiveLimit("AI_DAILY_CALL_LIMIT", 200, 1000); }
@@ -42,10 +51,78 @@ function checkQuotaSignal(signal?: AbortSignal) {
   if (signal?.aborted) throw new AppError(signal.reason?.name === "TimeoutError" ? 504 : 499, "AI request stopped before sending.");
 }
 
+// Reserve by physical Drive ID before writing the mirror. A lost create
+// acknowledgement leaves that unique slot charged even if listing lags.
+async function reserveShared(principal:Principal,day:string,limit:number,signal?:AbortSignal) {
+  const id=dispatchId();
+  if (!id) throw paused();
+  const owner=subject(principal.sub), attempt=signMap([principal.sub,id]);
+  const trace=inferenceTrace();
+  const task=signMap([owner,trace?.operationId,trace?.taskId]);
+  const reset=Date.parse(day+"T00:00:00.000Z")+86_400_000;
+  const seen=new Set<string>();
+  let pageToken:string|undefined;
+  for (let page=0;page<10;page++) {
+    checkQuotaSignal(signal);
+    const prior=await listAppData(principal.accessToken,{kind:"ai-usage",quotaDay:day,pageSize:1000,pageToken});
+    if (!Array.isArray(prior.files) || prior.incompleteSearch) throw paused();
+    for (const file of prior.files) {
+      if (typeof file.id!=="string" || !file.id) throw paused();
+      seen.add(signMap([owner,file.id]));
+    }
+    if (seen.size>=limit) throw new DailyQuotaError(limit,reset);
+    pageToken=prior.nextPageToken;
+    if (!pageToken) break;
+    if (page===9) throw paused();
+  }
+  const [physical]=await generateAppDataIds(principal.accessToken,1);
+  const key=signMap([owner,physical]);
+  checkQuotaSignal(signal);
+  const available=transaction(db=>{
+    // Never replace a pending mirror with a fresh attempt. Independent
+    // sibling reservations are allowed only while their seats are live.
+    if (db.prepare(`SELECT 1 FROM quota q WHERE owner=? AND confirmed<>1 AND
+      (task=? OR confirmed<0 OR NOT EXISTS
+        (SELECT 1 FROM seats s WHERE s.owner=q.owner AND s.attempt=q.attempt AND s.expires>?))`)
+      .get(owner,task,Date.now())) throw paused();
+    const remember=db.prepare("INSERT OR IGNORE INTO quota(owner,day,attempt,physical,confirmed,sent) VALUES(?,?,?,?,1,1)");
+    for (const prior of seen) remember.run(owner,day,"seen-"+prior,prior);
+    const count=db.prepare("SELECT count(*) AS n FROM quota WHERE owner=? AND day=?").get(owner,day);
+    if (Number(count?.n)>=limit) return false;
+    if (Date.now()>=reset) throw paused();
+    db.prepare("INSERT INTO quota(owner,day,attempt,physical,task) VALUES(?,?,?,?,?)").run(owner,day,attempt,key,task);
+    return true;
+  });
+  if (!available) throw new DailyQuotaError(limit,reset);
+  const meta=await createAppData(principal.accessToken,`ai-usage-${day}-${id}.json`,
+    {schema:1,day,createdAt:new Date().toISOString()},{kind:"ai-usage",quotaDay:day},"",physical);
+  if (meta.id!==physical || meta.appProperties?.kind!=="ai-usage" || meta.appProperties.quotaDay!==day ||
+      meta.appProperties.app!=="margin-v1") throw paused();
+  transaction(db=>{
+    if (!db.prepare("UPDATE quota SET confirmed=1 WHERE owner=? AND day=? AND attempt=? AND physical=? AND confirmed=0")
+      .run(owner,day,attempt,key).changes) throw paused();
+  });
+  providerEvent("quota_reserved");
+  return ()=>serializeQuota(principal.sub,async()=>{
+    // Exclude dispatch before awaiting Drive. On ambiguity the slot stays held.
+    transaction(db=>{
+      if (!db.prepare("UPDATE quota SET confirmed=-1 WHERE owner=? AND day=? AND attempt=? AND confirmed=1 AND sent=0")
+        .run(owner,day,attempt).changes) throw paused();
+    });
+    await markAiUsageUnsent(principal.accessToken,meta,day);
+    transaction(db=>{
+      if (!db.prepare("DELETE FROM quota WHERE owner=? AND day=? AND attempt=? AND confirmed=-1 AND sent=0")
+        .run(owner,day,attempt).changes) throw paused();
+    });
+    providerEvent("quota_unsent");
+  });
+}
+
 async function reserveDailyCall(principal: Principal, signal?: AbortSignal): Promise<() => Promise<void>> {
   checkQuotaSignal(signal);
   const day = new Date().toISOString().slice(0, 10);
   const limit = aiDailyCallLimit();
+  if (sharedAdmission()) return reserveShared(principal,day,limit,signal);
   let count = 0;
   let pageToken: string | undefined;
   for (let page = 0; page < 10; page++) {
@@ -54,7 +131,7 @@ async function reserveDailyCall(principal: Principal, signal?: AbortSignal): Pro
     count += prior.files?.length || 0;
     const known = countedBySubject.get(principal.sub);
     if (Math.max(count, known?.day === day ? known.count : 0) >= limit) {
-      throw new AppError(429, `Your daily AI limit of ${limit} calls is reached. Try again tomorrow (UTC).`, "DAILY_AI_LIMIT");
+      throw new DailyQuotaError(limit, Date.parse(day + "T00:00:00.000Z") + 86_400_000);
     }
     pageToken = prior.nextPageToken;
     if (!pageToken) break;

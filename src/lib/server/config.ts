@@ -34,10 +34,24 @@ export function googleCredentials() {
   return { clientId, clientSecret, redirectUri: `${appOrigin()}/api/auth/callback` };
 }
 
+// These public values can change after the client was built. Read them by name on each request.
+const runtimeValue = (name: string) => process.env[name];
+
+export function pickerConfig() {
+  const keyName = "NEXT_PUBLIC_GOOGLE_PICKER_API_KEY", idName = "NEXT_PUBLIC_GOOGLE_APP_ID";
+  const apiKey = runtimeValue(keyName), appId = runtimeValue(idName);
+  const privateValues = ["GOOGLE_CLIENT_SECRET", "SESSION_SECRET", "NVIDIA_API_KEY", "MARGIN_WORKER_SECRET"].map(runtimeValue);
+  const missing: string[] = [];
+  if (!apiKey || /[\s\p{Cc}]/u.test(apiKey) || privateValues.includes(apiKey)) missing.push(keyName);
+  if (!appId || !/^[0-9]+$/.test(appId) || !/[1-9]/.test(appId) || privateValues.includes(appId)) missing.push(idName);
+  return { missing, picker: !missing.length && apiKey && appId ? { apiKey, appId } : null };
+}
+
 export function setupMissing(): string[] {
   const required = ["APP_ORIGIN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
-    "SESSION_SECRET", "NEXT_PUBLIC_GOOGLE_PICKER_API_KEY", "NEXT_PUBLIC_GOOGLE_APP_ID", "NVIDIA_API_KEY"];
+    "SESSION_SECRET", "NVIDIA_API_KEY"];
   const missing = required.filter((name) => !process.env[name]);
+  missing.push(...pickerConfig().missing);
   try { authorizedEmails(); } catch { missing.push("AUTHORIZED_GOOGLE_EMAILS"); }
   return missing;
 }

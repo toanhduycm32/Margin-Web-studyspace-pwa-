@@ -21,28 +21,55 @@ function loadPicker(): Promise<void> {
   return loading;
 }
 
-export async function openPdfPicker(accessToken: string, onPicked: (ids: string[]) => void): Promise<void> {
-  const apiKey = process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY;
-  const appId = process.env.NEXT_PUBLIC_GOOGLE_APP_ID;
-  if (!apiKey || !appId) throw new Error("Google Picker configuration is missing.");
-  await loadPicker();
+export type PickerGrant = { accessToken: string; picker: { apiKey: string; appId: string } };
+
+export function isPickerGrant(value: unknown): value is PickerGrant {
+  if (!value || typeof value !== "object" || "url" in value || Object.keys(value).length !== 2) return false;
+  const { accessToken, picker } = value as Partial<PickerGrant>;
+  return typeof accessToken === "string" && !!accessToken.trim() &&
+    !!picker && typeof picker === "object" && Object.keys(picker).length === 2 &&
+    typeof picker.apiKey === "string" && !!picker.apiKey && !/[\s\p{Cc}]/u.test(picker.apiKey) &&
+    typeof picker.appId === "string" && /^[0-9]+$/.test(picker.appId) && /[1-9]/.test(picker.appId);
+}
+
+export async function openPdfPicker(grant: PickerGrant, mode: "upload" | "drive", signal: AbortSignal): Promise<string[]> {
+  const { accessToken, picker: { apiKey, appId } } = grant;
+  if (signal.aborted) return [];
+  let cancelled: () => void = () => {};
+  const stopLoading = new Promise<void>(resolve => { cancelled = resolve; });
+  signal.addEventListener("abort", cancelled, { once: true });
+  try {
+    await Promise.race([loadPicker(), stopLoading]);
+  } finally { signal.removeEventListener("abort", cancelled); }
+  if (signal.aborted) return [];
   const picker = (window as PickerWindow).google?.picker;
   if (!picker) throw new Error("Google Picker is unavailable.");
-  const docs = new picker.DocsView().setMimeTypes("application/pdf").setIncludeFolders(false);
-  new picker.PickerBuilder()
-    .setLocale("vi")
-    .addView(docs)
-    .addView(new picker.DocsUploadView())
-    .setOAuthToken(accessToken)
-    .setDeveloperKey(apiKey)
-    .setAppId(appId)
-    .setOrigin(window.location.origin)
-    .setCallback((event: Record<string, unknown>) => {
-      if (event[picker.Response.ACTION] !== picker.Action.PICKED) return;
-      const documents = event[picker.Response.DOCUMENTS];
-      if (!Array.isArray(documents)) return;
-      const ids = documents.map((item: Record<string, unknown>) => item[picker.Document.ID])
-        .filter((id: unknown): id is string => typeof id === "string");
-      if (ids.length) onPicked(ids);
-    }).build().setVisible(true);
+  const view = mode === "upload" ? new picker.DocsUploadView() :
+    new picker.DocsView().setMimeTypes("application/pdf").setIncludeFolders(false);
+  return new Promise((resolve, reject) => {
+    let closed = false;
+    const stop = () => finish([]);
+    function finish(ids: string[] | null) {
+      if (closed) return;
+      closed = true;
+      signal.removeEventListener("abort", stop);
+      dialog.dispose?.();
+      if (ids) resolve(ids);
+      else reject(new Error("Chưa xác nhận được tệp. Nếu đã tải lên, hãy chọn lại từ Drive."));
+    }
+    const dialog = new picker.PickerBuilder().setLocale("vi").addView(view)
+      .setOAuthToken(accessToken).setDeveloperKey(apiKey).setAppId(appId)
+      .setOrigin(window.location.origin)
+      .setCallback((event: Record<string, unknown>) => {
+        const action = event[picker.Response.ACTION];
+        if (action === picker.Action.CANCEL) return stop();
+        if (action !== picker.Action.PICKED) return;
+        const docs = event[picker.Response.DOCUMENTS];
+        const ids = Array.isArray(docs) ? docs.map(d => d?.[picker.Document.ID])
+          .filter((v): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{8,160}$/.test(v)) : [];
+        finish(ids.length ? [...new Set(ids)] : null);
+      }).build();
+    signal.addEventListener("abort", stop, { once: true });
+    dialog.setVisible(true);
+  });
 }

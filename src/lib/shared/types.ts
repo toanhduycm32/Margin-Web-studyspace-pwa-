@@ -4,7 +4,7 @@ export type DocumentRecord = {
   name: string;
   importedAt: string;
   importedMd5: string;
-  progress: { page: number; offset: number; updatedAt: string };
+  progress: { page: number; offset: number; updatedAt: string; sourceMd5?: string; revision?: string; version?: number; op?: string };
 };
 
 export type LibraryItem = {
@@ -53,7 +53,7 @@ export type QuizQuestionV2 = {
   knowledgeTarget?: string;
   assessmentObjective?: string;
   clinicalCase?: string;
-  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related"; spanId?: string }>;
+  sourceLocations?: Array<{ startPage: number; endPage: number; excerpt: string; truncated?: boolean; role?: "related"; spanId?: string; optionIndices?: number[] }>;
   grounding?: "pdf" | "clinical_research";
   externalSources?: EvidenceReference[];
   professionalCheck?: { url: string; contribution: string; support: string };
@@ -135,11 +135,16 @@ export type ProfessionalNote = EvidenceReference & {
 
 export type GenerationOperation = {
   academicProfile?: AcademicProfile;
-  schema: 1; id: string; subject: string; documentId: string; sourceMd5: string;
+  schema: 1 | 2;
+  sectionQuiz?: import("./section-quiz").Contract;
+  headSignature?: string;
+  sectionReading?: { projection?: "required-v1"; evidenceDigest?: string; root: string; scope: string; at: number; digest: string; revision: string };
+  id: string; subject: string; documentId: string; sourceMd5: string;
   kind: "summary" | "quiz"; startedAt: string;
   understandingFormat?: "source-spans-v1";
   quizPlan?: "coherent-quiz-v1";
   executionPlan?: import("./limits").NemotronLearningPlan;
+  quizEvidence?: "option-quotes-v1";
   quizProfile?: typeof import("./limits").ADAPTIVE_QUIZ_PROFILE | typeof import("./limits").BOUNDED_QUIZ_PROFILE;
   quizBudget?: import("./quiz-budget").QuizBudget;
   summaryVerification?: 1;
@@ -151,6 +156,8 @@ export type GenerationIntent = "fresh" | "resume";
 export type RecoverableGeneration = Pick<GenerationOperation, "id" | "kind" | "sourceMd5">;
 
 export type ArtifactRecord = {
+  sectionSignature?: string;
+  sectionProof?: { scope: string; manifest: string; links: { slot: string; role: string; decision: string; objective: string }[] };
   professionalNotes?: ProfessionalNote[];
   assessmentReview?: {
     clinical: number;
@@ -197,6 +204,8 @@ export type ArtifactRecord = {
 };
 
 export type AttemptRecord = {
+  intent?: string;
+  binding?: string;
   schema: 1 | 2;
   id: string;
   artifactId: string;

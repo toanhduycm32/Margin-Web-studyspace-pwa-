@@ -25,14 +25,15 @@ export async function cleanupCompletedOperation(accessToken: string, input: {
       artifact.coveredThroughPage !== artifact.pageCount) {
     throw new AppError(409, "Chỉ dọn bản ghi tạm sau khi học liệu hoàn chỉnh đã lưu đúng PDF.");
   }
+  // A section ledger is durable proof and its head anchors future readback.
+  if (artifact.sectionProof) return { deleted: 0, failed: 0 };
   const scope = { operationId: input.operationId, documentId: input.documentId, sourceMd5: input.sourceMd5 };
   const batchSize = 100;
-  const deadline = Date.now() + 15_000;
   const steps = new Map<string, AppDataMeta>();
   const heads = new Map<string, AppDataMeta>();
   let pageToken: string | undefined;
   // Collect before deleting so removing records cannot shift a Drive cursor.
-  for (let page = 0; page < 5 && Date.now() < deadline; page++) {
+  for (let page = 0; page < 5; page++) {
     const result = await listAppData(accessToken, { operationId: scope.operationId,
       documentId: scope.documentId, pageSize: 200, pageToken });
     for (const file of result.files || []) {
@@ -43,10 +44,10 @@ export async function cleanupCompletedOperation(accessToken: string, input: {
     pageToken = result.nextPageToken;
     if (!pageToken || steps.size >= batchSize) break;
   }
-  const result = await deleteRecords(accessToken, [...steps.values()].slice(0, batchSize), scope, deadline);
-  if (pageToken || result.deleted < steps.size || result.failed || Date.now() >= deadline) return { ...result, pending: true };
+  const result = await deleteRecords(accessToken, [...steps.values()].slice(0, batchSize), scope);
+  if (pageToken || result.deleted < steps.size || result.failed) return { ...result, pending: true };
   // Keep the generation head discoverable for another cleanup while work remains.
-  const removedHeads = await deleteRecords(accessToken, [...heads.values()].slice(0, batchSize), scope, deadline);
+  const removedHeads = await deleteRecords(accessToken, [...heads.values()].slice(0, batchSize), scope);
   return { deleted: result.deleted + removedHeads.deleted, failed: removedHeads.failed,
     ...(removedHeads.deleted < heads.size ? { pending: true as const } : {}) };
 }
@@ -64,10 +65,10 @@ async function temporaryFiles(accessToken: string, scope: OperationScope) {
   return files.filter((meta) => inScope(meta, scope));
 }
 
-async function deleteRecords(accessToken: string, owned: AppDataMeta[], scope: OperationScope, deadline = Infinity) {
+async function deleteRecords(accessToken: string, owned: AppDataMeta[], scope: OperationScope) {
   let deleted = 0;
   let failed = 0;
-  for (let offset = 0; offset < owned.length && Date.now() < deadline; offset += 5) {
+  for (let offset = 0; offset < owned.length; offset += 5) {
     const settled = await Promise.allSettled(owned.slice(offset, offset + 5).map((meta) =>
       deleteTemporaryAppData(accessToken, meta, scope)));
     for (const result of settled) { if (result.status === "fulfilled") deleted++; else failed++; }

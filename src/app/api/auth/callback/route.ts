@@ -18,8 +18,7 @@ export async function GET(request: Request) {
     if (picker) outcome = "picker-failed";
     if (!code || url.searchParams.has("error")) throw new Error("OAuth code is missing.");
     if (picker) {
-      const { session, renewed } = await readSession(request);
-      if (picker.sub !== session.sub || picker.connectedAt !== session.connectedAt) throw new Error("Account changed.");
+      const { session, renewed } = await readSession(request, picker);
       const token = await exchangePickerCode(code, verifier, session.sub);
       if (token === session.accessToken) throw new Error("Expected a separate Picker token.");
       cookies.push(pickerCookie(session, token));

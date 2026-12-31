@@ -1,4 +1,5 @@
 import type { QuestionGroup } from "@/lib/shared/learning-navigation";
+import type { PracticeQuestion } from "@/lib/shared/quiz-view";
 import type { ArtifactRecord, QuizQuestion } from "@/lib/shared/types";
 
 // A partial quiz may have exhausted its essential queue without testing
@@ -13,13 +14,13 @@ export function otherQuizGaps(artifact: Pick<ArtifactRecord, "educationalCoverag
   return missing.length === coverage.planned - coverage.covered - coverage.remaining.length ? missing : [];
 }
 
-function isClinicalQuestion(question: QuizQuestion): boolean {
+function isClinicalQuestion(question: QuizQuestion | PracticeQuestion): boolean {
   return ("assessmentCategory" in question && question.assessmentCategory === "clinical") ||
     ("clinicalCase" in question && Boolean(question.clinicalCase)) ||
     ("grounding" in question && question.grounding === "clinical_research");
 }
 
-export function quizPracticeNavigation(questions: QuizQuestion[], questionGroups: QuestionGroup[], activeGroup: number,
+export function quizPracticeNavigation(questions: (QuizQuestion|PracticeQuestion)[], questionGroups: QuestionGroup[], activeGroup: number,
   savedTopic: string, graded: boolean) {
   const groups = questionGroups.map((group, index) => {
     const hideTopics = !graded && group.indices.some((questionIndex) => isClinicalQuestion(questions[questionIndex]));

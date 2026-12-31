@@ -86,7 +86,7 @@ function evidenceRevision(item: Question) {
   return digestOf([...new Set(locations)].sort());
 }
 
-function judgment(row: ReturnType<typeof reviewRecord>, item: Question, pdf: string, work: Work, evidenceRepair: boolean): Judgment {
+function judgment(row: ReturnType<typeof reviewRecord>, item: Question, pdf: string, work: Pick<Work, "notes">, evidenceRepair: boolean): Judgment {
   const problem = (reason: string, method?: Correction["method"]) => ({ issue: { reason, method } });
   if (!row || !text(row.reason)) return problem("Thiếu xác nhận độc lập.");
   if (row.status === "repair" && text(row.method) && Object.hasOwn(correctionMethods, row.method))
@@ -117,6 +117,11 @@ function judgment(row: ReturnType<typeof reviewRecord>, item: Question, pdf: str
       professionalCheck: { url: note.url, contribution: note.relationship, support: row.externalQuote } };
   }
   return { proof: row.proof };
+}
+
+// Same field, enumeration and clinical counterfactual gates for pre-bound slots.
+export function sectionJudgment(row: unknown, item: Question, pdf: string, notes: Work["notes"]) {
+  return judgment(reviewRecord(row), item, pdf, { notes }, true);
 }
 
 async function examine(input: Input, items: Question[], other: QuizQuestion[], challenge?: string,
