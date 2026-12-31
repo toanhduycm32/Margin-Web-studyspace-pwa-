@@ -32,7 +32,11 @@ export async function PATCH(request: Request, context: Context) {
     const { id } = await context.params;
     const body = await request.json().catch(() => null) as { page?: unknown; offset?: unknown; op?: unknown; version?: unknown; revision?: unknown; sourceMd5?: unknown } | null;
     if (typeof body?.page !== "number" || typeof body?.offset !== "number") throw new AppError(400, "Invalid reading position.");
-    const progress = await setProgress(session.accessToken, id, body.page, body.offset, body, session.sub);
+    const progress = await setProgress(session.accessToken, id, body.page, body.offset, body, session.sub).catch(err=>{
+      console.warn("Reading position update failed", err instanceof AppError ? err.status : 502,
+        err instanceof AppError ? err.code ?? "drive" : "storage");
+      throw err;
+    });
     return Response.json({ saved: true, progress });
   });
 }

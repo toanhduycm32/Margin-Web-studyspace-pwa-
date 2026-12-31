@@ -147,8 +147,10 @@ export async function setProgress(accessToken: string, sourceId: string, page: n
       record.schema !== 1 || record.sourceId !== sourceId) throw new AppError(412, "PDF đã đổi. Hãy tải lại.");
   const prior = record.progress;
   if (prior.op === expected.op && prior.page === page && prior.offset === offset && prior.revision === file.version && prior.sourceMd5===file.md5Checksum) return prior;
-  if ((prior.version ?? 0) !== expected.version || !headers.etag || headers.etag.startsWith("W/"))
-    throw new AppError(409, "Chưa thể ghi an toàn. Hãy tải lại vị trí.");
+  if ((prior.version ?? 0) !== expected.version)
+    throw new AppError(409, "Vị trí đã đổi trên thiết bị khác.", "POSITION_CHANGED");
+  if (!headers.etag || headers.etag.startsWith("W/"))
+    throw new AppError(409, "Drive chưa xác nhận phiên bản vị trí.", "POSITION_VALIDATOR");
   const progress = { page, offset, op: expected.op, version: (prior.version || 0) + 1,
     revision: file.version, sourceMd5: file.md5Checksum, updatedAt: new Date().toISOString() };
   await updateAppData(accessToken, meta.id, { ...record, progress }, headers.etag);

@@ -4,6 +4,7 @@ import { vietnameseMessage } from "@/lib/shared/messages";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, ApiError, checkConnection, sessionLostEvent, downloadRuntime, enableJournal, journeyChoices, linkImport, observe } from "@/lib/client/api";
+import { uploadDevicePdf } from "@/lib/client/device-pdf";
 import { isPickerGrant, openPdfPicker } from "@/lib/client/picker";
 import type { LibraryItem } from "@/lib/shared/types";
 
@@ -34,6 +35,20 @@ export default function Home() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const [choose,setChoose]=useState<((input:File|"picker")=>void)|null>(null);
+  function selectDevice(turn:AbortController){
+    return new Promise<File|"picker"|null>(resolve=>{
+      function done(value:File|"picker"|null){
+        turn.signal.removeEventListener("abort",cancel);
+        setChoose(null);
+        resolve(value);
+      }
+      function cancel(){done(null)}
+      turn.signal.addEventListener("abort",cancel,{once:true});
+      if (turn.signal.aborted) cancel();
+      else setChoose(()=>done);
+    });
+  }
   const active = useRef<AbortController | null>(null);
   const connection = useRef("");
   const cursors=useRef(new Set<string>());
@@ -193,7 +208,12 @@ export default function Home() {
       }
       if (!isPickerGrant(grant)) throw new Error("Chưa nhận đủ thông tin chọn PDF. Hãy tải lại trang và chọn lại.");
       observe("picker_open");
-      const ids = await openPdfPicker(grant, mode, turn.signal).catch(() => {
+      const selection = mode==="upload" ? await selectDevice(turn) : "picker";
+      if (!selection) return;
+      await guard(turn);
+      if(selection!=="picker")setBusy("upload");
+      const ids = selection!=="picker" ? [await uploadDevicePdf(selection,grant.accessToken,turn.signal)] :
+        await openPdfPicker(grant, mode, turn.signal).catch(() => {
         throw new Error("Chưa mở hoặc xác nhận được tệp. Nếu đã tải lên, hãy chọn lại từ Drive.");
       });
       await guard(turn);
@@ -254,7 +274,7 @@ export default function Home() {
 
   if (auth === "loading") return <main className="center-screen"><div className="mark small">M</div><p>Đang mở Margin…</p></main>;
   if (auth === "setup") return <main className="center-screen setup-screen"><div className="mark">M</div><h1>Ứng dụng chưa sẵn sàng.</h1><p>Kết nối Google và dịch vụ học tập chưa được thiết lập đầy đủ.</p><p className="quiet">Vui lòng liên hệ người quản lý để hoàn tất kết nối.</p></main>;
-  if (auth === "signed-out") return <main className="welcome"><div className="welcome-inner"><div className="wordmark"><span className="mark small">M</span>Margin</div><div className="welcome-copy"><span className="eyebrow">KHÔNG GIAN HỌC TẬP</span><h1>Hiểu sâu kiến thức.<br/>Vững vàng mỗi bài học.</h1><p>Đọc giáo trình, hiểu các cơ chế và luyện trắc nghiệm bằng tiếng Việt. Tài liệu và học liệu nằm trong Google Drive riêng của bạn.</p><button className="button primary" onClick={() => void connect()} disabled={!!busy}>{busy === "connect" ? "Đang kết nối…" : "Tiếp tục với Google"}</button>{notice && <p className="inline-notice">{notice}</p>}{error && <p className="inline-error" role="alert">{vietnameseMessage(error)}</p>}</div><div className="welcome-foot">Một nơi tập trung cho việc học.</div></div></main>;
+  if (auth === "signed-out") return <main className="welcome"><div className="welcome-inner"><div className="wordmark"><span className="mark small">M</span>Margin</div><div className="welcome-copy"><span className="eyebrow">KHÔNG GIAN HỌC TẬP</span><h1>Hiểu sâu kiến thức.<br/>Vững vàng mỗi bài học.</h1><p>Đọc giáo trình, hiểu các cơ chế và luyện trắc nghiệm bằng tiếng Việt. PDF được lưu trong Google Drive riêng của bạn. Margin lưu tiến độ tạo đề và bài làm theo tài khoản trên máy chủ.</p><button className="button primary" onClick={() => void connect()} disabled={!!busy}>{busy === "connect" ? "Đang kết nối…" : "Tiếp tục với Google"}</button>{notice && <p className="inline-notice">{notice}</p>}{error && <p className="inline-error" role="alert">{vietnameseMessage(error)}</p>}</div><div className="welcome-foot">Một nơi tập trung cho việc học.</div></div></main>;
 
   const filtered = documents.filter((item) => item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   const pickerMissing = missingPicker(missing);
@@ -265,8 +285,15 @@ export default function Home() {
       <button className="button primary" onClick={() => void pickPdf("upload")} disabled={!!busy || pickerMissing}>Tải PDF từ thiết bị</button>
       <button className="button secondary" onClick={() => void pickPdf()} disabled={!!busy || pickerMissing}>Chọn từ Drive</button>
     </div></div>
+    {choose && <div className="quiet-banner">
+      <p>Chọn một tệp PDF để lưu vào Google Drive của bạn và mở trong Margin.</p>
+      <input type="file" aria-label="Chọn PDF từ thiết bị" accept="application/pdf,.pdf"
+        onChange={event=>{ const file=event.target.files?.[0]; if(file)choose(file); }} />
+      <button className="text-link" onClick={()=>choose("picker")}>Dùng trình chọn Google</button>
+    </div>}
+    {busy === "upload" && <p role="status">Đang tải PDF lên Drive…</p>}
     {busy === "import" && <p role="status">Đang kiểm tra từng tệp trên Drive…</p>}
-    {(busy==="import" || busy==="picker" || busy==="more") && <button className="text-link" onClick={stop}>Dừng chờ</button>}
+    {(busy==="import" || busy==="upload" || busy==="picker" || busy==="more") && <button className="text-link" onClick={stop}>Dừng chờ</button>}
     {!!pending.length && <div className="quiet-banner">Còn {pending.length} tệp chưa xác nhận.
       {pending.map(fileId=><button key={fileId} className="text-link" disabled={!!busy} onClick={()=>void importPicked([fileId])}>Thử lại …{fileId.slice(-7)}</button>)}
       <button className="button secondary" disabled={!!busy} onClick={() => void importPicked(pending)}>Hoàn tất nhập</button>

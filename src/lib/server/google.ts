@@ -1,9 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DriveFile } from "@/lib/shared/types";
 import { googleCredentials } from "./config";
 import { AppError } from "./errors";
-import { readJsonBody } from "./body";
+import { readBodyBytes } from "./body";
 import { MAX_LEARNING_RECORD_BYTES } from "@/lib/shared/limits";
 
 export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -226,10 +226,26 @@ export async function findAppData(accessToken: string, name: string, options: { 
 export async function readAppData<T>(accessToken: string, id: string, headers?: { etag?: string }): Promise<T> {
   if (!/^[A-Za-z0-9_-]{8,160}$/.test(id)) throw new AppError(400, "Invalid data record ID.");
   const response = await driveFetch(accessToken, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`);
-  if (headers) headers.etag = response.headers.get("etag") || undefined;
-  try { return await readJsonBody<T>(response, MAX_LEARNING_RECORD_BYTES); }
+  try {
+    const bytes = await readBodyBytes(response, MAX_LEARNING_RECORD_BYTES);
+    if (headers) {
+      headers.etag = response.headers.get("etag") || undefined;
+      // Media downloads may omit validators. Bind the metadata validator to
+      // the very same bytes before allowing a conditional position update.
+      if (!headers.etag || headers.etag.startsWith("W/")) {
+        const meta = await driveFetch(accessToken, "https://www.googleapis.com/drive/v3/files/" +
+          encodeURIComponent(id) + "?fields=id,md5Checksum,trashed");
+        const current = await meta.json() as {id?:string;md5Checksum?:string;trashed?:boolean};
+        if (current.id !== id || current.trashed || current.md5Checksum !== createHash("md5").update(bytes).digest("hex"))
+          throw new AppError(409, "Vị trí đã đổi. Hãy tải lại trang.", "POSITION_CHANGED");
+        headers.etag = meta.headers.get("etag") || undefined;
+      }
+    }
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  }
   catch (error) {
     if (error instanceof AppError && error.status === 413) throw new AppError(413, "Stored learning record is too large.");
+    if (error instanceof AppError) throw error;
     throw new AppError(502, "Stored learning record is damaged or could not be fully downloaded. Retry shortly.");
   }
 }
