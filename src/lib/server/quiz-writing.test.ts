@@ -244,3 +244,57 @@ it.each(["Q03","Q05"] as const)("standalone-3 %s keeps an adjacent qualification
   for(const control of ["near","shared"] as const)
     expect(make(false,true,"complete",control)).not.toBe(make(true,true,"complete",control));
 });
+
+it.each(["Q03","Q05"] as const)("standalone-3 %s separates shared metadata from a distinct qualifying passage",lane=>{
+  const t={...task(lane),id:"blind-"+lane,ids:[lane+"-fresh"],quizEdition:"standalone-3" as const};
+  function run(flip:boolean,reverseFacts:boolean,reverseLinks:boolean,pad=20500,xSize=27000){
+    const rows=[
+      ["T","Mẫu khay K đạt khi nhiệt lúc giao không vượt 12°C. Cột màu của tem khay K dùng để sắp hồ sơ.","A","Khay K",68000],
+      ["X",flip?"Khay K có niêm bạc được tiếp nhận theo tuyến mẫu này.":"Khay K có niêm bạc phải chuyển ngoài tuyến nhận mẫu.","A","Khay K",xSize],
+      ["C","Dụng cụ bàn tím ghi số lượng lúc rời kho.","A","Kiểm kho",pad],
+      ["D","Biên bản khay K lập tối đa 25 phút trước giao.","B","Thời hạn",67500],
+      ["E","Cuối ca kho kiểm tổng số dụng cụ bàn tím.","B","Kiểm kho",pad]
+    ] as const;
+    const blocks=rows.map(([id,text,owner,h,n],i)=>({...c.blocks[0],id:"source-"+id,page:i+1,
+      text:text+" ".repeat(n),owner,headings:[h],kind:"body" as const}));
+    const book={...c,blocks,regions:[{...c.regions[0],id:"A",title:"Bàn giao",level:0 as const,start:0,end:3},
+      {...c.regions[1],id:"B",title:"Đối chiếu",level:0 as const,start:3,end:5}]};
+    const facts=rows.map(([id,text,group])=>({id:String(id),text:String(text),group,sources:["source-"+id]}));
+    facts.push({id:"N",group:"A",text:"Cột màu của tem khay K dùng để sắp hồ sơ.",sources:["source-T"]});
+    const links=[{text:"Xác định tuyến nhận khay K.",condition:"Dựa vào nhiệt độ và tuổi biên bản.",facts:["T","D"]},
+      {text:"Đối chiếu số lượng dụng cụ.",condition:"Sổ kho của ca.",facts:["C","E"]}];
+    if(reverseFacts)facts.reverse();
+    if(reverseLinks)links.reverse();
+    const input={facts,links,missing:["mục khác chưa đối chiếu"]};
+    const w=directPacket(book,t,input,"fixture");
+    expect(Buffer.byteLength(w.serialized)).toBeLessThanOrEqual(188272);
+    const data=JSON.parse(w.prompt.split("\n").at(-1)!);
+    expect(JSON.stringify(JSON.parse(w.serialized).messages)).toContain(JSON.stringify(w.prompt));
+    expect(data.missing).toEqual(input.missing);
+    expect(data.omittedFacts).toBe(facts.length-data.facts.length);
+    expect(data.omittedLinks).toBe(links.length-data.links.length);
+    for(const [i,row] of data.facts.entries()){
+      const original=facts.find(f=>f.id===w.map.facts[i])!;
+      expect(row[3].map((k:string)=>w.map.addresses[data.passages.findIndex(([p]:string[])=>p===k)])).toEqual(original.sources);
+    }
+    for(const [i,row] of data.passages.entries())expect(row[3]).toBe(blocks.find(b=>b.id===w.map.addresses[i])!.text);
+    for(const l of data.links)for(const ref of l[2])expect(data.facts.some(([id]:string[])=>id===ref)).toBe(true);
+    expect(w.map.facts).toEqual(expect.arrayContaining(["T","D"]));
+    expect(data.links[0][2].map((k:string)=>w.map.facts[data.facts.findIndex(([id]:string[])=>id===k)])).toEqual(["T","D"]);
+    return w;
+  }
+  const first=run(false,false,false);
+  expect(first.map.facts).toContain("X");
+  expect(first.map.coverage?.omittedLinks).toBe(1);
+  for(const rf of [true,false])for(const rl of [true,false]){
+    const w=run(false,rf,rl),changed=run(true,rf,rl);
+    expect(w.map.addresses).toEqual(first.map.addresses);
+    expect(changed.map.addresses).toEqual(w.map.addresses);
+    expect(changed.serialized).not.toBe(w.serialized);
+    expect(run(false,rf,rl).serialized).toBe(w.serialized);
+  }
+  expect(run(false,false,false,500).map.coverage).toMatchObject({omittedFacts:0,omittedLinks:0});
+  const tooLarge=run(false,false,false,20500,70000);
+  expect(tooLarge.map.addresses).not.toContain("source-X");
+  expect(tooLarge.map.coverage).toMatchObject({omittedFacts:1,omittedLinks:0});
+});

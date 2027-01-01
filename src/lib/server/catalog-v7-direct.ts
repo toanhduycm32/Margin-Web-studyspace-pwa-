@@ -259,12 +259,16 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
       // A neutral qualification can have no vocabulary in common. Use
       // adjacency only for an unambiguous physical neighbour in that case.
       const adjacent=best===0&&distance===1&&nearest===1;
-      if(owner&&(ties===1||best===4||adjacent||priority(f.text)))
+      // A fact citing only the premise adds no physical evidence. Leave it
+      // in the ordinary queue so it cannot displace a distinct passage.
+      if(!owner||f.sources.every(id=>owner.passages.has(id)))continue;
+      if(ties===1||best===4||adjacent||priority(f.text))
         owner.extras.push({id:f.id,score:best+priority(f.text),distance});
     }
     // Promote just the strongest qualification per decision. Remaining
     // facts still compete in the ordinary alternating lesson queues.
-    for(const d of decisions)d.extras.sort((a,b)=>b.score-a.score||a.distance-b.distance);
+    for(const d of decisions)d.extras.sort((a,b)=>
+      b.score-a.score||a.distance-b.distance||(a.id<b.id?-1:a.id>b.id?1:0));
     decisions.sort((a,b)=>(b.extras[0]?.score??-1)-(a.extras[0]?.score??-1));
     bundles.length=0;
     for(const {ids,extras} of decisions){
