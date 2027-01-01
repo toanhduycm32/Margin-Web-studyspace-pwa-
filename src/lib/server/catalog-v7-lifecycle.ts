@@ -1,3 +1,4 @@
+import {gradableSlots,sourceWarnings} from "../shared/quiz-display";
 import {statSync} from "node:fs";
 import {randomUUID,createHash} from "node:crypto";
 import {hostname} from "node:os";
@@ -1417,7 +1418,13 @@ export function view7(db:DB,op:Op,journal=false){
   const fenced=plan.authoring?fencedCards(db,op,c,plan):[];
   const delivered=[...stored,...fenced];
   const displayCount=direct?all.filter(s=>s.state==="published").length:0;
+  const variants=new Map(all.filter(s=>s.issue==="conflicting-author-versions"||s.issue==="repeated-author-id")
+    .map(s=>[s.id,s.issue]));
   const delivery=direct?{
+    ...(op.kind==="quiz"?{gradableAssigned:gradableSlots(plan.tasks.flatMap(t=>t.ids),all,stored)}:{}),
+    ...(plan.quizEdition==="standalone-3"?{limitedPackets:Number(db.prepare(`SELECT count(*) n FROM study_v7_event
+      WHERE op=? AND kind='intent' AND json_extract(detail,'$.lane') IN ('Q03','Q05')
+      AND (json_extract(detail,'$.coverage.omittedFacts')>0 OR json_extract(detail,'$.coverage.omittedLinks')>0)`).get(op.id)!.n)}:{}),
     assigned:plan.target,received:Number(db.prepare(`SELECT coalesce(sum(json_extract(detail,'$.received')),0) n
       FROM study_v7_event WHERE op=? AND kind='persist'`).get(op.id)!.n),
     saved:stored.length,visible:delivered.length,visibleAssigned:displayCount,
@@ -1457,6 +1464,7 @@ export function view7(db:DB,op:Op,journal=false){
     return {...card,gradable:!!question.gradable,extra:!slot,authorId:question.authorId,
       ...(plan.authoring?{slot,fenced:index>=stored.length,
         gradeReason:index>=stored.length?"Phản hồi sau khi khóa lượt, chỉ xem.":question.gradable?undefined:"Thiếu lựa chọn hoặc khóa rõ ràng."}:{}),
+      ...(op.kind==="quiz"?{sourceWarningIds:sourceWarnings(question.options),variant:slot?variants.get(slot):undefined}:{}),
       hasSource:question.options.length>0&&question.options.every(option=>option.sources.length>0&&
         !(option as {unmappedSources?:boolean}).unmappedSources),
       ...(question.gradable?{}:{explanation:question.explanation,

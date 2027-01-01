@@ -20,3 +20,65 @@ export function quizWriting(role:Role,ids:string[]){
     'Chỉ trả JSON {"items":[{"id":"…","stem":"…?","complexity":"…","options":[{"text":"…","correct":true,"rationale":"…","sources":["P1"]},{"text":"…","correct":false,"rationale":"…","sources":["P2"]},{"text":"…","correct":false,"rationale":"…","sources":["P1"]},{"text":"…","correct":true,"rationale":"…","sources":["P2"]}],"explanation":"…"}]}. Thay mọi giá trị mẫu. Đóng mảng options trước explanation. Kiểm lại từng ID và cấu trúc trước khi in một lần.'
   ];
 }
+
+// The evidence below is fictional and stays outside the learner's bank.
+const lessons:Record<Role,{rules:string[];stem:string;explanation:string;choices:[string,boolean,string,number[]][];test:string}>={
+  Q01:{
+    rules:["Mẫu T hợp lệ dưới 5 phút tính từ khi lấy."],
+    stem:"Các mẫu T được bảo quản giống nhau. Những mẫu nào còn hợp lệ khi xét thời gian từ lúc lấy đến lúc đo?",
+    explanation:"Thời gian tính từ lúc lấy và không được chạm mốc 5 phút.",
+    choices:[["Đo sau 4 phút",true,"4 nhỏ hơn 5",[1]],["Đo sau 5 phút",false,"Đúng 5 đã chạm biên",[1]],
+      ["Đo sau 4,5 phút",true,"4,5 vẫn dưới 5",[1]],["Đo sau 6 phút",false,"6 vượt biên",[1]]],
+    test:"Một mục. Thử đổi dưới thành tối đa, mốc 5 sẽ được nhận. Kiểm đơn vị và ngoại lệ."
+  },
+  Q02:{
+    rules:["Ở trạng thái ổn định van V mở khi và chỉ khi áp lực vượt 8 kPa. Đèn báo sáng khi và chỉ khi van mở."],
+    stem:"Áp lực trên van V tăng từ 7 lên 8 rồi lên 9 kPa. Hệ ổn định sau mỗi lần tăng. Những mô tả nào đúng?",
+    explanation:"Áp lực quyết định van, van quyết định đèn.",
+    choices:[["Ở 7 kPa đèn sáng",false,"Áp lực thấp nên van đóng và đèn tắt",[1]],
+      ["Ở 8 kPa van đóng",true,"Chưa vượt ngưỡng mở",[1]],["Ở 8 kPa đèn tắt",true,"Van đóng nên đèn không sáng",[1]],
+      ["Ở 9 kPa đèn sáng",true,"Vượt ngưỡng làm van mở và đèn sáng",[1]]],
+    test:"Một bài. Kiểm chiều cơ chế. Nếu chỉ biết van mở kéo theo đèn sáng thì khi van đóng không thể suy ra đèn tắt."
+  },
+  Q03:{
+    rules:["Chỉ chấp nhận số đo từ máy đã hiệu chuẩn.","Với máy hợp lệ, nhận mẫu khi và chỉ khi số đo từ 8 đơn vị."],
+    stem:"Phòng đo xét trạng thái hiệu chuẩn và số đo cùng đơn vị. Những mẫu nào thỏa cả hai tiêu chuẩn nhận?",
+    explanation:"Phải đồng thời đạt điều kiện máy và ngưỡng nhận.",
+    choices:[["Chưa hiệu chuẩn, đo 9",false,"Đủ ngưỡng nhưng máy chưa hợp lệ",[1,2]],
+      ["Đã hiệu chuẩn, đo 8",true,"Máy hợp lệ và đúng biên nhận",[1,2]],
+      ["Đã hiệu chuẩn, đo 7",false,"Máy hợp lệ nhưng thấp hơn ngưỡng",[1,2]],
+      ["Đã hiệu chuẩn, đo 9",true,"Máy hợp lệ và vượt ngưỡng",[1,2]]],
+    test:"Một quyết định cần ít nhất hai bài. Bỏ từng bài phải mất căn cứ giải đủ. Đổi từ 8 thành trên 8 làm mẫu đúng biên bị loại."
+  },
+  Q04:{
+    rules:["Thang giả lập R phân đau hết ngay khi ngừng kích thích vào nhóm X, còn đau ít nhất 2 phút vào nhóm Y. Nhóm X ghi mã 3 và hẹn lượt ngắn. Nhóm Y ghi mã 6 và hẹn lượt dài. Chỉ đánh dấu tái diễn nếu có ít nhất hai cơn."],
+    stem:"Người bệnh số 12 lần đầu đau khi thử kích thích. Cơn đau kéo dài 3 phút sau khi ngừng. Những nhận định nào phù hợp với thang R?",
+    explanation:"Thời gian đau sau thử quyết định phân nhóm và mã.",
+    choices:[["Diễn tiến thuộc nhóm Y",true,"Đau còn quá hai phút",[1]],["Hẹn lượt ngắn",false,"Đau không hết ngay nên không thuộc nhóm X",[1]],
+      ["Đánh dấu tái diễn",false,"Đây là cơn đầu tiên",[1]],["Phiếu cần ghi mã 6",true,"Nhóm đau kéo dài dùng mã 6",[1]]],
+    test:"Ca lâm sàng trong một bài. Đổi sang hết đau ngay thì đổi nhóm và mã. Đổi số phiếu không đổi khóa. Dùng các nhận định độc lập, tránh cặp loại trừ dễ đoán."
+  },
+  Q05:{
+    rules:["Ở ca ổn định, thang giả lập S cho xét nhánh M và N từ 18 tuổi, nhánh K từ 21 tuổi.","Trong các nhánh đủ tuổi, dấu Z loại M. N và K không có ngoại lệ khác. Ghi các nhánh còn lại. Đánh dấu xét lại nếu còn từ hai nhánh."],
+    stem:"Người bệnh 20 tuổi đã ổn định sau theo dõi, hiện có dấu Z. Khi lập phiếu S, những nhận định nào đúng?",
+    explanation:"Xét tuổi trước, sau đó áp dụng ngoại lệ.",
+    choices:[["Ghi nhánh M",false,"Đủ tuổi nhưng dấu Z loại M",[1,2]],["Ghi nhánh N",true,"Đủ tuổi và Z không loại N",[1,2]],
+      ["Loại K vì tuổi",true,"Chưa tới mốc 21",[1]],["Đánh dấu xét lại",false,"Chỉ N còn phù hợp",[1,2]]],
+    test:"Ca lâm sàng cần ít nhất hai bài. Bỏ quy tắc tuổi hoặc ngoại lệ đều không giải đủ. Bỏ dấu Z thì ghi thêm M và đánh dấu xét lại. Đổi tên người bệnh phải giữ khóa."
+  }
+};
+export function standaloneWriting(role:Role,ids:string[]){
+  const {rules,stem,choices,test}=lessons[role];
+  const example={stem,options:choices.map(([text,correct,rationale,refs])=>({
+    text,correct,rationale,sources:refs.map(n=>"P"+n)
+  })),explanation:lessons[role].explanation};
+  return [
+    "Output Gate og1 · "+role+" · Viết "+ids.length+" câu theo đúng thứ tự ids, mỗi ID một lần và một trọng tâm khác. Tự giải và sửa trong cùng lượt trước khi xuất.",
+    "Người học không nhìn thấy tài liệu. Nêu chủ thể, dữ kiện quyết định, thời điểm, điều kiện và câu hỏi trực tiếp. Nếu cần đọc bảng hay đoạn, chèn phần cần thiết. Giữ kiến thức cần nhớ cho người học. Không nêu sẵn kết luận. Thay lời dẫn trống bằng dữ kiện, giữ điều kiện có nghĩa như ‘Dựa trên áp lực đã đo’.",
+    "Ví dụ giả, không dùng lại dữ liệu hay mã. "+rules.map((r,i)=>"P"+(i+1)+" "+r).join(" "),
+    JSON.stringify(example),test,
+    "Chỉ dùng tiền đề đã so với nguyên văn. Kiểm missing, omittedFacts, omittedLinks và early. Không tuyên bố đã bao quát phần thiếu hay suy rằng không có ngoại lệ. Thu hẹp hoặc đổi câu hỏi đúng vai và ID, ghi giới hạn trong explanation.",
+    "Tự bác từng lựa chọn bằng nguồn. Kiểm đối tượng, cơ chế, thời điểm, đơn vị, dấu biên, ngoại lệ và chiều cần đủ. Bốn lựa chọn đồng dạng, chính xác hai hoặc ba đúng. Nếu sai số lượng hãy viết lại theo căn cứ rồi giải lại, không đảo cờ để đủ số. Nhiễu sát nghĩa, độ dài tương đương.",
+    'Chỉ trả JSON {"items":[…]}. Mỗi item gồm id, stem có dấu hỏi, complexity, options (bốn object, correct boolean), explanation ngoài mảng. Giải thích theo nội dung kể cả nhiễu vì thứ tự sẽ tráo. Chỉ ghi mã P thật trong sources của từng lựa chọn. Không lộ ID, mã nguồn, tên bài dẫn chiếu hay chữ cái đáp án trong lời văn. Kiểm lại từng khóa, từng ID rồi in một lần, không in nháp.'
+  ];
+}

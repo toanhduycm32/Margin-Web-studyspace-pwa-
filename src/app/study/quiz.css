@@ -44,3 +44,6 @@
   .study-quiz .practice-body>button{width:100%}
   .study-quiz .quiz-nav button{padding:8px 10px;font-size:.88rem}
 }
+
+.study-quiz .quiz-warning{display:block;margin-top:.4rem;font-size:.9em;color:#804514;white-space:normal;overflow-wrap:anywhere}
+.study-quiz .quiz-option>span:nth-of-type(2){min-width:0;overflow-wrap:anywhere}

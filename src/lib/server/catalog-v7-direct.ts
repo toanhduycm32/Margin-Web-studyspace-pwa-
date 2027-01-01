@@ -1,4 +1,4 @@
-import {quizWriting} from "./quiz-writing";
+import {quizWriting,standaloneWriting} from "./quiz-writing";
 import {repeatedExplanation} from "../shared/quiz-display";
 import type {Question} from "./autonomous-study-design";
 import {qualityModelBody,type Role} from "./autonomous-study-provider";
@@ -51,6 +51,8 @@ const checks:Record<Role,string>={
   Q05:"Ca lâm sàng phải qua cả hai phép thử. Bỏ từng bài phải làm mất căn cứ chọn đáp án đúng. Đổi đúng một dữ kiện ca phải đổi khóa. Ví dụ bài A cho P khi X và Q khi Y, bài B loại P nếu Z. Ca X,Y,Z có Q dùng được và P đủ tiêu chí đầu vào nhưng bị loại. Bỏ Z thì P dùng được. Chỉ hỏi X gắn với P là thiếu cả quyết định và bài B."
 };
 function authorInstructions(task:Task){
+  if(task.quizEdition==="standalone-3"&&task.ids.length&&task.lane.startsWith("Q"))
+    return standaloneWriting(task.lane as Role,task.ids);
   if(task.quizEdition==="standalone-2"&&task.ids.length&&task.lane.startsWith("Q"))
     return quizWriting(task.lane as Role,task.ids);
   const {lane}=task;
@@ -147,6 +149,7 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
       facts:selected.map((f,i)=>[alias("F",i),alias("L",groupIndex.get(f.group)!),f.text,f.sources.map(id=>{
         const value=passage.get(id);if(!value)throw Error("wire-binding");return value;
       })]),links:links.map(l=>[l.text,l.condition,l.facts.map(id=>factIndex.get(id))]),
+      ...(task.quizEdition==="standalone-3"&&basis.early?{early:true}:{}),
       missing:basis.missing,omittedFacts,omittedLinks:basis.links.length-links.length};
     const prompt=[...header,JSON.stringify(data)].join("\n");
     const serialized=JSON.stringify(qualityModelBody("nemotron",prompt));
@@ -158,7 +161,7 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
   if(!local?.length&&!facts.size)throw Error("wire-empty");
   // Retain every complete D04 relation and all its original evidence. If
   // coverage is uncertain, keep the original full/oversized packing path.
-  if(task.quizEdition&&cross&&!basis.early&&!basis.missing.length&&basis.links.length>=task.ids.length&&task.ids.length){
+  if(task.quizEdition==="standalone-2"&&cross&&!basis.early&&!basis.missing.length&&basis.links.length>=task.ids.length&&task.ids.length){
     const complete=basis.links.every(link=>link.facts.every(id=>facts.has(id))&&
       new Set(link.facts.map(id=>facts.get(id)!.group)).size>=2);
     const ids=new Set(basis.links.flatMap(link=>link.facts));
@@ -178,10 +181,100 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
   const compare=(a:string,b:string)=>priority(b)-priority(a)||(rank(a)<rank(b)?-1:rank(a)===rank(b)?0:1);
   const linked=basis.links.filter(l=>l.facts.every(id=>facts.has(id))&&
     new Set(l.facts.map(id=>facts.get(id)!.group)).size>=2);
-  const bundles=(cross?relationOrder(linked,facts,task.id):
-    linked.sort((a,b)=>compare(a.condition+a.text,b.condition+b.text))).map(l=>l.facts);
+  const ordered=cross?relationOrder(linked,facts,task.id):
+    linked.sort((a,b)=>compare(a.condition+a.text,b.condition+b.text));
+  const bundles=ordered.map(l=>l.facts);
+  const neighbours=new Map<string,number>();
+  if(cross&&task.quizEdition==="standalone-3"){
+    // Passage and section locate possible qualifications, never proof.
+    // Index once. Words shared by every decision in a section must not
+    // promote every unrelated fact ahead of competing complete links.
+    const mapped=new Set(linked.flatMap(link=>link.facts));
+    const words=(s:string)=>s.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+    const block=(id:string)=>c.blocks[physical.get(id)!];
+    const decisions=ordered.map(({facts:ids,text,condition})=>{
+      const anchors=ids.map(id=>facts.get(id)!);
+      const passages=new Set(anchors.flatMap(f=>f.sources));
+      const terms=new Set([...words(text+" "+condition),...anchors.flatMap(f=>words(f.text))]);
+      const size=[...passages].reduce((sum,id)=>sum+Buffer.byteLength(block(id).text),0);
+      return {ids,passages,terms,size,extras:[] as {id:string;score:number;distance:number}[]};
+    });
+    type Decision=typeof decisions[number];
+    const sections=new Map<string,Set<Decision>>();
+    // owner identifies a lesson. The normalized heading path distinguishes
+    // its subsections. Never normalize the excerpts or headings sent on wire.
+    const path=new Map<string,string>();
+    const section=(id:string)=>{
+      if(!path.has(id)){
+        const b=block(id);
+        path.set(id,JSON.stringify([b.owner,...b.headings.map(h=>
+          h.normalize("NFC").trim().replace(/\s+/gu," ").toLowerCase())]));
+      }
+      return path.get(id)!;
+    };
+    // While D04 is pending there may be no link at all. Front-load one
+    // adjacent pair in each lesson's own queue, never invent a relation.
+    if(!ordered.length){
+      const bySource=new Map<string,string>();
+      for(const f of facts.values())for(const id of f.sources)if(!bySource.has(id))bySource.set(id,f.id);
+      const paired=new Set<string>();
+      for(let i=1;i<c.blocks.length;i++){
+        const a=c.blocks[i-1].id,b=c.blocks[i].id;
+        const left=bySource.get(a),right=bySource.get(b);
+        if(!left||!right||left===right||section(a)!==section(b))continue;
+        const group=facts.get(left)!.group;
+        if(!paired.has(group)&&facts.get(right)!.group===group){
+          paired.add(group);
+          neighbours.set(left,2);neighbours.set(right,1);
+        }
+      }
+    }
+    for(const d of decisions)for(const id of d.passages){
+      const key=section(id);
+      if(!sections.has(key))sections.set(key,new Set());
+      sections.get(key)!.add(d);
+    }
+    for(const f of facts.values()){
+      if(!ordered.length)break;
+      if(mapped.has(f.id))continue;
+      const local=new Set(f.sources.flatMap(id=>[...(sections.get(section(id))??[])]));
+      const tokens=unique(words(f.text));
+      let owner:Decision|undefined,best=-1,ties=0,distance=Infinity,nearest=0;
+      for(const d of local){
+        const score=f.sources.some(id=>d.passages.has(id))?4:
+          tokens.filter(t=>d.terms.has(t)).length/Math.max(tokens.length,1);
+        if(score<best)continue;
+        let gap=Infinity;
+        for(const id of f.sources)for(const anchor of d.passages){
+          if(section(id)===section(anchor))
+            gap=Math.min(gap,Math.abs(physical.get(id)!-physical.get(anchor)!));
+        }
+        if(score>best){best=score;owner=d;ties=1;distance=gap;nearest=1}
+        else{
+          ties++;
+          if(gap<distance){owner=d;distance=gap;nearest=1}
+          else if(gap===distance){nearest++;if(owner&&d.size<owner.size)owner=d}
+        }
+      }
+      // A neutral qualification can have no vocabulary in common. Use
+      // adjacency only for an unambiguous physical neighbour in that case.
+      const adjacent=best===0&&distance===1&&nearest===1;
+      if(owner&&(ties===1||best===4||adjacent||priority(f.text)))
+        owner.extras.push({id:f.id,score:best+priority(f.text),distance});
+    }
+    // Promote just the strongest qualification per decision. Remaining
+    // facts still compete in the ordinary alternating lesson queues.
+    for(const d of decisions)d.extras.sort((a,b)=>b.score-a.score||a.distance-b.distance);
+    decisions.sort((a,b)=>(b.extras[0]?.score??-1)-(a.extras[0]?.score??-1));
+    bundles.length=0;
+    for(const {ids,extras} of decisions){
+      bundles.push(ids);
+      if(extras.length)bundles.push([...ids,extras[0].id]);
+    }
+  }
   const lessons=Map.groupBy(basis.facts,f=>f.group);
-  const queues=[...lessons.values()].map(rows=>rows.sort((a,b)=>compare(a.text,b.text)))
+  const queues=[...lessons.values()].map(rows=>rows.sort((a,b)=>
+    (neighbours.get(b.id)??0)-(neighbours.get(a.id)??0)||compare(a.text,b.text)))
     .sort((a,b)=>compare(a[0].text,b[0].text));
   for(let i=0;queues.some(q=>i<q.length);i++)for(const q of queues)if(q[i])bundles.push([q[i].id]);
   let chosen=new Set<string>(),best:ReturnType<typeof make>|undefined;
@@ -194,11 +287,17 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
     if(best){
       const included=new Set(best.map.addresses);
       let floor=Buffer.byteLength(best.serialized)-String(facts.size).length;
+      const currentQuiz=cross&&task.quizEdition==="standalone-3";
+      if(currentQuiz)floor-=String(basis.links.length).length;
       for(const id of trial)if(!chosen.has(id)){
         const f=facts.get(id)!;
         floor+=Buffer.byteLength(f.text);
+        // Each added fact has at least the JSON framing of an F/L pair,
+        // a string and one reference. Ignore outer escaping and separators.
+        if(currentQuiz)floor+='["F1","L1","",["P1"]]'.length;
         if(!compact)for(const address of f.sources)if(!included.has(address)){
           floor+=Buffer.byteLength(c.blocks[physical.get(address)!].text);
+          if(currentQuiz)floor+='["P1",1,[],""]'.length;
           included.add(address);
         }
       }
@@ -369,7 +468,7 @@ export function directResult(map:Binding,root:Record<string,unknown>):Publicatio
     const assignedId=typeof row.id==="string"&&task.ids.includes(row.id)?row.id:null;
     const id=assignedId??task.id+"-extra-"+(i+1);
     const raw=array(row.options);
-    const duplicate=task.quizEdition==="standalone-2"&&raw.length===5&&typeof raw[4]==="string"&&
+    const duplicate=(task.quizEdition==="standalone-2"||task.quizEdition==="standalone-3")&&raw.length===5&&typeof raw[4]==="string"&&
       repeatedExplanation(raw[4],text(row.explanation))&&raw.slice(0,4).every(item=>{
         const o=asRecord(item);
         return readable(o.text)&&typeof o.correct==="boolean";

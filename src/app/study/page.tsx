@@ -1,5 +1,6 @@
 "use client";
 import "./quiz.css";
+import {accountKey,boundNotice,completion,noticeHash,outcome,titles} from "@/lib/client/quiz-notice";
 import {QuizWatch} from "../quiz-notice";
 import {learnerStem,quizRoles,repeatedExplanation,technicalNote} from "@/lib/shared/quiz-display";
 import { useEffect, useRef, useState } from "react";
@@ -8,7 +9,7 @@ import { beginScope, forgetBegin, pendingBegin, rememberBegin, lastQuestion, pra
 import { api, checkConnection, sessionLostEvent } from "@/lib/client/api";
 
 type Card={gradeReason?:string;fenced?:boolean;id:string;stem:string;role:string;format:string;count:number|null;options:{id:string;text:string}[];
-  gradable?:boolean;extra?:boolean;authorId?:string|null;hasSource?:boolean;explanation?:string;pages?:number[];
+  gradable?:boolean;extra?:boolean;authorId?:string|null;hasSource?:boolean;sourceWarningIds?:string[];variant?:string;explanation?:string;pages?:number[];
   rationales?:{id:string;rationale:string}[]};
 type Preview={source?:string;preview:string;target:number;independent:number;clinical:boolean;warnings:string[];advisory?:boolean;counts:Record<string,number>;regions:{page:number;line:number;title:string;level:number;match:string}[];missing:{page:number;line:number;kind:string}[]};
 type Study={authoring?:"og1";kind?:"quiz"|"summary";scheduler?:Scheduler;recoveredBook?:{text:string;pages:number[]}[];started?:number;finished?:number|null;versions?:{id:string;created:number;kind:string}[];sequence?:number;driveRevision?:string;bankRevision?:string;protocol?:string;readOnly?:boolean;legacy?:{id:string;created:number;kind:string}[];heldIds?:{id:string;reason:string}[];id?:string;state:string;summary?:{text:string;pages:number[]}[];questions?:Card[];held?:number;
@@ -17,7 +18,7 @@ type Study={authoring?:"og1";kind?:"quiz"|"summary";scheduler?:Scheduler;recover
   quality?:{allocation:{target:number};approved:number;published:number;held:number;repair:number;review:number;pending:number;
     roles:{role:string;target:number;approved:number;published:number}[]};
   studyProducts?:{quiz:string;summary:string};
-  delivery?:{assigned:number;received:number;saved:number;visible:number;visibleAssigned:number;gradable:number;extra:number;modelNotConfirmed:number};
+  delivery?:{gradableAssigned?:number;limitedPackets?:number;fenced?:number;assigned:number;received:number;saved:number;visible:number;visibleAssigned:number;gradable:number;extra:number;modelNotConfirmed:number};
   canContinue?:boolean;canStop?:boolean;canSummarizeSaved?:boolean;canCompactSummary?:boolean;canAddQuiz?:boolean;providerIdentityHold?:boolean};
 type Review={score:number;key:string[];explanation:string;sources:{id:string;page:number;line?:number;offset?:number;text:string;headings:string[]}[];
   reviews?:{id:string;rationale:string;sources:string[];proofs?:{source:string;quote:string}[]}[]};
@@ -118,35 +119,42 @@ function PracticePanel({question,storage,connection,url,op,bank,readOnly,sourceL
     }}
     finally{if(alive.current)setPending(false)}
   }
-  const displayed=question.options.filter(o=>!(question.gradable===false&&question.options.length===5&&
-    repeatedExplanation(o.text,question.explanation)));
+  const displayed=question.options;
   return <div className="practice-body" hidden={hidden}>
     {message&&<p role="alert">{message}</p>}
     {!reply&&draft.attempt&&<p role="status">{draft.score===undefined?"Đang giữ nguyên lựa chọn và mã nộp chưa xác nhận.":"Điểm đã lưu · "+draft.score+"/1"}</p>}
       <h2>{learnerStem(question.stem)}</h2>
-      {question.hasSource===false&&<p>Chưa xác định được đầy đủ liên kết nguồn.</p>}
+      {question.variant&&<p>{question.variant==="repeated-author-id"?"Câu được gửi lặp.":"Có nhiều phiên bản khác nhau cho cùng vị trí."}</p>}
+      {question.hasSource===false&&!question.sourceWarningIds?.length&&<p>Chưa xác định được đầy đủ liên kết nguồn.</p>}
       {question.gradable===false?<p>{question.gradeReason??"Chưa chấm được câu này vì khóa đáp án thiếu hoặc có nhiều bản khác nhau."}</p>:
         <p>{question.format==="single_best"?"Chọn một phương án":question.format==="select_n"?"Chọn đúng "+question.count+" phương án":"Chọn tất cả phương án đúng"}</p>}
       <div className="quiz-options">{displayed.map((o,n)=><label className={"quiz-option"+(picked.includes(o.id)?" selected":"")+(reply?.key.includes(o.id)?" correct":reply&&picked.includes(o.id)?" wrong":"")} key={o.id}>
         <input type={question.format==="single_best"?"radio":"checkbox"} name="study-answer" checked={picked.includes(o.id)}
           disabled={pending||!!reply||readOnly||!!draft.attempt||!ready||blocked||question.gradable===false} onChange={()=>{save({choices:question.format==="single_best"?[o.id]:
             picked.includes(o.id)?picked.filter(x=>x!==o.id):[...picked,o.id]});}}/>
-        <span className="quiz-letter">{String.fromCharCode(65+n)}</span><span>{o.text}</span>
+        <span className="quiz-letter">{String.fromCharCode(65+n)}</span><span>{o.text}
+          {(reply||question.gradable===false)&&question.sourceWarningIds?.includes(o.id)&&
+            <span className="quiz-warning">Thiếu một phần hoặc toàn bộ nguồn cho lựa chọn này.</span>}
+          {question.gradable===false&&question.options.length===5&&repeatedExplanation(o.text,question.explanation)&&
+            <span className="quiz-warning">Nội dung đã lưu trùng với lời giải.</span>}
+        </span>
         {reply&&<small>{reply.key.includes(o.id)?"Đúng":picked.includes(o.id)?"Sai":""}</small>}</label>)}</div>
       {reply?<div role="status" className="answer-explanation"><strong>{reply.score?"Chính xác":"Xem lại các lựa chọn"}</strong>
+        {question.format==="select_all"&&(reply.key.length<2||reply.key.length>3)&&<p>Khóa đã lưu nằm ngoài chuẩn hai hoặc ba đáp án đúng. Điểm vẫn tính theo khóa này.</p>}
         {technicalNote(reply.explanation??"")?<details><summary>Ghi chú đối chiếu</summary><p>{reply.explanation}</p></details>:<p>{reply.explanation}</p>}
         {question.options.map((option,number)=>{
           const review=reply.reviews?.find(item=>item.id===option.id);
-          return review&&<details key={option.id}><summary>Phương án {String.fromCharCode(65+number)} · {reply.key.includes(option.id)?"Đúng":"Sai"}</summary>
-            <p>{review.rationale}</p>
-            {reply.sources.filter(anchor=>review.sources.includes(anchor.id)).map(anchor=><p key={anchor.id}><a href={sourceLink(anchor.page,anchor)} target="_blank" rel="noreferrer">Trang {anchor.page}</a> · {review.proofs?.find(proof=>proof.source===anchor.id)?.quote??anchor.text}</p>)}
+          return <details key={option.id}><summary>Phương án {String.fromCharCode(65+number)} · {reply.key.includes(option.id)?"Đúng":"Sai"}</summary>
+            <p>{review?.rationale||"Chưa có lý do cho lựa chọn này."}</p>
+            {review&&!review.sources.length&&!question.sourceWarningIds?.includes(option.id)&&<p>Chưa có nguồn riêng.</p>}
+            {review&&reply.sources.filter(anchor=>review.sources.includes(anchor.id)).map(anchor=><p key={anchor.id}><a href={sourceLink(anchor.page,anchor)} target="_blank" rel="noreferrer">Trang {anchor.page}</a> · {review.proofs?.find(proof=>proof.source===anchor.id)?.quote??anchor.text}</p>)}
           </details>;
         })}
         <details><summary>Căn cứ trong PDF</summary>{reply.sources.map(a=><p key={a.id}><a href={sourceLink(a.page,a)} target="_blank" rel="noreferrer">Trang {a.page}</a> · {a.headings.join(" / ")} · {a.text}</p>)}</details>
       </div>:!readOnly&&question.gradable!==false&&<button onClick={()=>void grade()} disabled={!ready||blocked||pending||!picked.length||(question.count!==null&&picked.length!==question.count)}>{pending?"Đang kiểm tra…":draft.attempt?"Xem lại kết quả cùng mã nộp":"Chấm điểm"}</button>}
       {question.gradable===false&&<details><summary>Xem lời giải và nguồn đã lưu</summary>
         {question.explanation&&<p>{question.explanation}</p>}
-        {question.rationales?.map(info=><p key={info.id}>Phương án {question.options.findIndex(option=>option.id===info.id)+1} · {info.rationale}</p>)}
+        {question.options.map((option,i)=><p key={option.id}>Phương án {String.fromCharCode(65+i)} · {question.rationales?.find(r=>r.id===option.id)?.rationale||"Chưa có lý do."}</p>)}
         {question.pages?.map(page=><a key={page} href={sourceLink(page)} target="_blank" rel="noreferrer">Trang {page} </a>)}
       </details>}
     {draft.score!==undefined&&!readOnly&&<button disabled={pending||blocked||!ready} onClick={()=>{
@@ -166,6 +174,8 @@ export default function StudyPage() {
   const [owner,setOwner]=useState("");
   const [refresh,setRefresh]=useState(0);
   const [loadError,setLoadError]=useState("");
+  const [checkingLink,setCheckingLink]=useState(false);
+  const [linkError,setLinkError]=useState(false);
   const connection=useRef("");
   const current=useRef("");
   const display=useRef<{at:number;questions:string[];paragraphs:number}|undefined>(undefined);
@@ -189,6 +199,7 @@ export default function StudyPage() {
     let alive=true;
     const disconnect=()=>{
       if(!alive)return;
+      setCheckingLink(false);
       alive=false;connection.current="";current.current="";setConnected(false);setOwner("");setStudy(null);
       setPreview(null);setGapReport(undefined);setMessage("Phiên đã đổi. Đăng nhập lại để mở học liệu.");
     };
@@ -207,7 +218,7 @@ export default function StudyPage() {
     const target=new URL(window.location.href);
     target.searchParams.set("op",id);target.searchParams.set("kind",product);
     const hash=target.hash;
-    if(confirmed)target.hash="";
+    if(confirmed||hash.startsWith(noticeHash)&&id!==opened)target.hash="";
     window.history.replaceState(window.history.state,"",target);
     if(confirmed)forgetBegin(confirmed,hash);
     current.current=id;setOpened(id);setKind(product);
@@ -215,16 +226,36 @@ export default function StudyPage() {
   useEffect(()=>{
     if (!connected||!doc||pending) return;
     const abort=new AbortController();
+    const recheck=()=>{
+      if(window.location.hash.startsWith(noticeHash)&&!document.hidden){
+        abort.abort();setCheckingLink(true);setRefresh(v=>v+1);
+      }
+    };
+    window.addEventListener("focus",recheck);
+    window.addEventListener("pageshow",recheck);
+    window.addEventListener("hashchange",recheck);
+    document.addEventListener("visibilitychange",recheck);
     let timer: ReturnType<typeof setTimeout>;
     async function poll(){
       const hash=window.location.hash;
+      const notice=hash.startsWith(noticeHash);
       const recovering=protocol&&!archive&&hash.startsWith("#margin-begin=");
       try {
+        const prefix=notice?await accountKey(connection.current):"";
+        if(notice){
+          if(!opened||archive||kind!=="quiz"||!boundNotice(hash,prefix,window.location.search))throw Error();
+          await checkConnection(connection.current);
+        }
         const key=recovering?await beginScope(connection.current,doc,protocol,kind,opened):"";
         if(abort.signal.aborted||!connection.current)return;
         const receipt=key?pendingBegin(key,hash):null;
         const next=await api<Study>(receipt?baseUrl+"&receipt="+encodeURIComponent(receipt):url,{signal:abort.signal});
         if(abort.signal.aborted||!connection.current)return;
+        if(notice){
+          const w=boundNotice(hash,prefix,window.location.search);
+          if(window.location.hash!==hash||!w||w.id!==opened||w.doc!==doc||w.protocol!==protocol||
+            outcome(w,next)==="ignore")throw Error();
+        }
         if(receipt){
           if(!next.id||next.id===opened||next.kind!==kind||next.protocol!==protocol||!next.driveRevision||!next.sourceRevision||
             window.location.hash!==hash)throw Error("Không khớp lượt tạo.");
@@ -236,11 +267,17 @@ export default function StudyPage() {
           if(product!==kind)setView(product);
           if(next.id!==opened||product!==kind)pinOperation(next.id,product);
         }
-        setLoadError("");
+        setCheckingLink(false);setLinkError(false);setLoadError("");
         setStudy(old=>old?.id===next.id&&(old?.sequence??0)>(next.sequence??0)?old:next);
         if(next.state==="running")timer=setTimeout(poll,kind==="quiz"&&document.hidden?10000:2300);
       } catch(error) {
         if(abort.signal.aborted)return;
+        if(notice){
+          setCheckingLink(false);setLinkError(true);setStudy(null);
+          setLoadError("Không thể xác minh liên kết thông báo. Kiểm tra lại phiên và lượt học.");
+          return;
+        }
+        setCheckingLink(false);
         if(recovering){
           setLoadError("Chưa xác nhận được lượt tạo. Đọc lại để kiểm tra cùng mã. Ứng dụng sẽ không gửi yêu cầu tạo mới.");
           return;
@@ -249,7 +286,12 @@ export default function StudyPage() {
       }
     }
     void poll();
-    return ()=>{abort.abort();clearTimeout(timer);};
+    return ()=>{abort.abort();clearTimeout(timer);
+      window.removeEventListener("focus",recheck);
+      window.removeEventListener("pageshow",recheck);
+      window.removeEventListener("hashchange",recheck);
+      document.removeEventListener("visibilitychange",recheck);
+    };
   },[connected,doc,kind,opened,protocol,archive,url,baseUrl,pending,refresh]);
   async function inspect(){
     setPending(true);setMessage("");
@@ -349,12 +391,13 @@ export default function StudyPage() {
       setTimeout(()=>URL.revokeObjectURL(href),5000);
     }catch(error){if(connection.current)setJournalError((error as Error).message)}
   }
+  const result=study?.kind==="quiz"?completion(study):"wait";
   const done=study?.layers?.filter(l=>["done","failed","held","unknown"].includes(l.state)).length??0;
   const total=study?.layers?.length??0;
   const sourceLink=(page:number,row?:{line?:number;offset?:number})=>"/read/"+encodeURIComponent(doc)+"?sourcePage="+page+
     "&sourceRevision="+encodeURIComponent(study?.sourceRevision??"")+(study?.driveRevision?"&driveRevision="+encodeURIComponent(study.driveRevision):"")+
     (row?.line!==undefined?"&sourceLine="+row.line+"&sourceOffset="+(row.offset??0):"");
-  return <main className={kind==="quiz"?"page study-quiz":"page"} style={{maxWidth:900,margin:"2rem auto",padding:"1rem"}}>
+  return <main hidden={checkingLink} className={kind==="quiz"?"page study-quiz":"page"} style={{maxWidth:900,margin:"2rem auto",padding:"1rem"}}>
     <a href={"/read/"+encodeURIComponent(doc)}>← Quay lại PDF</a>
     <h1>{kind==="summary"?"Tóm tắt tài liệu":"Luyện trắc nghiệm"}</h1>
     <p className="quiet">Học liệu AI thử nghiệm, chưa được chuyên gia thẩm định. Đối chiếu với PDF gốc.</p>
@@ -363,7 +406,7 @@ export default function StudyPage() {
     {connected&&!doc&&<p role="alert">Chọn tài liệu từ thư viện để học.</p>}
     {connected&&doc&&!study&&!loadError&&<p role="status">Đang mở học liệu…</p>}
     {loadError&&<p role="alert">{loadError} <button onClick={()=>setRefresh(v=>v+1)}>Đọc lại</button>
-      {protocol&&!archive&&<a href={"/study?"+url.split("?")[1]} target="_blank" rel="noopener noreferrer">
+      {protocol&&!archive&&!linkError&&<a href={"/study?"+url.split("?")[1]} target="_blank" rel="noopener noreferrer">
         {opened?"Mở riêng lượt trước":"Mở riêng danh sách học liệu"}</a>}</p>}
     {message&&<p role="alert">{message}</p>}
     {journalError&&<p role="alert">Journal · {journalError}</p>}
@@ -423,6 +466,10 @@ export default function StudyPage() {
       <summary>Vì sao còn thiếu học liệu? ({gaps.length} tác vụ)</summary>
       {journalError?<p>Đóng và mở lại để thử đọc Journal.</p>:gapReport?.id===study.id&&gapReport ? gapReport.lines.map(line=><p key={line}>{line}</p>):<p>Đang đọc Journal…</p>}
     </details>}
+    {kind==="quiz"&&study?.delivery&&<>
+      {study.delivery.gradableAssigned!==undefined&&<p>Chấm được {study.delivery.gradableAssigned}/{study.delivery.assigned} vị trí được giao.</p>}
+      {!!study.delivery.limitedPackets&&<p>Có {study.delivery.limitedPackets} lượt viết liên bài chỉ nhận một phần căn cứ do giới hạn dung lượng. Xem Journal để đối chiếu.</p>}
+    </>}
     {study?.quality && study.quality.allocation.target>0 && <details open={kind!=="quiz"}><summary>Đã lưu {study.delivery?.visibleAssigned??study.quality.published}/{study.quality.allocation.target} câu · Xem phân bổ</summary>
       {study.delivery?<p>Đã nhận {study.delivery.received}, đã lưu {study.delivery.saved}, hiển thị {study.delivery.visible} câu.
         Có câu cho {study.delivery.visibleAssigned}/{study.delivery.assigned} vị trí được giao. Chấm được {study.delivery.gradable} câu.
@@ -438,8 +485,11 @@ export default function StudyPage() {
     {study?.studyProducts?.summary==="partial"&&view==="summary"&&<p>Đã lưu các phần tóm tắt có căn cứ. Xem Journal để biết phần chưa hoàn thành.</p>}
     {(study?.canStop||study?.readOnly&&!archive&&!!study.bankRevision&&(study.state==="running"||study.layers?.some(l=>l.state==="paused")))&&<button onClick={()=>void start("stop")} disabled={pending}>Dừng lượt tạo học liệu</button>}
     {study?.state==="stopped"&&<p role="status">Đã dừng lượt xử lý. Journal giữ các kết quả đã ghi nhận.</p>}
-    {study?.state==="held"&&<p role="status">Lượt xử lý cần đối soát. Mở Journal để xem trạng thái từng tác vụ.</p>}
-    {study?.state==="partial"&&<p role="status">Đã lưu một phần {kind==="summary"?"tóm tắt":"bộ câu hỏi"}. Xem Journal để biết các công đoạn còn thiếu.</p>}
+    {result==="ready"&&<p role="status">{titles.ready}</p>}
+    {result==="partial"&&<p role="status">{titles.partial}</p>}
+    {result==="held"&&<p role="status">{titles.held}</p>}
+    {result==="wait"&&study?.state==="held"&&<p role="status">Lượt xử lý cần đối soát. Mở Journal để xem trạng thái từng tác vụ.</p>}
+    {result==="wait"&&study?.state==="partial"&&<p role="status">Đã lưu một phần {kind==="summary"?"tóm tắt":"bộ câu hỏi"}. Xem Journal để biết các công đoạn còn thiếu.</p>}
     {study?.canContinue&&<button disabled={pending} onClick={()=>void start("continue")}>Tiếp tục phần bị chặn</button>}
     {study?.canCompactSummary&&<button disabled={pending} onClick={()=>void start("continue")}>Hoàn tất tóm tắt toàn sách chưa gửi</button>}
     {study?.id&&<nav className="toolbar">

@@ -2,7 +2,7 @@ import {it,expect} from "vitest";
 import {directPacket,directResult} from "./catalog-v7-direct";
 import {authorPlan,releasePlan,type Task} from "./catalog-v7-plan";
 import {buildCatalog,digest} from "./catalog-v7-source";
-import {learnerStem,repeatedExplanation,technicalNote} from "../shared/quiz-display";
+import {sourceWarnings,gradableSlots,learnerStem,repeatedExplanation,technicalNote} from "../shared/quiz-display";
 import {watchUrl,outcome} from "../client/quiz-notice";
 const c=buildCatalog(["Bài 1: Đo\nNgưỡng nhận là 8.\n"+"m".repeat(15000),
   "Bài 2: Đối chứng\nNgoại lệ khi chưa hiệu chuẩn.\n"+"z".repeat(15000)]
@@ -24,7 +24,7 @@ it.each(["Q01","Q02","Q03","Q04","Q05"] as const)("standalone %s instructions an
 });
 it("standalone nonce can reconstruct old authoring",()=>{
   const plan=releasePlan(c,"quiz");
-  expect(plan.quizEdition).toBe("standalone-2");
+  expect(plan.quizEdition).toBe("standalone-3");
   expect(digest(plan)).toBe(digest(authorPlan(c,"quiz",undefined,plan.quizEdition)));
   expect(authorPlan(c,"quiz").quizEdition).toBeUndefined();
 });
@@ -70,4 +70,177 @@ it("standalone alerts only for the pinned finished operation",()=>{
   expect(outcome(w,{...ready,state:"partial"})).toBe("partial");
   expect(outcome(w,{...ready,state:"stopped"})).toBe("stop");
   expect(outcome(w,{...ready,delivery:{...ready.delivery,gradable:1}})).toBe("partial");
+});
+
+it.each(["Q01","Q02","Q03","Q04","Q05"] as const)("standalone-3 %s teaches one complete worked decision",lane=>{
+  const t={...task(lane),quizEdition:"standalone-3" as const};
+  const w=directPacket(c,t,t.scope?{facts:[],links:[],missing:[]}:basis,digest(c));
+  const example=JSON.parse(w.prompt.split("\n").find(line=>line.startsWith('{"stem":'))!);
+  expect(example.options).toHaveLength(4);
+  expect(example.options.map((o:{correct:boolean})=>Number(o.correct)).join("")).toBe(
+    {Q01:"1010",Q02:"0111",Q03:"0101",Q04:"1001",Q05:"0110"}[lane]);
+  expect(w.prompt).toContain("Dựa trên áp lực đã đo");
+  expect(w.prompt).toContain("Không tuyên bố đã bao quát");
+  for(const o of example.options){
+    expect(typeof o.correct).toBe("boolean");
+    expect(o.rationale.length).toBeGreaterThan(0);
+    expect(o.sources.length).toBeGreaterThan(0);
+  }
+  if(lane==="Q02")expect(w.prompt.split("khi và chỉ khi")).toHaveLength(3);
+});
+
+function crowded(lane:"Q03"|"Q05",decision:string,reverse:boolean,padding:number,missing:string[]){
+  const rows=[
+    ["A","permit needed",0],["N","neutral!",24001],["X",decision,24000],["C","record colour",padding],
+    ["B","value above 8",0],["D","record temperature",padding]
+  ] as const;
+  const blocks=rows.map(([id,text,n],i)=>({...c.blocks[0],id,kind:"body" as const,text:text+" ".repeat(n),
+    owner:i<4?"rules":"threshold",headings:["eligibility"]}));
+  const book={...c,blocks,regions:[{...c.regions[0],id:"first",level:0 as const,start:0,end:4},
+    {...c.regions[1],id:"second",level:0 as const,start:4,end:6}]};
+  const facts=blocks.map(({id,text},i)=>({id,group:i<4?"first":"second",text:text.slice(0,55),sources:[id]}));
+  const links=[{text:"permit",condition:"Z",facts:["A","B"]},{text:"measurements",condition:"",facts:["C","D"]}];
+  const t={...task(lane),quizEdition:"standalone-3" as const};
+  const w=directPacket(book,t,{facts,links:reverse?links.reverse():links,missing},digest(book));
+  const data=JSON.parse(w.prompt.split("\n").at(-1)!);
+  expect(Buffer.byteLength(w.serialized)).toBeLessThanOrEqual(188272);
+  for(const [i,id] of w.map.addresses.entries())expect(data.passages[i][3]).toEqual(blocks.find(b=>b.id===id)!.text);
+  for(const [, ,refs] of data.links)for(const ref of refs)expect(data.facts.some(([id]:string[])=>id===ref)).toBe(true);
+  expect(data.omittedFacts).toBe(facts.length-data.facts.length);
+  expect(data.omittedLinks).toBe(links.length-data.links.length);
+  return w;
+}
+
+it.each(["Q03","Q05"] as const)("standalone-3 %s keeps local limits before an unrelated relation",lane=>{
+  for(const missing of [[],["gap"]])for(const reverse of [true,false]){
+    const run=(value:string,n=87000)=>crowded(lane,"Z "+value,reverse,n,missing);
+    const x=run("refused"),y=run("granted");
+    expect(x.map.addresses).toEqual(expect.arrayContaining(["A","B","X"]));
+    expect(x.map.coverage?.omittedLinks).toBe(1);
+    expect(x.serialized).not.toBe(y.serialized);
+    expect(x.map.addresses).toEqual(y.map.addresses);
+    const boundary=run("granted",72000);
+    expect(boundary.map.addresses).toContain("X");
+    expect(boundary.map.addresses).not.toContain("N");
+    expect(boundary.map.coverage?.omittedLinks).toBe(0);
+    expect(run("granted",100).map.coverage).toMatchObject({omittedFacts:0,omittedLinks:0});
+  }
+  const t={...task(lane),quizEdition:"standalone-3" as const};
+  for(const b of [basis,{...basis,early:true as const,links:[],missing:["D04-pending"]},{...basis,links:[],missing:["D04-unavailable"]}]){
+    const w=directPacket(c,t,b,digest(c));
+    expect(w.map.facts).toEqual(facts.map(x=>x.id));
+    expect(w.map.basis.missing).toEqual(b.missing);
+  }
+});
+
+it("standalone-3 projects only missing source IDs through a saved mixed-alias card",()=>{
+  const t={...task("Q01"),quizEdition:"standalone-3" as const};
+  const map=directPacket(c,t,{facts:[],links:[],missing:[]},digest(c)).map;
+  for(const index of [0,2]){
+    const raw={items:[{stem:"Mức nào?",id:t.ids[0],explanation:"Lý do",options:[
+      ...[true,true,false,false].map((correct,i)=>({text:"Mức "+i,correct,sources:i===index?["P1","P999"]:["P1"]})),
+      'explanation": "Lý do"}']}]};
+    const receipt=JSON.stringify(raw);
+    const row=directResult(map,raw).directRows![0];
+    expect(row.recoveredExplanation).toBe(true);
+    const {options}=JSON.parse(JSON.stringify(row.question));
+    expect(sourceWarnings(options.reverse())).toEqual([t.ids[0]+"-O"+(index+1)]);
+    expect(options.every((o:{sources:string[]})=>o.sources[0]===map.addresses[0])).toBe(true);
+    expect(row.question.gradable).toBe(true);
+    expect(JSON.stringify(raw)).toBe(receipt);
+    raw.items[0].options[4]='explanation": "Lý do khác"}';
+    expect(directResult(map,raw).directRows![0].question.options).toHaveLength(5);
+    raw.items[0].options[4]='explanation": "Lý do"}';
+    raw.items[0].options.unshift(raw.items[0].options.pop()!);
+    expect(directResult(map,raw).directRows![0].question.options).toHaveLength(5);
+  }
+});
+it("standalone counts distinct published gradable positions separately from extras",()=>{
+  const ids=["one","two"],slots=ids.map(id=>({id,state:"published"}));
+  const card=(slot:string|null,gradable=true)=>({slot,question:{gradable}});
+  const count=gradableSlots(ids,slots,[card("one"),card("two",false),card(null)]);
+  expect(count).toBe(1);
+  expect(gradableSlots(ids,slots,[card("one"),card("one"),card("other")])).toBe(1);
+  expect(gradableSlots(ids,slots,[card("one"),card("two"),card(null,false)])).toBe(2);
+  const w={id:"x",bank:"b",protocol:"v",doc:"a",expires:2,last:1};
+  const delivery={assigned:2,visibleAssigned:2,gradable:2,visible:3,extra:1};
+  const s={id:"x",kind:"quiz",state:"ready",protocol:"v",bankRevision:"b",finished:5,delivery};
+  expect(outcome(w,s)).toBe("partial");
+  expect(outcome(w,{...s,delivery:{...delivery,gradableAssigned:count}})).toBe("partial");
+  expect(outcome(w,{...s,delivery:{...delivery,gradableAssigned:2}})).toBe("ready");
+  expect(outcome(w,{...s,state:"held"})).toBe("held");
+  expect(outcome(w,{...s,state:"unrecognized"})).toBe("wait");
+});
+
+it.each(["Q03","Q05"] as const)("standalone-3 %s preserves the exact byte boundary and complete physical sources",lane=>{
+  const t={...task(lane),quizEdition:"standalone-3" as const};
+  const grouped={...basis,facts:[{...facts[0],sources:[...facts[0].sources,...facts[1].sources]},facts[2],facts[3]]};
+  const run=(n:number)=>{
+    const book={...c,blocks:c.blocks.map(b=>b.id===facts[3].sources[0]?{...b,text:b.text+"a".repeat(n)}:b)};
+    return directPacket(book,t,grouped,digest(book));
+  };
+  const extra=188272-Buffer.byteLength(run(0).serialized);
+  const exact=run(extra),over=run(extra+1);
+  expect(Buffer.byteLength(exact.serialized)).toBe(188272);
+  expect(exact.map.coverage?.omittedFacts).toBe(0);
+  expect(Buffer.byteLength(over.serialized)).toBeLessThanOrEqual(188272);
+  expect(over.map.coverage).toMatchObject({omittedFacts:1,omittedLinks:0});
+  for(const id of [...facts[0].sources,...facts[1].sources,...facts[2].sources])expect(over.map.addresses).toContain(id);
+  expect(()=>directPacket(c,t,{facts:[facts[0]],links:[],missing:[]},digest(c))).toThrow("wire-incomplete-scope");
+});
+
+it("standalone leaves a missing subject visible and keeps safe legacy cleanup",()=>{
+  const incomplete="Theo tài liệu, bệnh đó có triệu chứng nào?";
+  expect(learnerStem(incomplete)).toBe(incomplete);
+  for(const s of ["Theo tài liệu, thuốc này thuộc nhóm nào?","Dựa trên đoạn trích, nó có tác dụng gì?",
+    "Dựa trên áp lực đã đo, van nào mở?"])expect(learnerStem(s)).toBe(s);
+  expect(learnerStem("Theo tài liệu, bệnh cúm có triệu chứng nào?")).toBe("Bệnh cúm có triệu chứng nào?");
+});
+
+it.each(["Q03","Q05"] as const)("standalone-3 %s keeps an adjacent qualification under the physical subsection",lane=>{
+  const t={...task(lane),quizEdition:"standalone-3" as const};
+  function make(change:boolean,reverse:boolean,mode:"complete"|"missing"|"early"|"pending",decoy?:"near"|"shared"){
+    const text=change?"Mẫu Z phải trả lại.":"Mẫu Z được tiếp nhận.";
+    const pad=(value:string,n:number)=>value+"x".repeat(n-Buffer.byteLength(value));
+    const rows=[
+      ["A","1.1 Hồ sơ cấp phép","Cơ sở cần giấy phép."],
+      ["X","1.1 Hồ sơ cấp phép",pad(text,23500)],
+      ...(decoy?[["N","1.1 Hồ sơ cấp phép",pad(decoy==="shared"?"Điều kiện ghi bản tin.":"Bản tin phát lúc tối.",23500)]]:[]),
+      ["C","1.2 Báo cáo",pad("Nộp báo cáo tháng.",decoy?72000:86500)],
+      ["B","2.1 Ngưỡng đo","Cần số đo trên 8."],
+      ["D","2.2 Báo cáo",pad("Lưu báo cáo tháng.",decoy?72000:86500)]
+    ];
+    const cut=rows.length-2;
+    const blocks=rows.map(([id,section,text],i)=>({...c.blocks[0],id,kind:"body" as const,text,
+      owner:i<cut?"one":"two",headings:[i<cut?"Bài 1":"Bài 2",id==="X"&&decoy?"  1.1   HỒ SƠ CẤP PHÉP ".normalize("NFD"):section]}));
+    const book={...c,blocks,regions:[{...c.regions[0],id:"one",level:0 as const,start:0,end:cut},
+      {...c.regions[1],id:"two",level:0 as const,start:cut,end:blocks.length}]};
+    const facts=blocks.map(b=>({id:b.id,text:b.text.slice(0,55),sources:[b.id],group:b.owner}));
+    if(decoy==="shared"){
+      facts.find(f=>f.id==="X")!.sources.push("A");
+    }
+    if(decoy)facts.reverse(); // Physical proximity must beat input order.
+    const links=mode==="pending"?[]:[{text:"Thẩm định",condition:"",facts:["A","B"]},
+      {text:"Báo cáo tháng",condition:"",facts:["C","D"]}];
+    const basis={facts,links:reverse?links.reverse():links,missing:mode==="complete"?[]:["D04-"+mode],
+      ...(mode==="early"||mode==="pending"?{early:true as const}:{})};
+    const w=directPacket(book,t,basis,digest(book));
+    const data=JSON.parse(w.prompt.split("\n").at(-1)!);
+    const x=w.map.addresses.indexOf("X");
+    expect(w.map.addresses).toEqual(expect.arrayContaining(["A","X","B"]));
+    expect(data.passages[x][3]).toBe(blocks[1].text);
+    expect(data.missing).toEqual(basis.missing);
+    expect(data.omittedFacts).toBe(facts.length-data.facts.length);
+    expect(data.omittedLinks).toBe(links.length-data.links.length);
+    if(decoy){
+      expect(w.map.addresses).not.toContain("N");
+      expect(data.omittedLinks).toBe(0);
+    }else if(links.length)expect(data.links.map((l:string[])=>l[0])).toEqual(["Thẩm định"]);
+    expect(Buffer.byteLength(w.serialized)).toBeLessThanOrEqual(188272);
+    return w.serialized;
+  }
+  for(const mode of ["complete","missing","early","pending"] as const)
+    for(const reverse of [false,true])expect(make(false,reverse,mode)).not.toBe(make(true,reverse,mode));
+  for(const control of ["near","shared"] as const)
+    expect(make(false,true,"complete",control)).not.toBe(make(true,true,"complete",control));
 });
