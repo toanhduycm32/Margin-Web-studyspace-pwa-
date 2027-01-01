@@ -4,7 +4,7 @@ import {digest,validateCatalog,type Catalog} from "./catalog-v7-source";
 import type {nemotronRequestModel} from "./nemotron-study-profile";
 
 export type Lane=Role|"D03"|"D04"|"Summary";
-type Release={authoring:"og1";kind:"quiz"|"summary"};
+type Release={quizEdition?:"standalone-2";authoring:"og1";kind:"quiz"|"summary"};
 export type Task=Partial<Release>&{id:string;lane:Lane;scope:string;ids:string[];deps:string[];size:number;revision:number;
   evidenceContract?:2|3|4|5;compactBook?:true;range?:{parent:string;start:number;end:number}};
 export type Plan=Partial<Release>&{version:"source-first-v1";source:string;target:number;clinical:boolean;independent:number;
@@ -50,7 +50,16 @@ function mass(c:Catalog,scope:string){
 // Legacy reconstruction must preserve the absence and order of every field.
 export function releasePlan(c:Catalog,kind:Release["kind"],limit?:number){
   if(kind!=="quiz"&&kind!=="summary")throw Error("unknown-product");
-  return planCatalog(c,kind==="quiz",limit,5,true,"og1");
+  return authorPlan(c,kind,limit,kind==="quiz"?"standalone-2":undefined);
+}
+// A saved nonce must replay its original prompt bytes, including pre-edition jobs.
+export function authorPlan(c:Catalog,kind:Release["kind"],limit?:number,edition?:Release["quizEdition"]){
+  const plan=planCatalog(c,kind==="quiz",limit,5,true,"og1");
+  if(edition){
+    plan.quizEdition=edition;
+    for(const task of plan.tasks)if(task.ids.length)task.quizEdition=edition;
+  }
+  return plan;
 }
 export function planCatalog(c:Catalog,quiz:boolean,limit?:number,evidenceContract?:Task["evidenceContract"],compactBook=true,authoring?:Release["authoring"]):Plan{
   const release:Release|undefined=authoring?{authoring,kind:quiz?"quiz":"summary"}:undefined;

@@ -188,6 +188,7 @@ function bound(db:DB,op:Op,j:Job){
   const plan=plan7(db,op.id,j.plan),t=spec(j),source=source7(db,op);
   if(source.identity.connectedAt)verify7(db,op.owner,source.identity.connectedAt);
   if(plan.source!==op.source||t.id!==j.id||t.lane!==j.lane||t.authoring!==plan.authoring||t.kind!==plan.kind||
+    t.quizEdition!==(t.ids.length?plan.quizEdition:undefined)||
     plan.authoring&&(plan.kind!==op.kind||j.plan!==op.plan||t.evidenceContract!==5))throw fail();
   const basis:Basis=j.basis?JSON.parse(j.basis):empty();
   if(t.id===contextChild)return sealedChild(db,op,j);
@@ -503,7 +504,7 @@ export function intent7(db:DB,c:Claim,now=Date.now()){
   db.prepare("UPDATE study_v7_task SET state='intent',tries=tries+1,lease=? WHERE token=?").run(now+lease,c.token);
   db.prepare("UPDATE study_v7_attempt SET intent=?,status='intent' WHERE token=?").run(now,c.token);
   if(spec(j).evidenceContract===5)db.prepare("INSERT INTO study_v7_transport_owner VALUES(?,?,?)").run(c.token,localHost,process.pid);
-  event7(db,op.id,"intent",{token:c.token,kind:op.kind,authoring:spec(j).authoring,task:j.id,lane:j.lane,ids:spec(j).ids,
+  event7(db,op.id,"intent",{token:c.token,kind:op.kind,authoring:spec(j).authoring,quizEdition:spec(j).quizEdition,task:j.id,lane:j.lane,ids:spec(j).ids,
     wire:c.packet.hash,source:op.source,plan:j.plan,outputGate:spec(j).ids.length?spec(j).authoring:undefined,
     coverage:c.packet.map.coverage,passages:c.packet.map.addresses.length,facts:c.packet.map.facts.length,
     missing:c.packet.map.basis.missing,model:nemotronRequestModel,promptHash:sha(c.packet.prompt),bytes:Buffer.byteLength(c.packet.serialized),currentActive:active+1,active:active+1+legacyRetained,...seats,rolling:rolling+1,rpm});
@@ -699,7 +700,9 @@ function projectDirect(db:DB,c:Claim) {
     event7(db,op.id,"milestone",{count,total:after,elapsed:Date.now()-op.created});
   event7(db,op.id,"persist",{token:c.token,state,issue,total:after,published:after-before,
     ...(spec(j).authoring?{partial:!!output?.partial,readable:output?.directRows?.map((row,i)=>({
-      ordinal:row.ordinal??i+1,slot:row.assignedId,gradable:!!row.question.gradable}))}:{}),
+      ordinal:row.ordinal??i+1,slot:row.assignedId,gradable:!!row.question.gradable,
+      optionCount:row.question.options.length,keyCount:row.question.options.filter(o=>o.correct===true).length,
+      recoveredExplanation:row.recoveredExplanation}))}:{}),
     received:output?.directRows?.length??null,elapsed:Date.now()-op.created,status:meta?.status??null});
   db.prepare("UPDATE study_v7_delivery SET projected=1 WHERE token=?").run(c.token);
   advance(db,op);

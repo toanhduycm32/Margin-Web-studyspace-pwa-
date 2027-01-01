@@ -5,7 +5,7 @@ import type {DatabaseSync} from "node:sqlite";
 import {runtimeAvailable,paused} from "./section-quiz-runtime-store";
 import {nemotronRequestModel,nemotronResponseModel,nemotronStudyProfile} from "./nemotron-study-profile";
 import {digest,validateCatalog,type Catalog} from "./catalog-v7-source";
-import {planCatalog,releasePlan,type Plan,type Task} from "./catalog-v7-plan";
+import {authorPlan,planCatalog,releasePlan,type Plan,type Task} from "./catalog-v7-plan";
 import type {Basis} from "./catalog-v7-wire";
 import {AppError} from "./errors";
 
@@ -147,7 +147,9 @@ export function plan7(db:DB,op:string,hash:string){
   const plan=JSON.parse(String(db.prepare("SELECT body FROM study_v7_plan WHERE op=? AND hash=?").get(op,hash)?.body)) as Plan;
   if(digest(plan)!==hash||plan.version!=="source-first-v1"||
     plan.responseModel!==undefined&&plan.responseModel!==nemotronRequestModel)throw paused();
-  if(plan.authoring!==undefined&&plan.authoring!=="og1"||
+  if(plan.quizEdition!==undefined&&(plan.quizEdition!=="standalone-2"||plan.kind!=="quiz"||!plan.authoring)||
+    plan.tasks.some(t=>t.quizEdition!==(t.ids.length?plan.quizEdition:undefined))||
+    plan.authoring!==undefined&&plan.authoring!=="og1"||
     (plan.authoring===undefined?plan.kind!==undefined:plan.kind!==(plan.target?"quiz":"summary"))||
     plan.tasks.some(t=>t.authoring!==plan.authoring||t.kind!==plan.kind||plan.authoring&&
       (t.evidenceContract!==5||(plan.kind==="quiz"?t.lane==="Summary":t.ids.length>0||t.lane.startsWith("Q")))))throw paused();
@@ -218,7 +220,7 @@ function replay7(db:DB,op:Op,c:Catalog,kind:Op["kind"],limit?:number){
   if(prior!==null&&(head.authoring||original.authoring||op.kind!=="quiz"||original.target!==0||parent(hash)!==null))
     throw conflict();
   if(kind!==(original.target?"quiz":"summary")||original.source!==op.source)throw conflict();
-  const requested=original.authoring?releasePlan(saved,kind,limit):
+  const requested=original.authoring?authorPlan(saved,kind,limit,original.quizEdition):
     planCatalog(saved,kind==="quiz",limit,planContract(original),original.tasks.some(t=>t.id==="Summary-book"&&t.compactBook));
   if(original.responseModel)requested.responseModel=original.responseModel;
   if(digest(requested)!==hash)throw conflict();
@@ -233,7 +235,7 @@ export function begin7(c:Catalog,kind:Op["kind"],nonce:string,started:number,lim
       .get(owner,doc,revision,nonce) as Op|undefined;
     if(existing){
       const id=replay7(db,existing,c,kind,limit);
-      if(preview!==undefined&&preview!==digest(releasePlan(c,kind,limit))&&
+      if(preview!==undefined&&preview!==digest(authorPlan(c,kind,limit,plan7(db,id,existing.plan).quizEdition))&&
         (preview!==existing.source||plan7(db,id,existing.plan).authoring))throw new AppError(409,"Mã xem trước không khớp.");
       return id;
     }

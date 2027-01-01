@@ -1,3 +1,5 @@
+import {quizWriting} from "./quiz-writing";
+import {repeatedExplanation} from "../shared/quiz-display";
 import type {Question} from "./autonomous-study-design";
 import {qualityModelBody,type Role} from "./autonomous-study-provider";
 import {array,asRecord} from "./catalog-study-quality";
@@ -49,6 +51,8 @@ const checks:Record<Role,string>={
   Q05:"Ca lâm sàng phải qua cả hai phép thử. Bỏ từng bài phải làm mất căn cứ chọn đáp án đúng. Đổi đúng một dữ kiện ca phải đổi khóa. Ví dụ bài A cho P khi X và Q khi Y, bài B loại P nếu Z. Ca X,Y,Z có Q dùng được và P đủ tiêu chí đầu vào nhưng bị loại. Bỏ Z thì P dùng được. Chỉ hỏi X gắn với P là thiếu cả quyết định và bài B."
 };
 function authorInstructions(task:Task){
+  if(task.quizEdition==="standalone-2"&&task.ids.length&&task.lane.startsWith("Q"))
+    return quizWriting(task.lane as Role,task.ids);
   const {lane}=task;
   if(lane==="D03")return [
     "Đọc theo từng mục, rút ý độc lập có đủ đối tượng, cơ chế, điều kiện, dấu so sánh, đơn vị và ngoại lệ. Giữ quan hệ hàng, cột, tiêu đề và chú thích bảng. Gắn ý với đúng số đoạn gốc.",
@@ -149,6 +153,17 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
     return {map,prompt,serialized,hash:digest([map,serialized])};
   };
   if(!local?.length&&!facts.size)throw Error("wire-empty");
+  // Retain every complete D04 relation and all its original evidence. If
+  // coverage is uncertain, keep the original full/oversized packing path.
+  if(task.quizEdition&&cross&&!basis.early&&!basis.missing.length&&basis.links.length>=task.ids.length&&task.ids.length){
+    const complete=basis.links.every(link=>link.facts.every(id=>facts.has(id))&&
+      new Set(link.facts.map(id=>facts.get(id)!.group)).size>=2);
+    const ids=new Set(basis.links.flatMap(link=>link.facts));
+    if(complete&&ids.size<facts.size){
+      const focused=make(ids);
+      if(Buffer.byteLength(focused.serialized)<=highBytes)return focused;
+    }
+  }
   const all=make(new Set(facts.keys()));
   if(local||Buffer.byteLength(all.serialized)<=highBytes)return all;
 
@@ -350,7 +365,13 @@ export function directResult(map:Binding,root:Record<string,unknown>):Publicatio
     const authorId=typeof row.id==="string"?row.id:typeof row.id==="number"?String(row.id):null;
     const assignedId=typeof row.id==="string"&&task.ids.includes(row.id)?row.id:null;
     const id=assignedId??task.id+"-extra-"+(i+1);
-    const options=array(row.options).map((v,j)=>{
+    const raw=array(row.options);
+    const duplicate=task.quizEdition==="standalone-2"&&raw.length===5&&typeof raw[4]==="string"&&
+      repeatedExplanation(raw[4],text(row.explanation))&&raw.slice(0,4).every(item=>{
+        const o=asRecord(item);
+        return readable(o.text)&&typeof o.correct==="boolean";
+      });
+    const options=(duplicate?raw.slice(0,4):raw).map((v,j)=>{
       const option=asRecord(v);
       return {id:id+"-O"+(j+1),text:typeof v==="string"?v:text(option.text),correct:key(option.correct),
         rationale:text(option.rationale),sources:sources(option.sources),
@@ -363,7 +384,7 @@ export function directResult(map:Binding,root:Record<string,unknown>):Publicatio
       options:options as Question["options"],explanation:text(row.explanation),
       complexity:typeof row.complexity==="number"?String(row.complexity):text(row.complexity),
       evidence:unique(options.flatMap(o=>o.sources))};
-    directRows.push({assignedId,question,...(task.authoring?{ordinal:i+1}:{})});
+    directRows.push({assignedId,question,...(duplicate?{recoveredExplanation:true as const}:{}),...(task.authoring?{ordinal:i+1}:{})});
   }
   return {directRows};
 }

@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import "./fonts.css";
+import "./quiz-toast.css";
+import QuizNotice from "./quiz-notice";
 
 export const metadata: Metadata = {
   title: "Margin",
@@ -15,5 +17,5 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="vi"><body>{children}</body></html>;
+  return <html lang="vi"><body>{children}<QuizNotice/></body></html>;
 }
