@@ -163,3 +163,9 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 ## Evidence validity
 
 Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. Certification of academic meaning requires separate source-based judgment. The 18 December [operational evidence](AI_QUALITY_DECISIONS.md#academic-operation--18-december-2026) supersedes the design-only status for cases actually exercised. Earlier results retain their dated scope.
+
+## Quiz · standalone-2
+
+Inspect new questions with all source panels closed. Check that each stem states the actual problem, contains its own conditions and can be answered without a page, excerpt or other lesson. Open the evidence after grading to compare every option against the original, including distractors. Count leaked aliases, answer hints, one-key items, missing IDs and ambiguous cases by role. Keep readable rows even where the author missed the contract.
+
+Check the same saved operation after changing tabs, closing the study tab and reopening. Verify alert opt-in, denial, connection change, stopped and incomplete operations. A partial bank must never be announced as fully ready. A thinner prompt on a fixture does not establish a faster live run.

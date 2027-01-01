@@ -1,9 +1,9 @@
-# Margin · Nghiệm thu Reader và Study ngày 31/12/2026
+# Margin Quiz · 1 January 2027
 
-Bản cập nhật tách lượt Quiz và Summary. Quiz mới dùng hợp đồng tác giả `og1`. Mỗi Agent tự kiểm trong lần sinh, lưu câu đọc được và giữ rõ tình trạng của câu thiếu khóa hoặc nguồn. Các lượt cũ mở lại theo định danh đã lưu.
+Release candidate based on abefea9. The application sources match preview bb7dd7e. The preview-only Vitest build prefix is excluded from production. The earlier private working copy became unavailable during preview, so use GitHub for this revision.
 
-Reader mở PDF độc lập với lỗi tải học liệu. Bản mới đối chiếu vị trí đã lưu, giữ lựa chọn sau khi mở lại và hỏi trạng thái Drive trong cùng phiên tải khi mất phản hồi. Worker kiểm phiên và bản mã thực thi trước khi nhận lệnh ghi. Lượt đọc nguội dùng kết nối chỉ đọc. Study cho kết nối lại đúng lượt đang mở và giữ một sự kiện dừng khi cùng yêu cầu được gửi lại.
+New Quiz operations use standalone-2. Q01–Q05 self-check the problem, choices and evidence in the authoring request. This adds no verifier, repair round or academic rejection filter. The study page separates practice from source detail and offers an optional completion alert across signed-in Margin tabs. The hosted worker still owns generation.
 
-Mốc xác minh local là 718 ca đạt và 13 ca bỏ qua. TypeScript, bản dựng production và khởi động trên loopback đạt. Phép lập kế hoạch trên PDF 222 trang xác nhận năm vai với 90/45/30/75/60 vị trí. Lượt NVIDIA thật và các phép thử có đăng nhập cần bằng chứng riêng theo [Testing](TESTING.md#reader-and-study-recovery).
+Vercel preview dpl_HxESgvnzSRs8tr5oEM2pu9hE42R6 reached READY. The focused command in TESTING.md passed 23 cases with 38 excluded. The original fixture incorrectly attached two lessons to a single-lesson author. The corrected test also asserts that the mismatched binding fails. The synthetic two-lesson request fell from 33,751 to 4,353 bytes. The Quiz route returned HTTP 200 with the updated heading and the notification script matched the candidate.
 
-Đọc [Context](PROJECT_HANDOFF.md), [Atlas](ATLAS.md) và [Quality Checks](QUALITY_CHECKS.md) để đối chiếu phiên, lịch sử và điều kiện dùng. Kết quả từng lượt thực tế liên kết theo operation và Journal trong hồ sơ riêng của Margin.
+Outstanding evidence includes a fresh signed-in 222-page NVIDIA run, live question quality by role, elapsed time, mobile layout and real permission/notification delivery across tabs. No Summary tests ran. Verify the production deployment SHA, study route and alert script after publication.

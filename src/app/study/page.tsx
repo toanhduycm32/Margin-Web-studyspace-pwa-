@@ -1,4 +1,7 @@
 "use client";
+import "./quiz.css";
+import {QuizWatch} from "../quiz-notice";
+import {learnerStem,quizRoles,repeatedExplanation,technicalNote} from "@/lib/shared/quiz-display";
 import { useEffect, useRef, useState } from "react";
 import {explainGaps,type JobState,type Attempt} from "@/lib/client/study-gaps";
 import { beginScope, forgetBegin, pendingBegin, rememberBegin, lastQuestion, practiceKey, rememberQuestion, restorePractice, savePractice, type Practice } from "@/lib/client/study-session";
@@ -115,33 +118,37 @@ function PracticePanel({question,storage,connection,url,op,bank,readOnly,sourceL
     }}
     finally{if(alive.current)setPending(false)}
   }
-  return <div hidden={hidden}>
+  const displayed=question.options.filter(o=>!(question.gradable===false&&question.options.length===5&&
+    repeatedExplanation(o.text,question.explanation)));
+  return <div className="practice-body" hidden={hidden}>
     {message&&<p role="alert">{message}</p>}
     {!reply&&draft.attempt&&<p role="status">{draft.score===undefined?"Đang giữ nguyên lựa chọn và mã nộp chưa xác nhận.":"Điểm đã lưu · "+draft.score+"/1"}</p>}
-      <h2>{question.stem}</h2>
+      <h2>{learnerStem(question.stem)}</h2>
       {question.hasSource===false&&<p>Chưa xác định được đầy đủ liên kết nguồn.</p>}
       {question.gradable===false?<p>{question.gradeReason??"Chưa chấm được câu này vì khóa đáp án thiếu hoặc có nhiều bản khác nhau."}</p>:
         <p>{question.format==="single_best"?"Chọn một phương án":question.format==="select_n"?"Chọn đúng "+question.count+" phương án":"Chọn tất cả phương án đúng"}</p>}
-      <div className="quiz-options">{question.options.map(o=><label className={"quiz-option"+(reply?.key.includes(o.id)?" correct":"")} key={o.id}>
+      <div className="quiz-options">{displayed.map((o,n)=><label className={"quiz-option"+(picked.includes(o.id)?" selected":"")+(reply?.key.includes(o.id)?" correct":reply&&picked.includes(o.id)?" wrong":"")} key={o.id}>
         <input type={question.format==="single_best"?"radio":"checkbox"} name="study-answer" checked={picked.includes(o.id)}
           disabled={pending||!!reply||readOnly||!!draft.attempt||!ready||blocked||question.gradable===false} onChange={()=>{save({choices:question.format==="single_best"?[o.id]:
             picked.includes(o.id)?picked.filter(x=>x!==o.id):[...picked,o.id]});}}/>
-        <span>{o.text}</span></label>)}</div>
-      {reply?<div role="status" className="answer-explanation"><p>{reply.score?"Khớp khóa":"Chưa khớp khóa"}</p><p>{reply.explanation}</p>
+        <span className="quiz-letter">{String.fromCharCode(65+n)}</span><span>{o.text}</span>
+        {reply&&<small>{reply.key.includes(o.id)?"Đúng":picked.includes(o.id)?"Sai":""}</small>}</label>)}</div>
+      {reply?<div role="status" className="answer-explanation"><strong>{reply.score?"Chính xác":"Xem lại các lựa chọn"}</strong>
+        {technicalNote(reply.explanation??"")?<details><summary>Ghi chú đối chiếu</summary><p>{reply.explanation}</p></details>:<p>{reply.explanation}</p>}
         {question.options.map((option,number)=>{
           const review=reply.reviews?.find(item=>item.id===option.id);
-          return review&&<details key={option.id}><summary>Phương án {number+1} · {reply.key.includes(option.id)?"Đúng":"Sai"}</summary>
+          return review&&<details key={option.id}><summary>Phương án {String.fromCharCode(65+number)} · {reply.key.includes(option.id)?"Đúng":"Sai"}</summary>
             <p>{review.rationale}</p>
             {reply.sources.filter(anchor=>review.sources.includes(anchor.id)).map(anchor=><p key={anchor.id}><a href={sourceLink(anchor.page,anchor)} target="_blank" rel="noreferrer">Trang {anchor.page}</a> · {review.proofs?.find(proof=>proof.source===anchor.id)?.quote??anchor.text}</p>)}
           </details>;
         })}
         <details><summary>Căn cứ trong PDF</summary>{reply.sources.map(a=><p key={a.id}><a href={sourceLink(a.page,a)} target="_blank" rel="noreferrer">Trang {a.page}</a> · {a.headings.join(" / ")} · {a.text}</p>)}</details>
       </div>:!readOnly&&question.gradable!==false&&<button onClick={()=>void grade()} disabled={!ready||blocked||pending||!picked.length||(question.count!==null&&picked.length!==question.count)}>{pending?"Đang kiểm tra…":draft.attempt?"Xem lại kết quả cùng mã nộp":"Chấm điểm"}</button>}
-      {question.gradable===false&&<div>
+      {question.gradable===false&&<details><summary>Xem lời giải và nguồn đã lưu</summary>
         {question.explanation&&<p>{question.explanation}</p>}
         {question.rationales?.map(info=><p key={info.id}>Phương án {question.options.findIndex(option=>option.id===info.id)+1} · {info.rationale}</p>)}
         {question.pages?.map(page=><a key={page} href={sourceLink(page)} target="_blank" rel="noreferrer">Trang {page} </a>)}
-      </div>}
+      </details>}
     {draft.score!==undefined&&!readOnly&&<button disabled={pending||blocked||!ready} onClick={()=>{
       if(save({choices:[]}))setReply(null);
     }}>Làm lại câu này</button>}
@@ -231,7 +238,7 @@ export default function StudyPage() {
         }
         setLoadError("");
         setStudy(old=>old?.id===next.id&&(old?.sequence??0)>(next.sequence??0)?old:next);
-        if(next.state==="running")timer=setTimeout(poll,2300);
+        if(next.state==="running")timer=setTimeout(poll,kind==="quiz"&&document.hidden?10000:2300);
       } catch(error) {
         if(abort.signal.aborted)return;
         if(recovering){
@@ -347,9 +354,9 @@ export default function StudyPage() {
   const sourceLink=(page:number,row?:{line?:number;offset?:number})=>"/read/"+encodeURIComponent(doc)+"?sourcePage="+page+
     "&sourceRevision="+encodeURIComponent(study?.sourceRevision??"")+(study?.driveRevision?"&driveRevision="+encodeURIComponent(study.driveRevision):"")+
     (row?.line!==undefined?"&sourceLine="+row.line+"&sourceOffset="+(row.offset??0):"");
-  return <main className="page" style={{maxWidth:900,margin:"2rem auto",padding:"1rem"}}>
+  return <main className={kind==="quiz"?"page study-quiz":"page"} style={{maxWidth:900,margin:"2rem auto",padding:"1rem"}}>
     <a href={"/read/"+encodeURIComponent(doc)}>← Quay lại PDF</a>
-    <h1>{kind==="summary"?"Tóm tắt tài liệu":"Ôn tập từ tài liệu"}</h1>
+    <h1>{kind==="summary"?"Tóm tắt tài liệu":"Luyện trắc nghiệm"}</h1>
     <p className="quiet">Học liệu AI thử nghiệm, chưa được chuyên gia thẩm định. Đối chiếu với PDF gốc.</p>
     {study?.providerIdentityHold&&study.state!=="stopped"&&<p role="status">Margin đã ngừng gửi yêu cầu mới vì tên model phản hồi khác cấu hình đã lưu. Các yêu cầu đã gửi vẫn được theo dõi. Xem Journal để đối soát trước khi mở lượt mới.</p>}
     {!connected&&!message&&<p role="status">Đang kiểm tra phiên…</p>}
@@ -360,13 +367,15 @@ export default function StudyPage() {
         {opened?"Mở riêng lượt trước":"Mở riêng danh sách học liệu"}</a>}</p>}
     {message&&<p role="alert">{message}</p>}
     {journalError&&<p role="alert">Journal · {journalError}</p>}
-    {study?.scheduler&&<p role="status">{study.scheduler.reason?
+    {study?.scheduler&&<details open={kind!=="quiz"}><summary>Trạng thái máy chủ</summary><p role="status">{study.scheduler.reason?
       (study.scheduler.message||study.scheduler.reason):"Hàng đợi đã có tác vụ sẵn sàng."}
       {study.scheduler.ceiling!==undefined&&<> Đang dùng {(study.scheduler.active??0)+(study.scheduler.legacyRetained??0)}/{study.scheduler.ceiling} suất.
-        Cửa sổ 60 giây giữ {study.scheduler.rolling}/{study.scheduler.rpm}, chưa xác nhận {study.scheduler.unconfirmed}.</>}</p>}
+        Cửa sổ 60 giây giữ {study.scheduler.rolling}/{study.scheduler.rpm}, chưa xác nhận {study.scheduler.unconfirmed}.</>}</p></details>}
     {study?.readOnly&&<p>{archive?"Bản lưu cũ chỉ đọc.":"Bản lưu cũ. Bạn có thể làm câu đã lưu, không tạo thêm nội dung ở lượt này."} <a href={"/study?id="+encodeURIComponent(doc)+"&kind="+kind+"&protocol="+encodeURIComponent(protocol)}>Mở lượt hiện tại</a></p>}
+    {!!(study?.legacy?.length||study?.versions?.some(row=>row.id!==study.id))&&<details open={kind!=="quiz"}><summary>Các lượt đã lưu</summary>
     {study?.legacy?.map(row=><p key={row.id}><a href={"/study?id="+encodeURIComponent(doc)+"&kind="+row.kind+"&protocol="+encodeURIComponent(protocol)+"&legacy="+row.id}>Bản lưu {row.kind} · {new Date(row.created).toLocaleString()}</a></p>)}
     {study?.versions?.map(row=>row.id===study.id?null:<p key={row.id}><a href={"/study?id="+encodeURIComponent(doc)+"&kind="+row.kind+"&protocol="+encodeURIComponent(protocol)+"&op="+encodeURIComponent(row.id)}>Lượt {row.kind} · {new Date(row.created).toLocaleString()}</a></p>)}
+    </details>}
     {protocol&&study?.id&&!archive&&!study.canStop&&study.state!=="running"&&<button disabled={pending} onClick={()=>{
       setCreating(!creating);setPreview(null);setEdits([]);
     }}>{creating?"Hủy tạo mới":"Tạo lượt mới"}</button>}
@@ -393,7 +402,12 @@ export default function StudyPage() {
     {study?.layers?.filter(x=>x.state==="paused").map(x=><p key={x.id}>{x.id} · {x.reason}</p>)}
     {(study?.state==="new"||study?.canAddQuiz||creating)&&<button onClick={()=>void start(protocol&&study?.canAddQuiz&&!creating?"extend":"begin")} disabled={pending||!!(kind==="quiz"&&preview&&(!limit||!Number.isSafeInteger(limit)||limit<1||limit>maximum))||!!(preview?.warnings.length&&!preview.advisory)||!!edits.length&&!preview} className="primary">
       {pending?"Đang chuẩn bị học liệu":protocol&&study?.canAddQuiz&&!creating?"Thêm trắc nghiệm từ tài liệu này":kind==="summary"?"Tạo tóm tắt":"Tạo trắc nghiệm"}</button>}
-    {study?.state==="running"&&<p role="status">Đã xử lý {done}/{total} tác vụ. Có thể mở lại trang để xem tiến độ.</p>}
+    {study?.state==="running"&&(kind==="quiz"?<section className="quiz-generation">
+      <div role="status"><strong>Đang tạo câu hỏi</strong> · Đã xử lý {done}/{total} tác vụ</div>
+      <progress aria-label="Tiến độ xử lý" value={done} max={total||1}/>
+    </section>:<p role="status">Đã xử lý {done}/{total} tác vụ. Có thể mở lại trang để xem tiến độ.</p>)}
+    {kind==="quiz"&&protocol&&!archive&&study?.kind==="quiz"&&study.id&&connection.current&&
+      <QuizWatch key={study.id} doc={doc} study={study} connection={connection.current}/>} 
     {study?.state==="running"&&study.authoring==="og1"&&study.canStop&&!study.canContinue&&
       !study.providerIdentityHold&&!study.readOnly&&study.finished==null&&!archive&&!loadError&&
       protocol&&study.protocol===protocol&&study.kind===kind&&study.id&&study.id===opened&&study.bankRevision&&
@@ -409,15 +423,15 @@ export default function StudyPage() {
       <summary>Vì sao còn thiếu học liệu? ({gaps.length} tác vụ)</summary>
       {journalError?<p>Đóng và mở lại để thử đọc Journal.</p>:gapReport?.id===study.id&&gapReport ? gapReport.lines.map(line=><p key={line}>{line}</p>):<p>Đang đọc Journal…</p>}
     </details>}
-    {study?.quality && study.quality.allocation.target>0 && <section aria-label="Tiến độ câu hỏi">
+    {study?.quality && study.quality.allocation.target>0 && <details open={kind!=="quiz"}><summary>Đã lưu {study.delivery?.visibleAssigned??study.quality.published}/{study.quality.allocation.target} câu · Xem phân bổ</summary>
       {study.delivery?<p>Đã nhận {study.delivery.received}, đã lưu {study.delivery.saved}, hiển thị {study.delivery.visible} câu.
         Có câu cho {study.delivery.visibleAssigned}/{study.delivery.assigned} vị trí được giao. Chấm được {study.delivery.gradable} câu.
         {study.delivery.extra>0&&<> Câu ngoài vị trí được giao: {study.delivery.extra}.</>}</p>:
         study.mechanical?<p>Đã lưu {study.quality.published}/{study.quality.allocation.target} câu. Đang xử lý {study.quality.pending}, cần sửa định dạng {study.quality.repair}, chưa có câu {study.quality.held}.</p>:
         <p>Duyệt tự động {study.quality.approved}/{study.quality.allocation.target} câu. Đang xử lý {study.quality.pending}, cần sửa {study.quality.repair}, chờ duyệt {study.quality.review}, hệ thống chưa duyệt {study.quality.held}.</p>}
       {!!study.reviewHeld && <p>Có thể mở {study.questions?.length??0} câu. Tạm giữ {study.reviewHeld} câu sau đối chiếu nguồn.</p>}
-      <ul>{study.quality.roles.filter(role=>role.target>0).map(role=><li key={role.role}>{role.role} · {study.mechanical?role.published:role.approved}/{role.target}</li>)}</ul>
-    </section>}
+      <ul>{study.quality.roles.filter(role=>role.target>0).map(role=><li key={role.role}>{quizRoles[role.role]??role.role} · {study.mechanical?role.published:role.approved}/{role.target}</li>)}</ul>
+    </details>}
     {!!study?.delivery?.modelNotConfirmed&&<p role="status">Một số phản hồi có tên model chưa xác minh được. Xem chi tiết trong Journal.</p>}
     {study?.studyProducts?.summary==="pending"&&view==="summary"&&<p>Tóm tắt đang được xử lý.</p>}
     {study?.studyProducts?.summary==="held"&&view==="summary"&&<p>Tóm tắt cần đối soát. Xem Journal để biết bước còn thiếu.</p>}
@@ -447,15 +461,21 @@ export default function StudyPage() {
     {view==="summary"&&study?.canSummarizeSaved&&
       <button disabled={pending} onClick={()=>void start("summarize-saved")}>Tổng hợp từ các nhóm đã lưu</button>}
     {view==="quiz"&&study?.questions?.length===0&&<p>{study.delivery?"Chưa nhận được câu hỏi có thể hiển thị.":"Chưa có câu qua kiểm chứng."}</p>}
-    {question&&study?.id&&loadedKey===storage&&<section hidden={view!=="quiz"}>
+    {question&&study?.id&&loadedKey===storage&&<section className="quiz-card" hidden={view!=="quiz"}>
+      <div className="quiz-top"><strong>{quizRoles[question.role]??question.role}</strong>
       <select aria-label="Chọn câu" value={index} disabled={pending} onChange={e=>move(Number(e.target.value))}>
-        {study!.questions!.map((x,i)=><option key={x.id} value={i}>Câu {i+1} · {x.role}{x.extra?" · Ngoài kế hoạch":""}</option>)}
-      </select>
+        {study!.questions!.map((x,i)=><option key={x.id} value={i}>Câu {i+1} · {quizRoles[x.role]??x.role}{x.extra?" · Ngoài kế hoạch":""}</option>)}
+      </select></div>
+      <div className="quiz-index">Câu {index+1} / {study.questions!.length}</div>
+      <progress value={index+1} max={study.questions!.length} aria-label="Vị trí trong bộ đề"/>
       <PracticePanel key={JSON.stringify([storage,study.id,question.id])} question={question} storage={storage}
         connection={connection.current} op={study.id} bank={study.bankRevision} url={url} blocked={pending}
         readOnly={!!archive||!!protocol&&(!storage||study.kind!=="quiz")||!!study.readOnly&&!protocol} hidden={view!=="quiz"}
         sourceLink={sourceLink} refresh={()=>setRefresh(v=>v+1)}/>
-      <button disabled={pending||index+1>=study!.questions!.length} onClick={()=>move(index+1)}>Câu tiếp theo</button>
+      <div className="quiz-nav">
+        <button disabled={pending||index===0} onClick={()=>move(index-1)}>← Câu trước</button>
+        <button disabled={pending||index+1>=study!.questions!.length} onClick={()=>move(index+1)}>Câu tiếp →</button>
+      </div>
     </section>}
     {view==="history"&&<section>{!study?.history?.length&&<p>Chưa có lần chấm nào.</p>}{(study?.history??[]).map((a,i)=><p key={i}>{new Date(a.at).toLocaleString()} · {a.question} · {a.score}/1</p>)}</section>}
   </main>;

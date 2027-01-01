@@ -13,7 +13,7 @@ export type Context={facts:Fact[];links:Link[];read:string[];used:string[];gaps:
   linkSlots?:Record<string,Link>};
 export type Basis={early?:true;facts:Fact[];links:Link[];missing:string[];needs?:string[];requiredLinks?:number;overview?:Link[];
   prior?:Record<string,unknown>;focus?:Record<string,Link>};
-export type Publication={partial?:boolean;directRows?:{assignedId:string|null;question:Question;ordinal?:number}[];normalization?:"global-gap-echo"|"single-author-envelope";rows?:AuthorResult[];context?:Context;summary?:Lesson[]};
+export type Publication={partial?:boolean;directRows?:{recoveredExplanation?:true;assignedId:string|null;question:Question;ordinal?:number}[];normalization?:"global-gap-echo"|"single-author-envelope";rows?:AuthorResult[];context?:Context;summary?:Lesson[]};
 export type Binding={coverage?:{omittedFacts:number;omittedLinks:number;compact:boolean};addresses:string[];facts:string[];groups:string[];regions:string[];version:"v7/1"|"v7/2"|"v7/3"|"v7/4"|"v7/5";task:Task;basis:Basis;source:string};
 const valid=(s:unknown):s is string=>typeof s==="string"&&!!s.trim();
 const unique=<T>(x:T[])=>[...new Set(x)];
