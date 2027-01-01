@@ -14,21 +14,31 @@ function read(key:string):Watch|undefined{
   }catch{}
 }
 
-async function update(key:string,s:Progress,connection:string){
+export async function update(key:string,s:Progress,connection:string){
   const apply=async()=>{
     const w=read(key);
     if(!w)return;
     const state=outcome(w,s);
     if(state==="ignore")return;
-    if(state==="wait"){localStorage.setItem(key,JSON.stringify({...w,last:Date.now()}));return}
+    if(state==="wait"){
+      if(w.last!==0)localStorage.setItem(key,JSON.stringify({...w,last:Date.now()}));
+      return;
+    }
     if(state==="stop"){localStorage.removeItem(key);return}
     await checkConnection(connection);
-    if(!read(key))return;
+    const current=read(key);
+    if(!current||current.bank!==w.bank||current.doc!==w.doc||current.protocol!==w.protocol)return;
+    // A background tab cannot show an in-app banner to the learner.
+    // Zero means a visible tab should re-read this exact operation now.
+    const defer=()=>localStorage.setItem(key,JSON.stringify({...current,last:0}));
+    const background=document.hidden;
+    const device="Notification" in window&&Notification.permission==="granted";
+    if(background&&(!device||current.last===0)){defer();return}
     localStorage.removeItem(key);
     const title=state==="ready"?"Bộ câu hỏi đã sẵn sàng":"Lượt tạo đã kết thúc. Hãy kiểm tra phần chưa hoàn tất.";
     const url=watchUrl(w);
-    window.dispatchEvent(new CustomEvent<Notice>(eventName,{detail:{title,url}}));
-    if(!("Notification" in window)||Notification.permission!=="granted")return;
+    if(!background)window.dispatchEvent(new CustomEvent<Notice>(eventName,{detail:{title,url}}));
+    if(!device)return;
     const tag="margin-quiz-"+w.id;
     try{
       const sw=await navigator.serviceWorker?.getRegistration("/quiz-alerts/");
@@ -40,7 +50,9 @@ async function update(key:string,s:Progress,connection:string){
     try{
       const notice=new Notification("Margin",{body:title,tag});
       notice.onclick=()=>{window.focus();location.assign(url);notice.close()};
-    }catch{}
+    }catch{
+      if(background&&!localStorage.getItem(key))defer();
+    }
   };
   if(navigator.locks)await navigator.locks.request(key,apply);
   else await apply();
@@ -86,44 +98,58 @@ export function QuizWatch({doc,study,connection}:{doc:string;study:Progress;conn
 
 // A second open Margin tab takes over only if the study page stops refreshing.
 // Do not initiate a login or a new operation while observing a result.
+export function observeQuizNotices(setQueue:React.Dispatch<React.SetStateAction<Notice[]>>){
+  let busy=false,live=true;
+  const receive=(event:Event)=>{
+    const next=(event as CustomEvent<Notice>).detail;
+    setQueue(items=>items.some(item=>item.url===next.url)?items:[...items,next]);
+  };
+  const clear=()=>setQueue([]);
+  const poll=async()=>{
+    if(!live||busy||!tabHeaders()["X-Margin-Session"])return;
+    busy=true;
+    try{
+      const stale=Object.keys(localStorage).filter(key=>{
+        if(!key.startsWith(watchPrefix))return false;
+        const w=read(key);
+        return w&&(w.last===0?!document.hidden:Date.now()-w.last>20000);
+      });
+      if(!stale.length)return;
+      const a=await api<{email:string;connectedAt:string}>("/api/auth/me");
+      if(!a.email||!a.connectedAt)return;
+      const connection=JSON.stringify([a.email,a.connectedAt]);
+      const prefix=await accountKey(connection);
+      for(const key of stale){
+        if(!live||!key.startsWith(prefix))continue;
+        const w=read(key);
+        if(!w||key!==prefix+w.id)continue;
+        try{
+          const state=await api<Progress>("/api/ai"+watchUrl(w));
+          if(live)await update(key,state,connection);
+        }catch{}
+      }
+    }catch{}finally{busy=false}
+  };
+  const visible=()=>{if(!document.hidden)void poll()};
+  const changed=(e:StorageEvent)=>{
+    if(e.key?.startsWith(watchPrefix)&&e.newValue&&read(e.key)?.last===0)visible();
+  };
+  document.addEventListener("visibilitychange",visible);
+  window.addEventListener("storage",changed);
+  const timer=setInterval(poll,15000);
+  window.addEventListener("focus",poll);
+  window.addEventListener(eventName,receive);
+  window.addEventListener(sessionLostEvent,clear);
+  return ()=>{live=false;clearInterval(timer);window.removeEventListener("focus",poll);
+    window.removeEventListener("storage",changed);
+    document.removeEventListener("visibilitychange",visible);
+    window.removeEventListener(eventName,receive);window.removeEventListener(sessionLostEvent,clear)};
+}
+
 export default function QuizNotice(){
-  const [notice,setNotice]=useState<Notice|null>(null);
-  useEffect(()=>{
-    let busy=false,live=true;
-    const receive=(event:Event)=>setNotice((event as CustomEvent<Notice>).detail);
-    const clear=()=>setNotice(null);
-    const poll=async()=>{
-      if(!live||busy||!tabHeaders()["X-Margin-Session"])return;
-      busy=true;
-      try{
-        const stale=Object.keys(localStorage).filter(key=>{
-          if(!key.startsWith(watchPrefix))return false;
-          const w=read(key);
-          return w&&Date.now()-w.last>20000;
-        });
-        if(!stale.length)return;
-        const a=await api<{email:string;connectedAt:string}>("/api/auth/me");
-        if(!a.email||!a.connectedAt)return;
-        const connection=JSON.stringify([a.email,a.connectedAt]);
-        const prefix=await accountKey(connection);
-        for(const key of stale){
-          if(!live||!key.startsWith(prefix))continue;
-          const w=read(key);
-          if(!w||key!==prefix+w.id)continue;
-          try{
-            const state=await api<Progress>("/api/ai"+watchUrl(w));
-            if(live)await update(key,state,connection);
-          }catch{}
-        }
-      }catch{}finally{busy=false}
-    };
-    const timer=setInterval(poll,15000);
-    window.addEventListener("focus",poll);
-    window.addEventListener(eventName,receive);
-    window.addEventListener(sessionLostEvent,clear);
-    return ()=>{live=false;clearInterval(timer);window.removeEventListener("focus",poll);
-      window.removeEventListener(eventName,receive);window.removeEventListener(sessionLostEvent,clear)};
-  },[]);
+  const [queue,setQueue]=useState<Notice[]>([]);
+  const notice=queue[0];
+  useEffect(()=>observeQuizNotices(setQueue),[]);
   return notice?<aside role="status" className="quiz-toast"><a href={notice.url}>{notice.title} →</a>
-    <button aria-label="Đóng thông báo" onClick={()=>setNotice(null)}>×</button></aside>:null;
+    <button aria-label="Đóng thông báo" onClick={()=>setQueue(items=>items.slice(1))}>×</button></aside>:null;
 }

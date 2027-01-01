@@ -150,8 +150,11 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
       missing:basis.missing,omittedFacts,omittedLinks:basis.links.length-links.length};
     const prompt=[...header,JSON.stringify(data)].join("\n");
     const serialized=JSON.stringify(qualityModelBody("nemotron",prompt));
-    return {map,prompt,serialized,hash:digest([map,serialized])};
+    return {map,prompt,serialized};
   };
+  // Packing trials can contain the whole book. Hash only the packet that
+  // leaves this function, preserving the original map and byte sequence.
+  const seal=(w:ReturnType<typeof make>)=>({...w,hash:digest([w.map,w.serialized])});
   if(!local?.length&&!facts.size)throw Error("wire-empty");
   // Retain every complete D04 relation and all its original evidence. If
   // coverage is uncertain, keep the original full/oversized packing path.
@@ -161,11 +164,11 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
     const ids=new Set(basis.links.flatMap(link=>link.facts));
     if(complete&&ids.size<facts.size){
       const focused=make(ids);
-      if(Buffer.byteLength(focused.serialized)<=highBytes)return focused;
+      if(Buffer.byteLength(focused.serialized)<=highBytes)return seal(focused);
     }
   }
   const all=make(new Set(facts.keys()));
-  if(local||Buffer.byteLength(all.serialized)<=highBytes)return all;
+  if(local||Buffer.byteLength(all.serialized)<=highBytes)return seal(all);
 
   // Nested sets of whole premises, never positional resampling. Prefer complete
   // cross-lesson relations, then alternate lessons, retaining exceptions first.
@@ -216,7 +219,7 @@ function authorPacket(c:Catalog,task:Task,basis:Basis,source:string){
   }
   fit(0,bundles.length);
   if(!best||cross&&new Set(best.map.facts.map(id=>facts.get(id)!.group)).size<2)throw Error("wire-incomplete-scope");
-  return best;
+  return seal(best);
 }
 
 export function directPacket(c:Catalog,task:Task,basis:Basis,source:string){
