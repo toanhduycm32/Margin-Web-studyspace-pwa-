@@ -14,7 +14,7 @@ function task(lane:Task["lane"]):Task{
     evidenceContract:5,id:"task",deps:[],size:1,ids:[lane+"-001"],kind:"quiz",authoring:"og1",quizEdition:"standalone-2"};
 }
 it.each(["Q01","Q02","Q03","Q04","Q05"] as const)("standalone %s instructions and keys",lane=>{
-  const t=task(lane),w=directPacket(c,t,basis,digest(c));
+  const t=task(lane),w=directPacket(c,t,t.scope?{facts:[],links:[],missing:[]}:basis,digest(c));
   expect(w.prompt).toContain("Output Gate og1 · "+lane);
   expect(w.prompt).toContain("Người học không nhìn thấy tài liệu");
   expect(w.prompt).toContain("Chỉ ghi mã P thật trong sources");
@@ -40,7 +40,8 @@ it("standalone reduces unrelated input without losing linked paragraphs",()=>{
   console.log("Quiz fixture bytes",Buffer.byteLength(all.serialized),Buffer.byteLength(w.serialized));
 });
 it("standalone restores only a verbatim duplicated field with four explicit flags",()=>{
-  const map=directPacket(c,task("Q01"),basis,digest(c)).map;
+  expect(()=>directPacket(c,task("Q01"),basis,digest(c))).toThrow("wire-binding");
+  const map=directPacket(c,task("Q01"),{facts:[],links:[],missing:[]},digest(c)).map;
   const row={stem:"Đo lúc nào?",id:"Q01-001",explanation:"Lý do",options:[
     ...[true,false,true,false].map((correct,i)=>({text:"Mẫu "+i,correct,sources:["P1"]})),
     'explanation": "Lý do"}']};
