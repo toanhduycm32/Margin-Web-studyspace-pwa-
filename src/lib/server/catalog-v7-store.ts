@@ -147,8 +147,8 @@ export function plan7(db:DB,op:string,hash:string){
   const plan=JSON.parse(String(db.prepare("SELECT body FROM study_v7_plan WHERE op=? AND hash=?").get(op,hash)?.body)) as Plan;
   if(digest(plan)!==hash||plan.version!=="source-first-v1"||
     plan.responseModel!==undefined&&plan.responseModel!==nemotronRequestModel)throw paused();
-  if(plan.quizEdition!==undefined&&((plan.quizEdition!=="standalone-2"&&plan.quizEdition!=="standalone-3")||plan.kind!=="quiz"||!plan.authoring)||
-    plan.tasks.some(t=>t.quizEdition!==(t.ids.length?plan.quizEdition:undefined))||
+  if(plan.quizEdition!==undefined&&((plan.quizEdition!=="standalone-2"&&plan.quizEdition!=="standalone-3"&&plan.quizEdition!=="standalone-4")||plan.kind!=="quiz"||!plan.authoring)||
+    plan.tasks.some(t=>t.quizEdition!==(t.ids.length||plan.quizEdition==="standalone-4"?plan.quizEdition:undefined))||
     plan.authoring!==undefined&&plan.authoring!=="og1"||
     (plan.authoring===undefined?plan.kind!==undefined:plan.kind!==(plan.target?"quiz":"summary"))||
     plan.tasks.some(t=>t.authoring!==plan.authoring||t.kind!==plan.kind||plan.authoring&&

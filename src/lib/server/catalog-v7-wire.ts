@@ -11,10 +11,10 @@ export type Fact={id:string;group:string;text:string;sources:string[]};
 export type Link={text:string;condition:string;facts:string[]};
 export type Context={facts:Fact[];links:Link[];read:string[];used:string[];gaps:string[];disputed?:string[];missing:string[];needs?:string[];
   linkSlots?:Record<string,Link>};
-export type Basis={early?:true;facts:Fact[];links:Link[];missing:string[];needs?:string[];requiredLinks?:number;overview?:Link[];
+export type Basis={reserved?:string[];early?:true;facts:Fact[];links:Link[];missing:string[];needs?:string[];requiredLinks?:number;overview?:Link[];
   prior?:Record<string,unknown>;focus?:Record<string,Link>};
 export type Publication={partial?:boolean;directRows?:{recoveredExplanation?:true;assignedId:string|null;question:Question;ordinal?:number}[];normalization?:"global-gap-echo"|"single-author-envelope";rows?:AuthorResult[];context?:Context;summary?:Lesson[]};
-export type Binding={coverage?:{omittedFacts:number;omittedLinks:number;compact:boolean};addresses:string[];facts:string[];groups:string[];regions:string[];version:"v7/1"|"v7/2"|"v7/3"|"v7/4"|"v7/5";task:Task;basis:Basis;source:string};
+export type Binding={coverage?:{excludedLinks?:number;omittedFacts:number;omittedLinks:number;compact:boolean};addresses:string[];facts:string[];groups:string[];regions:string[];version:"v7/1"|"v7/2"|"v7/3"|"v7/4"|"v7/5";task:Task;basis:Basis;source:string};
 const valid=(s:unknown):s is string=>typeof s==="string"&&!!s.trim();
 const unique=<T>(x:T[])=>[...new Set(x)];
 function lookup(keys:string[],n:unknown){
@@ -127,6 +127,7 @@ function translatePrior(prior:Record<string,unknown>,address:(v:string)=>number)
 }
 const globalGaps=(c:Catalog)=>runs(c.blocks.flatMap((b,i)=>["missing-text","uncertain","figure","table-unresolved"].includes(b.kind)?[i+1]:[]));
 export function packet(c:Catalog,task:Task,basis:Basis,source:string){
+  if(task.quizEdition==="standalone-4"&&(task.kind!=="quiz"||task.authoring!=="og1"))throw Error("wire-version");
   if(task.authoring!==undefined&&(task.authoring!=="og1"||task.evidenceContract!==5||
     (task.kind!=="quiz"&&task.kind!=="summary")||task.kind==="quiz"&&task.lane==="Summary"||
     task.kind==="summary"&&(task.lane.startsWith("Q")||task.ids.length>0)))throw Error("wire-version");

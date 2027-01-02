@@ -9,7 +9,7 @@ import {orderedOptions,type Question} from "./autonomous-study-design";
 import {scoreStudy} from "./autonomous-study-worker";
 import {isolatedInferenceTransport} from "./local-stream";
 import {digest} from "./catalog-v7-source";
-import {summaryPrefix} from "./catalog-v7-direct";
+import {decisionKey,summaryPrefix} from "./catalog-v7-direct";
 import {body,sectionParts,type Task} from "./catalog-v7-plan";
 import {contextChild,deriveD03,envelope,focusBasis,packet,decode,type Context,type Basis,type Publication} from "./catalog-v7-wire";
 import {idle7,writable7,verify7,transaction7,event7,jobs,queue7,source7,get7,plan7,readLegacy,v7Protocol,type Op,type Job,type DB} from "./catalog-v7-store";
@@ -58,6 +58,37 @@ function crossContext5(facts:Context["facts"],links:Context["links"],missing:str
   }
   return {facts:facts.filter(fact=>used.has(fact.id)),links:related,missing};
 }
+const mappedTask=(t:Task)=>t.quizEdition==="standalone-4"&&(t.lane==="Q03"||t.lane==="Q05");
+function decisionInput(plan:ReturnType<typeof plan7>,rows:Job[],t:Task,hash:string):Basis{
+  const groups=plan.tasks.filter(x=>x.lane==="D03").map(x=>{
+    const j=rows.find(r=>r.id===x.id);
+    if(!j||j.plan!==hash||j.spec!==JSON.stringify(x)||active(j))throw Error("decision-reading");
+    const ctx=j.state==="done"?context(j):undefined;
+    if(ctx?.facts.some(f=>f.group!==x.scope))throw Error("decision-reading");
+    return {id:x.id,ctx};
+  });
+  const task=plan.tasks.find(x=>x.lane==="D04"),book=rows.find(j=>j.id===task?.id);
+  if(!book||book.plan!==hash||book.spec!==JSON.stringify(task)||book.state!=="done"||!book.basis)
+    throw Error("decision-map-unavailable");
+  const map=context(book),input=JSON.parse(book.basis) as Basis;
+  const facts=groups.flatMap(g=>g.ctx?.facts??[]);
+  if(!map||digest(facts)!==digest(input.facts))throw Error("decision-reading-changed");
+  // The persisted reservations are independent of completion/claim order.
+  const reserved:string[]=[];
+  for(const previous of plan.tasks){
+    if(previous.id===t.id)break;
+    if(!mappedTask(previous))continue;
+    const j=rows.find(row=>row.id===previous.id);
+    if(!j||j.plan!==hash||j.spec!==JSON.stringify(previous)||j.state==="waiting")throw Error("decision-order");
+    const focus:Basis["focus"]=j.basis?JSON.parse(j.basis).focus:undefined;
+    if(focus)for(const id of previous.ids)reserved.push(decisionKey(focus[id]));
+  }
+  const missing=unique([...input.missing,...map.missing,...groups.flatMap(({ctx,id})=>ctx?
+    [...ctx.missing,...(ctx.gaps.length?[id+" gaps "+ctx.gaps.length]:[]),
+      ...(ctx.disputed??[]).map(p=>id+" disputed "+p)]:[id])]);
+  return {facts,links:map.links,missing,reserved};
+}
+
 function advance(db:DB,op:Op){
   if(op.stopped)return;
   const rows=jobs(db,op.id),groups=rows.filter(j=>j.lane==="D03"&&!spec(j).range);
@@ -71,7 +102,25 @@ function advance(db:DB,op:Op){
   });
   const map=whole?context(whole):undefined;
   const links=map?.links??[];
-  const counts=plan7(db,op.id,op.plan).counts;
+  const plan=plan7(db,op.id,op.plan),counts=plan.counts;
+  if(plan.quizEdition==="standalone-4"&&!child&&(!whole||!active(whole))){
+    const waiting=plan.tasks.filter(mappedTask).filter(t=>rows.some(j=>j.id===t.id&&j.state==="waiting"));
+    const source=waiting.length?source7(db,op):undefined;
+    for(const t of waiting){
+      const j=rows.find(r=>r.id===t.id)!;
+      let basis=empty(),reason:string|undefined;
+      try{
+        basis=decisionInput(plan,rows,t,op.plan);
+        basis=packet(source!,t,basis,op.source).map.basis;
+      }catch(error){
+        const why=error instanceof Error?error.message:"";
+        reason=(/^(decision-|wire-)/.test(why)?why:"decision-invalid")+" / unsent "+t.ids.join(",");
+      }
+      release(db,op,j,basis,reason);
+      j.state=reason?"held":"ready";
+      j.basis=JSON.stringify(basis);
+    }
+  }
   const offset=new Map<string,number>();
   let crossPosition=0;
   for(const j of rows){
@@ -79,7 +128,7 @@ function advance(db:DB,op:Op){
     const position=j.lane==="Q03"||j.lane==="Q05"?crossPosition++:0;
     if(!t.revision)offset.set(j.lane,start+t.ids.length);
     // A continuation has no automatic dependency release. Main verifies each held consumer separately.
-    if(child||j.state!=="waiting")continue;
+    if(child||j.state!=="waiting"||mappedTask(t))continue;
     if(j.lane==="Summary"&&t.scope){
       const g=groups.find(x=>x.id===t.deps[0]);
       if(!g||active(g))continue;
@@ -88,7 +137,9 @@ function advance(db:DB,op:Op){
     }else if(j.lane==="D04"){
       if(groups.some(active))continue;
       if(t.evidenceContract===5){
-        release(db,op,j,{...empty(),facts,missing},facts.length?undefined:"missing-group-basis");
+        const reads=t.quizEdition==="standalone-4"?groups.flatMap(g=>g.state==="done"?context(g)?.facts??[]:[]):facts;
+        release(db,op,j,{...empty(),facts:reads,missing,...(t.quizEdition==="standalone-4"?
+          {requiredLinks:counts.Q03+counts.Q05}:{})},reads.length?undefined:"missing-group-basis");
         continue;
       }
       const requiredLinks=t.evidenceContract===2||t.evidenceContract===4?counts.Q03+counts.Q05:Math.max(counts.Q03,counts.Q05);
@@ -189,16 +240,22 @@ function bound(db:DB,op:Op,j:Job){
   const plan=plan7(db,op.id,j.plan),t=spec(j),source=source7(db,op);
   if(source.identity.connectedAt)verify7(db,op.owner,source.identity.connectedAt);
   if(plan.source!==op.source||t.id!==j.id||t.lane!==j.lane||t.authoring!==plan.authoring||t.kind!==plan.kind||
-    t.quizEdition!==(t.ids.length?plan.quizEdition:undefined)||
+    t.quizEdition!==(t.ids.length||plan.quizEdition==="standalone-4"?plan.quizEdition:undefined)||
     plan.authoring&&(plan.kind!==op.kind||j.plan!==op.plan||t.evidenceContract!==5))throw fail();
   const basis:Basis=j.basis?JSON.parse(j.basis):empty();
   if(t.id===contextChild)return sealedChild(db,op,j);
   if(t.lane==="D04"&&t.evidenceContract!==5&&!completeGroups(source,plan,jobs(db,op.id),basis))throw fail();
   if(t.lane==="D04"&&t.evidenceContract===5){
     const rows=jobs(db,op.id).filter(row=>row.lane==="D03"&&!spec(row).range);
-    if(rows.some(active)||digest(basis.facts)!==digest(rows.flatMap(row=>context(row)?.facts??[])))throw fail();
+    const current=t.quizEdition==="standalone-4";
+    if(current&&(basis.requiredLinks!==plan.counts.Q03+plan.counts.Q05||rows.some(row=>
+      row.plan!==op.plan||!plan.tasks.some(x=>x.id===row.id&&JSON.stringify(x)===row.spec))))throw fail();
+    if(rows.some(active)||digest(basis.facts)!==digest(rows.flatMap(row=>current&&row.state!=="done"?[]:context(row)?.facts??[])))throw fail();
   }
-  if(t.authoring==="og1"&&(t.lane==="Q03"||t.lane==="Q05")){
+  if(mappedTask(t)){
+    const expected=decisionInput(plan,jobs(db,op.id),t,op.plan);
+    if(!basis.focus||digest({...basis,focus:undefined})!==digest(expected))throw fail();
+  }else if(t.authoring==="og1"&&(t.lane==="Q03"||t.lane==="Q05")){
     const rows=jobs(db,op.id);
     const known=new Map(rows.filter(row=>row.lane==="D03"&&!spec(row).range)
       .flatMap(row=>context(row)?.facts??[]).map(f=>[f.id,digest(f)]));
@@ -295,7 +352,7 @@ export function claim7(db:DB,now=Date.now()):Claim|undefined{
     db.prepare("INSERT INTO study_v7_attempt(token,op,task,fence,plan,input,claimed,status) VALUES(?,?,?,?,?,?,?,'claimed')")
       .run(token,op.id,job.id,op.fence,job.plan,wire.hash,now);
     db.prepare("INSERT INTO study_v7_wire VALUES(?,?,?,?)").run(token,JSON.stringify(wire.map),wire.serialized,Buffer.byteLength(wire.serialized));
-    event7(db,op.id,"claim",{task:job.id,token,wire:wire.hash,body:sha(wire.serialized),budget:inputBudget(wire.serialized),wait:now-job.ready!});
+    event7(db,op.id,"claim",{task:job.id,token,wire:wire.hash,body:sha(wire.serialized),budget:inputBudget(wire.serialized,wire.map.task),wait:now-job.ready!});
     const responseModel=plan7(db,op.id,job.plan).responseModel??nemotronResponseModel;
     return {job,token,fence:op.fence,packet:wire,responseModel};
   }
@@ -322,16 +379,16 @@ const maximum=(key:string,max:number,defaultValue=max)=>{
 // Reserve room for the fixed two-message template and generation separately.
 // This is an input admission bound, never a token count or generation limit.
 export const context7={window:262000,template:8192,generation:65536} as const;
-export function inputBudget(serialized:string){
+export function inputBudget(serialized:string,task?:Task){
   const bytes=Buffer.byteLength(serialized);
   const upper=bytes+context7.template;
   const shape=()=>{
     try{
       const value=JSON.parse(serialized);
       if(typeof value?.messages?.[1]?.content!=="string")return false;
-      return JSON.stringify(qualityModelBody("nemotron",value.messages[1].content))===serialized&&
+      return JSON.stringify(qualityModelBody("nemotron",value.messages[1].content,task))===serialized&&
         value.model===nemotronRequestModel&&value.reasoning_effort==="high"&&value.messages.length===2&&
-        value.messages[0].role==="system"&&value.messages[1].role==="user"&&!Object.hasOwn(value,"max_tokens");
+        value.messages[0].role==="system"&&value.messages[1].role==="user";
     }catch{return false}
   };
   const reason=!shape()?"unsupported-template":upper+context7.generation>context7.window?"input-overflow":undefined;
@@ -485,7 +542,7 @@ export function intent7(db:DB,c:Claim,now=Date.now()){
   if(singleEvent(db,op.id,providerIdentityHold))return providerIdentityHold;
   if(bound(db,op,j).hash!==c.packet.hash)throw fail();
   if(j.id===contextChild&&db.prepare("SELECT 1 FROM study_v7_attempt WHERE op=? AND task=? AND intent IS NOT NULL").get(op.id,j.id))throw fail();
-  const limit=inputBudget(c.packet.serialized).reason;
+  const limit=inputBudget(c.packet.serialized,spec(j)).reason;
   if(limit)return limit;
   const floor=Date.parse(new Date(now).toISOString().slice(0,10)+"T00:00:00Z");
   const old=previous(op.owner,now,floor);
@@ -1295,7 +1352,7 @@ async function execute(c:Claim,infer:typeof studyInference){
     let raw:string|undefined,meta:ProviderObservation|undefined,error:StudyProviderError|undefined;
     try{
       const reply=await infer("nemotron",c.responseModel,c.packet.prompt,0,()=>{},transport,
-        {signal:abort.signal,quality:true,nemotronOnly:true,exactBody:c.packet.serialized,
+        {signal:abort.signal,quality:true,nemotronOnly:true,exactBody:c.packet.serialized,task:spec(c.job),
           ...(connection?{authorDelivery:true,dispatcher:connection.dispatcher}:{})});
       ({raw,meta}=reply);
     }catch(cause){
@@ -1331,7 +1388,7 @@ export async function tick7(){
     if(admission(db,now,prior).reason)return;
     const c=claim7(db);
     if(!c)return;
-    const why=inputBudget(c.packet.serialized).reason;
+    const why=inputBudget(c.packet.serialized,spec(c.job)).reason;
     if(why){defer7(db,c,why);return}
     return c;
   });
@@ -1361,7 +1418,7 @@ export function grade7(db:DB,op:Op,question:string,attempt:string,choices:unknow
   if(result.changes)event7(db,op.id,"answer",{question,attempt,score});
   const catalog=source7(db,op);
   return {score,explanation:q.explanation,key,
-    reviews:q.options.map(o=>({id:o.id,rationale:o.rationale,sources:o.sources,...(o.proofs?{proofs:o.proofs}:{})})),
+    reviews:q.options.map(o=>({id:o.id,rationale:o.rationale?.trim()?o.rationale:"",sources:o.sources,...(o.proofs?{proofs:o.proofs}:{})})),
     sources:catalog.blocks.filter(b=>q.evidence.includes(b.id)).map(b=>({...b,offset:b.from/Math.max(1,catalog.pages[b.page-1].length)}))};
 }
 function scoreDirect(q:Question,key:string[],choices:unknown){
@@ -1422,9 +1479,9 @@ export function view7(db:DB,op:Op,journal=false){
     .map(s=>[s.id,s.issue]));
   const delivery=direct?{
     ...(op.kind==="quiz"?{gradableAssigned:gradableSlots(plan.tasks.flatMap(t=>t.ids),all,stored)}:{}),
-    ...(plan.quizEdition==="standalone-3"?{limitedPackets:Number(db.prepare(`SELECT count(*) n FROM study_v7_event
+    ...(plan.quizEdition==="standalone-3"||plan.quizEdition==="standalone-4"?{limitedPackets:Number(db.prepare(`SELECT count(*) n FROM study_v7_event
       WHERE op=? AND kind='intent' AND json_extract(detail,'$.lane') IN ('Q03','Q05')
-      AND (json_extract(detail,'$.coverage.omittedFacts')>0 OR json_extract(detail,'$.coverage.omittedLinks')>0)`).get(op.id)!.n)}:{}),
+      AND (json_extract(detail,'$.coverage.omittedFacts')>0 OR json_extract(detail,'$.coverage.omittedLinks')>coalesce(json_extract(detail,'$.coverage.excludedLinks'),0))`).get(op.id)!.n)}:{}),
     assigned:plan.target,received:Number(db.prepare(`SELECT coalesce(sum(json_extract(detail,'$.received')),0) n
       FROM study_v7_event WHERE op=? AND kind='persist'`).get(op.id)!.n),
     saved:stored.length,visible:delivered.length,visibleAssigned:displayCount,
@@ -1468,7 +1525,7 @@ export function view7(db:DB,op:Op,journal=false){
       hasSource:question.options.length>0&&question.options.every(option=>option.sources.length>0&&
         !(option as {unmappedSources?:boolean}).unmappedSources),
       ...(question.gradable?{}:{explanation:question.explanation,
-        rationales:question.options.filter(option=>option.rationale).map(({id,rationale})=>({id,rationale})),
+        rationales:question.options.filter(option=>option.rationale?.trim()).map(({id,rationale})=>({id,rationale})),
         pages:unique(question.evidence.flatMap(id=>pages.get(id)??[]))})};
   }):cards;
   const canCompactSummary=direct&&!op.stopped&&!!op.finished&&!compactSummary&&

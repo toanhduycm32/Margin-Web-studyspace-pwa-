@@ -1,7 +1,7 @@
-# Margin Quiz · 1 January 2027
+# Margin Quiz · 2 January 2027
 
-B04.qualify is staged against `601488a1ffe72c1c83cf3b652a07bd7d8d684102`. Main holds integration and release. In oversized standalone-3 Q03 and Q05 packets, facts that cite only existing premise passages remain eligible in ordinary queues. A distinct qualification can now travel with its premises before a competing link. The 188,272-byte allowance and omission counts remain in force.
+B04 staged a standalone-4 Q03 and Q05 packing correction against the reviewed candidate based on 50cf5fb6125f2e79f504ac299e91ea54656b49a3. When an inferred neighbouring excerpt alone exceeds capacity, a supported decision can proceed with its full direct sources and an explicit omission. An oversized mandatory source still holds the batch.
 
-All 40 managed Quiz checks passed in isolation with synthetic adapters. Replaying B06 P06 retained the full silver-seal condition in both roles. Changing that condition changed both serialized requests. Legacy, standalone-2, wide and 568-fact comparisons matched the previous candidate. When two complete decisions could not fit together, one remained incomplete. A valid reference alone cannot establish source sufficiency.
+Four synthetic regressions reproduced the false hold. The focused offline run then passed 58 selected project tests and one compatibility comparison. A separate intercepted transport check matched the serialized requests to SQLite and counted two limited packets. These checks used substitutes for unavailable dependencies. They leave academic quality and model compliance open, especially when one relation serves many IDs.
 
-Next, independently replay P06 on the integrated application and worker with the exact provider body. Check pending payloads, browser delivery, source quality and release readiness before the approved hosted Quiz. Preserve original receipts and a compatible reader. No release, live model call or Summary test occurred in this step.
+Main still owns integration, retained-run replay, independent review, full build, worker and Vercel verification. Preserve original receipts and compatible readers. No live inference or release occurred in this step.

@@ -164,6 +164,12 @@ These criteria govern acceptance of the behaviors owned by the [project context]
 
 Record criterion ID and revision, actual checkout or content identity, inputs, environment, method, destination, outcome and significant limits. Use passed, failed, unrun, unavailable, stale or inapplicable at the claim level. Changing a criterion can reopen a judgment on an unchanged bank. A code revision can invalidate fresh behavior without invalidating the historical artifact. A revised link in Atlas only requires verifying the locator. A lifecycle gate protects a precise format, authorization or sequencing invariant. Certification of academic meaning requires separate source-based judgment. The 18 December [operational evidence](AI_QUALITY_DECISIONS.md#academic-operation--18-december-2026) supersedes the design-only status for cases actually exercised. Earlier results retain their dated scope.
 
+## Quiz · standalone-4
+
+- Require an individual source-bound reason for each of four choices. A blank, a copied choice or a bare verdict fails the review. Record missing fields and weak reasoning separately. Preserve the received item, option IDs, saved flags and score.
+- For each Q03 or Q05, remove one required lesson at a time. The same decision must become unsupported. For Q05, change a decisive case detail and require a changed key, then change only an irrelevant detail and require the original key. Score these separately from correct mechanical routing.
+- Reopen [the focused tests](TESTING.md#focused-quiz-regression--standalone-4). Require one assignment per sent ID with valid excerpts after packing. When a link recurs, check for a different discriminating case, boundary or implication. Rephrasing the same question fails the review. Compare distinct relations and question diversity separately from assigned count. Separate invalid or duplicate links from capacity omissions. Hold unsupported IDs before sending. A large inferred neighbour alone must not block a fitting decision. Check that every required excerpt survives whole, any note without its excerpt has no citation alias, and a potentially decisive gap changes the choice of discriminator or is disclosed. A new output ceiling cannot establish latency or complete evidence.
+
 ## Quiz · standalone-3
 
 - Reconstruct old nonce receipts and compare plan, request bytes, binding and digest with their original readers. Reject a changed source, bank or mixed task edition. Use the new edition only on fresh Quiz work.

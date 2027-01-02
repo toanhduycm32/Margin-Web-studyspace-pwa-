@@ -9,8 +9,8 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {nemotronStudyProfile,nemotronResponseModel} from "./nemotron-study-profile";
-import {begin7,get7,pulse7,stop7,transaction7,jobs} from "./catalog-v7-store";
-import {sectionParts} from "./catalog-v7-plan";
+import {begin7,get7,pulse7,stop7,transaction7,jobs,plan7} from "./catalog-v7-store";
+import {authorPlan,sectionParts} from "./catalog-v7-plan";
 
 const identity={owner:"owner",doc:"synthetic",md5:"0".repeat(32),revision:"1",fingerprint:"a".repeat(64)};
 const book=(...texts:string[])=>buildCatalog(texts.map((text,i)=>({page:i+1,text})),identity);
@@ -324,6 +324,239 @@ afterEach(()=>{
   if(dir)rmSync(dir,{recursive:true,force:true});
 });
 
+it("v4 admits only the exact D03 template and holds an empty length receipt once",async()=>{
+  const c=book("Bài 1: Nguồn\nĐiều kiện đủ để thực hiện phép thử.");
+  const op=begin7(c,"quiz",randomUUID(),now);
+  const posted:string[]=[];
+  vi.stubGlobal("fetch",async(_url:unknown,init:RequestInit)=>{
+    posted.push(String(init.body));
+    return Response.json({model:nemotronResponseModel,choices:[{finish_reason:"length",message:{content:""}}],
+      usage:{prompt_tokens:11517,completion_tokens:131072}});
+  });
+  transaction7(db=>db.prepare("UPDATE study_v7_task SET ready=? WHERE lane!='D03'").run(now+9000));
+  expect(await tick7()).toBe(true);
+  await vi.waitFor(()=>expect(transaction7(db=>db.prepare("SELECT count(*) n FROM study_v7_transport_close").get()?.n)).toBe(1));
+  transaction7(db=>{
+    const j=jobs(db,op).find(x=>x.lane==="D03")!;
+    expect(j).toMatchObject({state:"held",tries:1,issue:"unreadable-author-output"});
+    const t=JSON.parse(j.spec);
+    expect(t.quizEdition).toBe("standalone-4");
+    expect(posted).toHaveLength(1);
+    const r=db.prepare("SELECT payload,raw,projected FROM study_v7_wire JOIN study_v7_receipt USING(token) JOIN study_v7_delivery USING(token)").get();
+    expect(r).toMatchObject({payload:posted[0],raw:"",projected:1});
+    const value=JSON.parse(posted[0]);
+    expect(value).toMatchObject({max_tokens:49152,reasoning_effort:"high"});
+    expect(inputBudget(posted[0]).reason).toBe("unsupported-template");
+    expect(inputBudget(posted[0],t).reason).toBeUndefined();
+    const multi=book("Bài 1: Mẫu\n1. ĐIỀU KIỆN\nMẫu phải được hiệu chuẩn.\nKhông dùng mẫu hỏng.\n2. ĐO\nNgưỡng nhận là 8.");
+    const children=sectionParts(multi,{...t,scope:multi.regions[0].id});
+    expect(children.length).toBeGreaterThan(1);
+    for(const child of children){
+      const w=wire(multi,child);
+      expect(JSON.parse(w.serialized).max_tokens).toBe(49152);
+      expect(inputBudget(w.serialized,child).reason).toBeUndefined();
+    }
+    expect(inputBudget(posted[0],{...t,lane:"D04"}).reason).toBe("unsupported-template");
+    const size=188272-Buffer.byteLength(posted[0]);
+    value.messages[1].content+="x".repeat(size);
+    expect(inputBudget(JSON.stringify(value),t).reason).toBeUndefined();
+    value.messages[1].content+="x";
+    expect(inputBudget(JSON.stringify(value),t).reason).toBe("input-overflow");
+    value.max_tokens=49153;
+    expect(inputBudget(JSON.stringify(value),t).reason).toBe("unsupported-template");
+    delete value.max_tokens;
+    expect(inputBudget(JSON.stringify(value),t).reason).toBe("unsupported-template");
+    expect(jobs(db,op).filter(x=>x.lane==="D03")).toHaveLength(1);
+  });
+  expect(await tick7()).toBe(false);
+  expect(posted).toHaveLength(1);
+});
+
+
+it.each(["intact","changed","single","few","empty","invalid","metadata","metadata-changed"])("v4 pins decisions across batches and checks the map again at restart, %s",async mode=>{
+  const changed=mode.endsWith("changed"),metadata=mode.startsWith("metadata");
+  const clerk="Tên thư ký chỉ ghi ở sổ bàn giao.";
+  const c=buildCatalog([1,2,3].map(page=>({page,text:"Bài "+page+": Bàn giao "+page+"\n"+
+    (metadata&&page>1?"Nhiệt độ nhóm "+page+" "+"x".repeat(36000)+(page===2?"\n"+clerk+"y".repeat(122000):""):
+      Array.from({length:12},(_,i)=>"Quy tắc giao mẫu nhóm "+page+" cho điều kiện "+i+".").join("\n"))})),identity,[],true);
+  const nonce=randomUUID(),op=begin7(c,"quiz",nonce,now);
+  expect(begin7(c,"quiz",nonce,now)).toBe(op);
+  const stage=(token:string,raw:string)=>transaction7(db=>{
+    const meta={status:200,finish:"stop",input:100,output:50};
+    db.prepare("INSERT INTO study_v7_receipt VALUES(?,?,?,?,?)").run(token,raw,digest([raw,meta]),now,0);
+    db.prepare("INSERT INTO study_v7_delivery VALUES(?,?,?,?,0)").run(token,op,JSON.stringify({meta}),now);
+    db.prepare("UPDATE study_v7_control SET cooldown=?").run(now+60000);
+  });
+  const map=transaction7(db=>{
+    const reads=jobs(db,op).filter(j=>j.lane==="D03");
+    expect(reads).toHaveLength(3);
+    const local=jobs(db,op).filter(j=>["Q01","Q02","Q04"].includes(j.lane));
+    expect(new Set(local.map(j=>j.lane)).size).toBe(3);
+    expect(local.every(j=>j.state==="ready")).toBe(true);
+    db.prepare("UPDATE study_v7_task SET ready=? WHERE state='ready'").run(now+90000);
+    for(const [i,j] of reads.entries()){
+      if(!i){
+        db.prepare("UPDATE study_v7_task SET state='held',issue='unreadable-author-output' WHERE id=?").run(j.id);
+        continue;
+      }
+      const t=JSON.parse(j.spec) as Task;
+      const w=wire(c,t);
+      const output=decode(c,w.map,JSON.stringify({facts:w.map.addresses.map((_,k)=>({text:metadata&&i===1&&k===1?clerk:"Tiền đề "+i+"-"+k,sources:[k+1]})),
+        read:[[1,w.map.addresses.length]],gaps:[]}));
+      db.prepare("UPDATE study_v7_task SET state='done',output=? WHERE id=?").run(JSON.stringify(output),j.id);
+    }
+    const claim=claim7(db,now)!;
+    expect(claim.job.lane).toBe("D04");
+    expect(claim.packet.map.basis.missing).toContain(reads[0].id);
+    expect(JSON.parse(claim.packet.serialized).max_tokens).toBeUndefined();
+    expect(intent7(db,claim,now)).toBeUndefined();
+    expect(claim7(db,now)).toBeUndefined();
+    expect(jobs(db,op).filter(j=>j.lane==="Q03"||j.lane==="Q05").every(j=>j.state==="waiting")).toBe(true);
+    return claim;
+  });
+  const facts=map.packet.map.basis.facts;
+  const groups=[...Map.groupBy(facts,f=>f.group).values()];
+  const aliases=groups.map(group=>group.map(f=>"F"+(map.packet.map.facts.indexOf(f.id)+1)));
+  const links=aliases[0].flatMap(a=>aliases[1].map(b=>({facts:[a,b],text:"Quyết định "+a+" "+b,condition:"Cần cả hai"})));
+  if(mode==="single"||metadata)links.splice(1);
+  if(mode==="few")links.splice(3);
+  if(mode==="empty")links.splice(0);
+  if(mode==="invalid")links.splice(0,links.length,{...links[0],facts:aliases[0].slice(0,2)});
+  stage(map.token,JSON.stringify({links,missing:[]}));
+  expect(await tick7()).toBe(false);
+  if(mode==="empty"||mode==="invalid"){
+    transaction7(db=>{
+      const held=view7(db,get7(db,op)).heldIds;
+      expect(held.length).toBeGreaterThan(16);
+      for(const slot of held){
+        expect(slot.reason).toContain("decision-unavailable");
+        expect(slot.reason).toContain(slot.id);
+      }
+      expect(db.prepare("SELECT count(*) n FROM study_v7_attempt").get()?.n).toBe(1);
+    });
+    return;
+  }
+  const claim=transaction7(db=>{
+    const cross=jobs(db,op).filter(j=>j.lane==="Q03"||j.lane==="Q05");
+    expect(new Set(cross.map(j=>j.lane))).toEqual(new Set(["Q03","Q05"]));
+    const seen=new Map<string,number>();
+    let total=0;
+    for(const j of cross){
+      expect(j.state).toBe("ready");
+      const saved=JSON.parse(j.basis!),t=JSON.parse(j.spec) as Task;
+      expect(saved.reserved).toHaveLength(total);
+      const w=wire(c,t,saved);
+      const sent=JSON.parse(JSON.parse(w.serialized).messages[1].content.split("\n").at(-1));
+      expect(sent.decisions.map((d:{id:string})=>d.id)).toEqual(t.ids);
+      if(metadata){
+        expect(sent.omittedAdjacent).toBe(1);
+        expect(sent.adjacentNotes).toEqual([{ids:t.ids,note:clerk,citable:false}]);
+        expect(sent.passages).toHaveLength(2);
+        expect(Buffer.byteLength(w.serialized)).toBeLessThanOrEqual(188272);
+      }
+      const batch=new Set<string>();
+      for(const d of sent.decisions){
+        expect(d.decision).toBe(saved.focus[d.id].text);
+        expect(new Set(d.evidence.map((e:{lesson:string})=>e.lesson)).size).toBe(2);
+        batch.add(d.decision);
+        seen.set(d.decision,(seen.get(d.decision)??0)+1);
+        total++;
+      }
+      expect(batch.size).toBe(Math.min(t.ids.length,links.length));
+    }
+    expect(total).toBeGreaterThan(16);
+    expect(seen.size).toBe(Math.min(total,links.length));
+    expect(Math.max(...seen.values())-Math.min(...seen.values())).toBeLessThanOrEqual(1);
+    db.prepare("UPDATE study_v7_control SET cooldown=0").run();
+    const claim=claim7(db,now)!;
+    expect(claim.job.lane).toMatch(/^Q0[35]$/);
+    expect(intent7(db,claim,now)).toBeUndefined();
+    if(metadata)expect(view7(db,get7(db,op)).delivery?.limitedPackets).toBe(1);
+    return claim;
+  });
+  const id=claim.packet.map.task.ids[0];
+  const options=[true,true,false,false].map((correct,i)=>({correct,text:"Phương án "+i,sources:["P1"],rationale:i?"Gốc":"   "}));
+  const raw=JSON.stringify({items:[{id,stem:"Quyết định nào?",options},{id:"extra",stem:"Thiếu khóa?",options:[{text:"?",rationale:"  "}]}]});
+  stage(claim.token,raw);
+  if(changed)transaction7(db=>db.prepare("UPDATE study_v7_task SET output=json_set(output,'$.context.links[0].condition','khác') WHERE lane='D04'").run());
+  expect(await tick7()).toBe(false);
+  expect(await tick7()).toBe(false);
+  transaction7(db=>{
+    const saved=get7(db,op);
+    const receipt=db.prepare("SELECT raw,projected,payload FROM study_v7_delivery JOIN study_v7_receipt USING(token) JOIN study_v7_wire USING(token) WHERE token=?").get(claim.token);
+    expect(receipt).toMatchObject({raw,projected:changed?-1:1,payload:claim.packet.serialized});
+    if(changed){
+      expect(jobs(db,op).find(j=>j.token===claim.token)?.issue).toBe("projection-unverified");
+      expect(db.prepare("SELECT count(*) n FROM study_v7_direct_card").get()?.n).toBe(0);
+    }else{
+      const grade=grade7(db,saved,id,randomUUID(),[id+"-O2",id+"-O1"],saved.plan);
+      expect(grade.score).toBe(1);
+      expect(grade.reviews[0]).toMatchObject({id:id+"-O1",rationale:""});
+      expect(view7(db,saved)).toMatchObject({questions:expect.arrayContaining([expect.objectContaining({gradable:false,rationales:[]})])});
+    }
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+
+it.each(["absent","standalone-2","standalone-3"] as const)("v4 reopens the %s nonce unchanged",edition=>{
+  const c=book("Bài 1: Ví dụ\nMốc xác nhận nằm ở biên bên phải.");
+  const nonce=randomUUID(),op=begin7(c,"quiz",nonce,now);
+  const plan=authorPlan(c,"quiz",undefined,edition==="absent"?undefined:edition),hash=digest(plan);
+  transaction7(db=>{
+    db.prepare("INSERT INTO study_v7_plan VALUES(?,?,NULL,?)").run(op,hash,JSON.stringify(plan));
+    db.prepare("UPDATE study_v7_op SET plan=? WHERE id=?").run(hash,op);
+    for(const t of plan.tasks)db.prepare("UPDATE study_v7_task SET spec=?,plan=? WHERE id=?").run(JSON.stringify(t),hash,t.id);
+  });
+  expect(begin7(c,"quiz",nonce,now)).toBe(op);
+  transaction7(db=>{
+    expect(get7(db,op).plan).toBe(hash);
+    const mixed=structuredClone(plan);
+    mixed.tasks[0].quizEdition="standalone-4";
+    const wrong=digest(mixed);
+    db.prepare("INSERT INTO study_v7_plan VALUES(?,?,NULL,?)").run(op,wrong,JSON.stringify(mixed));
+    expect(()=>plan7(db,op,wrong)).toThrow();
+    expect(db.prepare("SELECT count(*) n FROM study_v7_op").get()?.n).toBe(1);
+    expect(db.prepare("SELECT count(*) n FROM study_v7_attempt").get()?.n).toBe(0);
+  });
+});
+
+
+it("v4 reopens a truncated D03 receipt and warns only for capacity omissions",async()=>{
+  const c=book("Bài 1: Đơn vị\nMáy chỉ đọc sau khi cài đơn vị.\nPhiếu phải có ngày nhận.");
+  const op=begin7(c,"quiz",randomUUID(),now);
+  transaction7(db=>{
+    db.prepare("UPDATE study_v7_task SET ready=? WHERE lane!='D03'").run(now+9000);
+    const claim=claim7(db,now)!;
+    expect(claim.job.lane).toBe("D03");
+    expect(intent7(db,claim,now)).toBeUndefined();
+    const raw=JSON.stringify({facts:[{text:"Máy phải cài đơn vị.",sources:[1]}],read:[[1,1]],gaps:[]});
+    const meta={status:200,finish:"length",output:49152};
+    db.prepare("INSERT INTO study_v7_receipt VALUES(?,?,?,?,0)").run(claim.token,raw,digest([raw,meta]),now);
+    db.prepare("INSERT INTO study_v7_delivery VALUES(?,?,?,?,0)").run(claim.token,op,JSON.stringify({meta,kind:"truncated"}),now);
+    db.prepare("UPDATE study_v7_control SET cooldown=?").run(now+60000);
+  });
+  expect(await tick7()).toBe(false);
+  expect(await tick7()).toBe(false);
+  transaction7(db=>{
+    const saved=get7(db,op),rows=jobs(db,op);
+    const task=rows.find(j=>j.lane==="D03")!;
+    expect(task).toMatchObject({state:"done",issue:"truncated",tries:1});
+    const ctx=JSON.parse(task.output!).context;
+    expect(ctx.facts).toHaveLength(1);
+    expect(ctx.gaps.length).toBeGreaterThan(0);
+    expect(rows.find(j=>j.lane==="D04")?.state).toBe("ready");
+    expect(db.prepare("SELECT count(*) n FROM study_v7_attempt").get()?.n).toBe(1);
+    // Isolate the Journal reader with synthetic intent records.
+    const log=(omittedLinks:number)=>db.prepare("INSERT INTO study_v7_event(op,at,kind,detail) VALUES(?,?,'intent',?)")
+      .run(op,now,JSON.stringify({lane:"Q03",coverage:{omittedFacts:0,omittedLinks,excludedLinks:1}}));
+    log(1);
+    expect(view7(db,saved).delivery?.limitedPackets).toBe(0);
+    log(2);
+    expect(view7(db,saved).delivery?.limitedPackets).toBe(1);
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 function capture(late=false,rawFor?:(id:string)=>string){
   const c=book("Bài 1: Thử nghiệm\n"+Array.from({length:10},(_,i)=>"Điều kiện thử nghiệm số "+i+".").join("\n"));

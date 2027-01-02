@@ -24,7 +24,8 @@ it.each(["Q01","Q02","Q03","Q04","Q05"] as const)("standalone %s instructions an
 });
 it("standalone nonce can reconstruct old authoring",()=>{
   const plan=releasePlan(c,"quiz");
-  expect(plan.quizEdition).toBe("standalone-3");
+  expect(plan.quizEdition).toBe("standalone-4");
+  expect(plan.tasks.every(t=>t.quizEdition===plan.quizEdition)).toBe(true);
   expect(digest(plan)).toBe(digest(authorPlan(c,"quiz",undefined,plan.quizEdition)));
   expect(authorPlan(c,"quiz").quizEdition).toBeUndefined();
 });
@@ -266,6 +267,18 @@ it.each(["Q03","Q05"] as const)("standalone-3 %s separates shared metadata from 
     if(reverseFacts)facts.reverse();
     if(reverseLinks)links.reverse();
     const input={facts,links,missing:["mục khác chưa đối chiếu"]};
+    const v4=directPacket(book,{...t,quizEdition:"standalone-4"},input,"fixture");
+    const sent=JSON.parse(JSON.parse(v4.serialized).messages[1].content.split("\n").at(-1));
+    expect(Buffer.byteLength(v4.serialized)).toBeLessThanOrEqual(188272);
+    expect(sent.decisions[0].id).toBe(t.ids[0]);
+    if(xSize===27000){
+      expect(v4.map.facts).toEqual(expect.arrayContaining(["T","D","X"]));
+      const reference=sent.decisions[0].qualifications[0].passages[0];
+      expect(sent.passages.find(([id]:string[])=>id===reference)[3]).toBe(blocks[1].text);
+    }else{
+      expect(v4.map.facts).toEqual(expect.arrayContaining(["C","E"]));
+      expect(sent.decisions[0].decision).toBe("Đối chiếu số lượng dụng cụ.");
+    }
     const w=directPacket(book,t,input,"fixture");
     expect(Buffer.byteLength(w.serialized)).toBeLessThanOrEqual(188272);
     const data=JSON.parse(w.prompt.split("\n").at(-1)!);
@@ -297,4 +310,127 @@ it.each(["Q03","Q05"] as const)("standalone-3 %s separates shared metadata from 
   const tooLarge=run(false,false,false,20500,70000);
   expect(tooLarge.map.addresses).not.toContain("source-X");
   expect(tooLarge.map.coverage).toMatchObject({omittedFacts:1,omittedLinks:0});
+});
+
+it.each(["Q01","Q02","Q03","Q04","Q05"] as const)("v4 literal option contract %s",lane=>{
+  const t={...task(lane),quizEdition:"standalone-4" as const};
+  const w=directPacket(c,t,t.scope?{facts:[],links:[],missing:[]}:basis,digest(c));
+  const body=JSON.parse(w.serialized);
+  expect(body.max_tokens).toBeUndefined();
+  const prompt=body.messages[1].content as string;
+  const schema=JSON.parse(prompt.split("\n").find(s=>s.startsWith('{"items":'))!);
+  expect(Object.keys(schema.items[0].options[0])).toEqual(["text","correct","rationale","sources"]);
+  expect(prompt).toContain("rationale");
+  const row={id:t.ids[0],stem:"Kiểm tra?",explanation:"Chung",options:[
+    ...[true,false,true,false].map((correct,i)=>({text:"Mục "+i,correct,rationale:i?"Vì X":"   ",sources:["P1"]})),
+    {text:"Mục thật",correct:false,sources:["P1"]}]};
+  const parse=(options:unknown[])=>directResult(w.map,{items:[{...row,options}]}).directRows![0];
+  expect(parse(row.options).question.options).toHaveLength(5);
+  const dup=parse([...row.options.slice(0,4),'explanation": "Chung"}']);
+  expect(dup.recoveredExplanation).toBe(true);
+  expect(dup.question.options[0].rationale?.trim()).toBe("");
+  expect(dup.question.gradable).toBe(true);
+});
+it.each(["Q03","Q05"] as const)("v4 %s sends distinct decisions with full physical evidence",lane=>{
+  const t={...task(lane),ids:[lane+"-011",lane+"-012"],quizEdition:"standalone-4" as const};
+  const links=[...basis.links,{text:"Cấp phép",condition:"Đủ hồ sơ",facts:["k1","k3"]}];
+  const run=(xs=links)=>directPacket(c,t,{...basis,links:xs},digest(c));
+  const w=run(),data=JSON.parse(JSON.parse(w.serialized).messages[1].content.split("\n").at(-1));
+  expect(data.decisions.map((x:{id:string})=>x.id)).toEqual(t.ids);
+  expect(new Set(data.decisions.map((d:{decision:string})=>d.decision)).size).toBe(2);
+  for(const d of data.decisions){
+    expect(new Set(d.evidence.map((e:{lesson:string})=>e.lesson)).size).toBe(2);
+    for(const e of d.evidence){
+      const row=data.facts.find(([id]:string[])=>id===e.fact);
+      expect([row[1],row[3]]).toEqual([e.lesson,e.passages]);
+      for(const id of e.passages)expect(data.passages.some(([p]:string[])=>p===id)).toBe(true);
+    }
+  }
+  expect(run([...links].reverse()).serialized).toBe(w.serialized);
+  expect(run(links.map(x=>({...x,condition:x.condition+"!"}))).serialized).not.toBe(w.serialized);
+  const single=run([links[0],{...links[0],facts:[...links[0].facts].reverse()},
+    {...links[1],facts:["k0","k1"]}]);
+  expect(single.map.coverage).toMatchObject({omittedLinks:2,excludedLinks:2});
+  expect(Object.values(single.map.basis.focus!)).toEqual([links[0],links[0]]);
+  expect(()=>run([{...links[1],facts:["k0","k1"]}])).toThrow(/decision/);
+  expect(()=>directPacket(c,t,{...basis,links,early:true},digest(c))).toThrow();
+  const huge={...c,blocks:c.blocks.map(b=>b.id===facts[3].sources[0]?{...b,text:"x".repeat(189000)}:b)};
+  const crowded={...t,ids:Array.from({length:8},(_,i)=>lane+"-"+(i+1))};
+  const mixed=[...links,{...links[0],facts:["k2","k0"]}];
+  const packet=directPacket(huge,crowded,{...basis,links:mixed},digest(huge));
+  const sent=JSON.parse(JSON.parse(packet.serialized).messages[1].content.split("\n").at(-1));
+  expect(sent.decisions.map((x:{id:string})=>x.id)).toEqual(crowded.ids);
+  expect(sent.links).toHaveLength(1);
+  expect(sent).toMatchObject({omittedLinks:2,excludedLinks:1,omittedFacts:1});
+  expect(packet.map.coverage).toMatchObject({omittedLinks:2,excludedLinks:1,omittedFacts:1});
+  expect(packet.prompt).toContain("Không chỉ đổi cách nói");
+  expect(Buffer.byteLength(packet.serialized)).toBeLessThanOrEqual(188272);
+  expect(directPacket(huge,crowded,packet.map.basis,digest(huge))).toEqual(packet);
+  expect(()=>directPacket(huge,t,{...basis,links:[links[1]]},digest(huge))).toThrow(/decision-overflow/);
+  const shared={...basis,facts:[facts[0],facts[2]]};
+  const boundary=(n:number)=>{
+    const source={...c,blocks:c.blocks.map(b=>b.id===facts[0].sources[0]?{...b,text:b.text+"x".repeat(n)}:b)};
+    return directPacket(source,crowded,shared,digest(source));
+  };
+  const room=188272-Buffer.byteLength(boundary(0).serialized);
+  const exact=boundary(room);
+  expect(Buffer.byteLength(exact.serialized)).toBe(188272);
+  expect(exact.map.coverage).toMatchObject({omittedLinks:0,excludedLinks:0,omittedFacts:0});
+  expect(()=>boundary(room+1)).toThrow(/decision-overflow/);
+});
+
+it.each(["Q03","Q05"] as const)("v4 %s keeps direct premises whole when a neighbouring note cannot travel with its passage",lane=>{
+  const t={...task(lane),ids:Array.from({length:8},(_,i)=>lane+"-"+i),size:8,quizEdition:"standalone-4" as const};
+  const clerk="Tên thư ký chỉ ghi ở sổ bàn giao.",exception="Nếu niêm bị rách thì loại mẫu.";
+  function run(note=clerk,length=122000,pad=0,mode="normal"){
+    const rows=[
+      ["H","Bài chưa đọc","H",80],["A","Chấp nhận mẫu ở 8°C.","L",36000+pad],
+      ["M",note,"L",length],["B","Phiếu còn hạn 20 phút.","R",36000]
+    ] as const;
+    const blocks=rows.map(([id,text,owner,n],i)=>({...c.blocks[0],id,page:i+1,owner,headings:[owner],
+      kind:"body" as const,text:text+"x".repeat(n-Buffer.byteLength(text))}));
+    const book={...c,blocks,regions:["H","L","R"].map((id,i)=>({...c.regions[0],id,title:id,level:0 as const,start:[0,1,3][i],end:[1,3,4][i]}))};
+    const facts=rows.slice(1).map(([id,text,group])=>({id,text,group,sources:mode==="empty"&&id==="A"?[]:
+      mode==="required"&&id==="A"?["A","M"]:[id]}));
+    const links=mode==="none"?[]:[{text:"Tiếp nhận mẫu",condition:"Nhiệt độ và hạn phiếu",facts:["A","B"]}];
+    const w=directPacket(book,t,{facts,links,missing:["H"]},"fixture");
+    expect(directPacket(book,t,w.map.basis,"fixture").serialized).toBe(w.serialized);
+    const data=JSON.parse(JSON.parse(w.serialized).messages[1].content.split("\n").at(-1));
+    expect(w.map.basis.facts).toEqual(facts);
+    expect(data.missing).toEqual(["H"]);
+    expect(data.omittedFacts).toBe(3-w.map.facts.length);
+    expect(data.omittedLinks).toBe(0);
+    expect(data.passages.map((r:string[])=>r[3])).toEqual(blocks.filter(b=>w.map.addresses.includes(b.id)).map(b=>b.text));
+    const bytes=Buffer.byteLength(w.serialized);
+    expect(bytes).toBeLessThanOrEqual(188272);
+    return {data,w,bytes};
+  }
+  const {data,w}=run();
+  expect(w.map.addresses).toEqual(["A","B"]);
+  expect(w.map.facts).toEqual(["A","B"]);
+  expect(w.map.coverage?.omittedFacts).toBe(1);
+  expect(data.omittedAdjacent).toBe(1);
+  expect(data.adjacentNotes).toEqual([{ids:t.ids,note:clerk,citable:false}]);
+  expect(w.prompt).toContain("giới hạn trong explanation");
+  expect(w.prompt).toContain("adjacentNotes");
+  expect(data.decisions).toHaveLength(8);
+  for(const d of data.decisions){
+    expect(d.qualifications).toEqual([]);
+    expect(d.evidence).toEqual([{fact:"F1",lesson:"L2",passages:["P1"]},{fact:"F2",lesson:"L3",passages:["P2"]}]);
+  }
+  const fit=run(exception,24000);
+  expect(fit.data.omittedAdjacent).toBeUndefined();
+  expect(fit.data.adjacentNotes).toBeUndefined();
+  expect(fit.data.decisions[0].qualifications[0].passages).toEqual(["P2"]);
+  expect(fit.w.map.addresses).toEqual(["A","M","B"]);
+  const long=run("đ".repeat(257));
+  expect(long.data.adjacentNotes).toBeUndefined();
+  const tight=run(clerk,122000,188272-long.bytes);
+  expect(tight.bytes).toBe(188272);
+  expect(tight.data.omittedAdjacent).toBe(1);
+  expect(tight.data.adjacentNotes).toBeUndefined();
+  expect(()=>run(clerk,122000,0,"none")).toThrow("decision-unavailable");
+  expect(()=>run(clerk,122000,0,"empty")).toThrow("wire-binding");
+  expect(()=>run(clerk,122000,0,"required")).toThrow("decision-overflow");
+  expect(()=>run(clerk,122000,160000)).toThrow("decision-overflow");
 });

@@ -82,3 +82,23 @@ export function standaloneWriting(role:Role,ids:string[]){
     'Chỉ trả JSON {"items":[…]}. Mỗi item gồm id, stem có dấu hỏi, complexity, options (bốn object, correct boolean), explanation ngoài mảng. Giải thích theo nội dung kể cả nhiễu vì thứ tự sẽ tráo. Chỉ ghi mã P thật trong sources của từng lựa chọn. Không lộ ID, mã nguồn, tên bài dẫn chiếu hay chữ cái đáp án trong lời văn. Kiểm lại từng khóa, từng ID rồi in một lần, không in nháp.'
   ];
 }
+
+export const adjacentWarning="omittedAdjacent đếm ý kề thiếu nguyên văn do giới hạn gói. adjacentNotes nếu có chỉ là ghi chú D03 cho các ID tương ứng, không dùng làm căn cứ hay trích dẫn. Nếu phần thiếu có thể đổi kết luận, dùng dấu hiệu phân biệt khác đủ nguồn của đúng liên hệ hoặc nêu rõ giới hạn trong explanation. Không suy rằng không có ngoại lệ.";
+
+export function mappedWriting(role:Role,ids:string[]){
+  const cross=role==="Q03"||role==="Q05";
+  return [
+    ...standaloneWriting(role,ids).slice(0,-1),
+    ...(cross?[
+      "Tìm trong decisions đúng mục có id trùng ID được giao. Giải một quyết định duy nhất bằng điều kiện, các tiền đề evidence thuộc ít nhất hai bài L và đoạn gốc P, kể cả qualifications. Không đổi liên hệ giữa các ID.",
+      "Nếu nhiều ID dùng chung liên hệ, mỗi câu phải phân biệt một tình huống, một giá trị biên hoặc một hệ quả khác có căn cứ. Không chỉ đổi cách nói hay đổi tên. Đối chiếu các câu trước khi in, giữ nguyên điều kiện và kiểm riêng từng khóa.",
+      "Bỏ riêng từng bài cần thiết phải làm mất căn cứ cho cùng kết luận. Nếu chỉ ghép hai câu nhớ riêng, đổi cách đặt vấn đề ngay. Hai trích dẫn không chứng minh liên bài.",
+      ...(role==="Q05"?["Đặt ca lâm sàng. Thay đúng một dữ kiện ca quyết định phải đổi ít nhất một đáp án đúng. Đổi chi tiết vô can phải giữ khóa. Không hỏi thuộc lòng chẩn đoán đã nêu."]:[])
+    ]:[]),
+    "Kiểm riêng cả bốn lựa chọn trước khi in. Mỗi lựa chọn phải có text, correct kiểu boolean, rationale và sources. Viết riêng một lý do ngắn nêu dữ kiện nào làm lựa chọn đúng hoặc sai, kể cả nhiễu, dẫn mã P thật trong sources của chính lựa chọn. Thiếu trường, chỉ khoảng trắng, nhắc lại lựa chọn hoặc chỉ ghi đúng/sai đều thiếu lý do. Sửa trong lượt này. explanation chung không thay rationale.",
+    "Không viện chữ cái, vị trí, ID hay mã nguồn trong lời văn. Kiểm từng ID. Chỉ trả JSON theo mẫu sau, đủ bốn object trong options của mỗi item.",
+    JSON.stringify({items:[{id:"…",stem:"…?",complexity:"…",options:Array.from({length:4},(_,i)=>({
+      text:"…",correct:i%2===0,rationale:"…",sources:["P…"]
+    })),explanation:"…"}]})
+  ];
+}

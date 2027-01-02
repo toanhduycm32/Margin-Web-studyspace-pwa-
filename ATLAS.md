@@ -69,6 +69,17 @@ A learner asking why a choice lost should see the reason beside the same option 
 
 The [architectural limits](ARCHITECTURE.md) identify boundaries that implementation or evidence has yet to close. Full visual/OCR fidelity, real mobile and two-account operation, hosted quota behavior, live academic performance and professional qualification remain separately observable. Static source mappings preserve these open claims. [Historical evidence](AI_QUALITY_DECISIONS.md#retained-consolidation-findings) and [Testing](TESTING.md) connect the proposed observations to specific criteria.
 
+## Quiz · standalone-4
+
+| Responsibility | Producer and receiver | What to reopen |
+| --- | --- | --- |
+| New Quiz | releasePlan → plan7 → bound | Verify standalone-4 on every task and section child. Replay the original edition and exact task order for a stored nonce. |
+| D03 | authorPacket → qualityModelBody → inputBudget → studyInference | Match High, the D03-only output cap, stored payload and intercepted body. Compare read, gaps and disputed sources after interruption. |
+| Cross-lesson | D04 → decisionInput → decisionPool and authorPacket → mappedWriting | Count earlier uses from basis.reserved in plan order. Compare basis.focus and each sent decision by ID. A repeated relation appears once in links. Resolve evidence and included qualifications through fact, lesson and passage aliases. Compare omittedAdjacent against the retained basis. A budget-limited adjacentNotes entry has no citation alias. Check missing IDs in heldIds and capacity warnings in limitedPackets. |
+| Reasons | mappedWriting → directResult → grade7 and view7 → PracticePanel | Check each option’s reason by ID after shuffle. Keep whitespace in the receipt and show a missing reason to the learner. |
+
+Earlier editions and shared delivery paths follow below.
+
 ## Quiz · standalone-3
 
 | Responsibility | Producer and receiver | What to reopen |
